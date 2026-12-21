@@ -1,0 +1,26 @@
+name: Bench
+on:
+  workflow_dispatch:
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+      - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew build
+      - name: Setup MC server
+        run: |
+          mkdir -p /tmp/mc/mods && cp build/libs/folioschunkconcorde-*.jar /tmp/mc/mods/
+          cd /tmp/mc && curl -sSLO https://maven.neoforged.net/releases/net/neoforged/neoforge/21.1.268/neoforge-21.1.268-installer.jar
+          java -jar neoforge-21.1.268-installer.jar --installServer > /tmp/inst.log
+          echo eula=true > eula.txt
+          printf 'sync-chunk-writes=false\nonline-mode=false\nview-distance=4\nsimulation-distance=4\nlevel-seed=123456789\n' > server.properties
+          printf '%s\n' -Xms4G -Xmx8G -XX:+UseZGC -XX:+ZGenerational -Dchunky.maxWorkingCount=256 > user_jvm_args.txt
+          python3 -c 'import json,urllib.request as u,urllib.parse as p; H={"User-Agent":"concorde-ci/4.0"}; [(lambda f:(print("DL",f["filename"]),u.urlretrieve(f["url"],"mods/"+f["filename"])))(json.loads(u.urlopen(u.Request(f"https://api.modrinth.com/v2/project/{m}/version?loaders="+p.quote("[\"neoforge\"]")+"&game_versions="+p.quote("[\"1.21.1\"]"),headers=H)).read())[0]["files"][0]) for m in ("terralith","lithostitched","terrablender","tectonic","chunky")]'
+      - name: Run bench
+        run: python3 .github/bench.py

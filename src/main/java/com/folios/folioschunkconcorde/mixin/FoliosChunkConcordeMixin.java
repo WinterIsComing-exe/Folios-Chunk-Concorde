@@ -659,11 +659,11 @@ public final class FoliosChunkConcordeMixin {
     }
 
     @Mixin(Aquifer.NoiseBasedAquifer.class)
-    public abstract static class AquiferMixin {
+    public abstract static class AquiferMixin{
         @Shadow @Final private Aquifer.FluidStatus[] aquiferCache;
         @Shadow @Final private Aquifer.FluidPicker globalFluidPicker;
-        @Inject(method="getAquiferStatus",at=@At("HEAD"),cancellable=true)
-        private void c$aq(int i,CallbackInfoReturnable<Aquifer.FluidStatus> cir){if(ConcordeConfig.enabled&&(i<0||i>=aquiferCache.length))cir.setReturnValue(globalFluidPicker.computeFluid(0,0,0));}
+        @Shadow abstract int getIndex(int x,int y,int z);
+        //AQ_HOOK
     }
 
     /* =========================================================================
@@ -809,7 +809,7 @@ public final class FoliosChunkConcordeMixin {
 
     // ZeroSeek thread-safety fix #1: atomic StructureStart reference counter.
     @Mixin(StructureStart.class)
-    public static class StructureStartRefMixin {
+    public abstract static class StructureStartRefMixin {
         @Shadow private int references;
         @Unique private final AtomicInteger concorde$refs = new AtomicInteger(0);
         @Unique private volatile boolean concorde$refsSynced;
@@ -834,7 +834,7 @@ public final class FoliosChunkConcordeMixin {
             cir.setReturnValue(concorde$syncRef().get());
         }
 
-        @Shadow protected int getMaxReferences(){return 1;}
+        @Shadow protected abstract int getMaxReferences();
         @Inject(method="canBeReferenced",at=@At("HEAD"),cancellable=true)
         private void c$cr(CallbackInfoReturnable<Boolean> c){c.setReturnValue(concorde$syncRef().get()<getMaxReferences());}
     }

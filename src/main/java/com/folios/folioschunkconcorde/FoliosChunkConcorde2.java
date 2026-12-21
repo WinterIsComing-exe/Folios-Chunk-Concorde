@@ -1079,7 +1079,7 @@ public final class FoliosChunkConcorde2 {
                 // Region-first Morton order minimizes half-open .mca files & maximizes border cache hits.
                 long regionKey = morton2D(pos.getRegionX() + 32768, pos.getRegionZ() + 32768);
                 long localKey = morton2D(pos.getRegionLocalX(), pos.getRegionLocalZ());
-                return (regionKey << 10) | localKey;
+                long color = (long) Math.floorMod(pos.x, 3) * 3L + Math.floorMod(pos.z, 3); return (color << 44) | (regionKey << 10) | localKey;
             }
             return 0L;
         }

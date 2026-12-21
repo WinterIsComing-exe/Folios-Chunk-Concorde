@@ -7,7 +7,10 @@
   "mixins": [
     "FoliosChunkConcordeMixin$NoiseChunkAccess",
     "FoliosChunkConcordeMixin$NoiseChunkMixin",
+    "FoliosChunkConcordeMixin$NoiseCache2DMixin",
     "FoliosChunkConcordeMixin$NoiseGenMixin",
+    "FoliosChunkConcordeMixin$BiomeManagerMixin",
+    "FoliosChunkConcordeMixin$WorldGenRegionMixin",
     "FoliosChunkConcordeMixin$ChunkGenDecorMixin",
     "FoliosChunkConcordeMixin$SurfaceSystemMixin",
     "FoliosChunkConcordeMixin$PlacedFeatureMixin",
@@ -17,7 +20,8 @@
     "FoliosChunkConcordeMixin$StructureTemplateMixin",
     "FoliosChunkConcordeMixin$RegionVersionMixin",
     "FoliosChunkConcordeMixin$RegionStorageMixin",
-    "FoliosChunkConcordeMixin$ServerLevelMixin"
+    "FoliosChunkConcordeMixin$ServerLevelMixin",
+    "FoliosChunkConcordeMixin$LevelBreachMixin"
   ],
   "injectors": {
     "defaultRequire": 0

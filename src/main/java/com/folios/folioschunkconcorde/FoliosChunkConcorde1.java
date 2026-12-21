@@ -936,7 +936,7 @@ public final class FoliosChunkConcorde1 {
                 if (sec == null) continue;
                 int baseQy = (minSec + sy) << 2;
                 BiomeResolver resolver = (qx, qy, qz, s) -> biomeSource.getNoiseBiome(qx, qy, qz, s);
-                sec.fillBiomesFromNoise(resolver, cached);
+                sec.fillBiomesFromNoise(resolver, cached, qx0, baseQy, qz0);
                 // Ensure exact y offset isn't skipped by resolver
                 if (sleeping && sy == crustSecIdx) {
                     copyCrustBiomeBelow(secs, crustSecIdx, baseQy, qx0, qz0, biomeSource, cached);
@@ -968,7 +968,7 @@ public final class FoliosChunkConcorde1 {
                     }
                     ConcordeTelemetry.biomeSectionsCopied.increment();
                 } else {
-                    sec.fillBiomesFromNoise((qx, qy, qz, s) -> row[((qz & 3) << 2) | (qx & 3)], sampler);
+                    sec.fillBiomesFromNoise((qx, qy, qz, s) -> row[((qz & 3) << 2) | (qx & 3)], sampler, qx0, crustQy, qz0);
                 }
             }
         }

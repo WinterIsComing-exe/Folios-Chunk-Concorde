@@ -15,6 +15,7 @@ import com.folios.folioschunkconcorde.FoliosChunkConcorde3.FeatureShield;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde3.PlacementStreams;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde4;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde4.BaseHeightCache;
+import com.folios.folioschunkconcorde.FoliosChunkConcorde4.RandomStateDuck;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde4.RouterProfile;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
@@ -23,6 +24,7 @@ import com.mojang.serialization.DataResult;
 import com.mojang.serialization.DynamicOps;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
 import net.minecraft.nbt.CompoundTag;
@@ -35,6 +37,7 @@ import net.minecraft.server.level.WorldGenRegion;
 import net.minecraft.util.Mth;
 import net.minecraft.util.RandomSource;
 import net.minecraft.util.StaticCache2D;
+import net.minecraft.util.valueproviders.IntProvider;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelHeightAccessor;
@@ -71,15 +74,27 @@ import net.minecraft.world.level.levelgen.SurfaceRules;
 import net.minecraft.world.level.levelgen.SurfaceSystem;
 import net.minecraft.world.level.levelgen.WorldGenerationContext;
 import net.minecraft.world.level.levelgen.blending.Blender;
+import net.minecraft.world.level.levelgen.blockpredicates.BlockPredicate;
 import net.minecraft.world.level.levelgen.feature.ConfiguredFeature;
 import net.minecraft.world.level.levelgen.feature.DiskFeature;
 import net.minecraft.world.level.levelgen.feature.FeaturePlaceContext;
 import net.minecraft.world.level.levelgen.feature.OreFeature;
 import net.minecraft.world.level.levelgen.feature.configurations.DiskConfiguration;
 import net.minecraft.world.level.levelgen.feature.configurations.OreConfiguration;
+import net.minecraft.world.level.levelgen.heightproviders.HeightProvider;
+import net.minecraft.world.level.levelgen.placement.BlockPredicateFilter;
+import net.minecraft.world.level.levelgen.placement.CountPlacement;
+import net.minecraft.world.level.levelgen.placement.EnvironmentScanPlacement;
+import net.minecraft.world.level.levelgen.placement.HeightRangePlacement;
+import net.minecraft.world.level.levelgen.placement.HeightmapPlacement;
+import net.minecraft.world.level.levelgen.placement.NoiseBasedCountPlacement;
+import net.minecraft.world.level.levelgen.placement.NoiseThresholdCountPlacement;
 import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 import net.minecraft.world.level.levelgen.placement.PlacementContext;
 import net.minecraft.world.level.levelgen.placement.PlacementModifier;
+import net.minecraft.world.level.levelgen.placement.RandomOffsetPlacement;
+import net.minecraft.world.level.levelgen.placement.RarityFilter;
+import net.minecraft.world.level.levelgen.placement.SurfaceWaterDepthFilter;
 import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
 import net.minecraft.world.level.levelgen.structure.pieces.StructurePiecesBuilder;
@@ -90,6 +105,7 @@ import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemp
 import net.minecraft.world.level.material.Fluid;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Mutable;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.gen.Accessor;
@@ -102,10 +118,10 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import java.io.IOException;
 import java.io.OutputStream;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
@@ -114,21 +130,93 @@ public final class FoliosChunkConcordeMixin {
     private FoliosChunkConcordeMixin() { }
 
     /* =========================================================================
-     * 1. LOCK-FREE GEO-META DUCK + PROTOCHUNK -> LEVELCHUNK PROMOTION
+     * 1. SECTION ACCESSOR (O(1) SingleValuePalette + inline block counting)
+     * ========================================================================= */
+    @Mixin(LevelChunkSection.class)
+    public interface LevelChunkSectionAccessor {
+        @Mutable @Accessor("states")
+        void concorde$setStates(PalettedContainer<BlockState> states);
+
+        @Accessor("nonEmptyBlockCount")
+        void concorde$setNonEmptyBlockCount(short count);
+
+        @Accessor("tickingBlockCount")
+        void concorde$setTickingBlockCount(short count);
+
+        @Accessor("tickingFluidCount")
+        void concorde$setTickingFluidCount(short count);
+    }
+
+    /* =========================================================================
+     * 2. ZERO-REFLECTION PLACEMENT MODIFIER ACCESSORS
+     * ========================================================================= */
+    @Mixin(CountPlacement.class)
+    public interface CountPlacementAccessor {
+        @Accessor("count") IntProvider concorde$getCount();
+    }
+
+    @Mixin(RarityFilter.class)
+    public interface RarityFilterAccessor {
+        @Accessor("chance") int concorde$getChance();
+    }
+
+    @Mixin(HeightmapPlacement.class)
+    public interface HeightmapPlacementAccessor {
+        @Accessor("heightmap") Heightmap.Types concorde$getHeightmap();
+    }
+
+    @Mixin(HeightRangePlacement.class)
+    public interface HeightRangePlacementAccessor {
+        @Accessor("height") HeightProvider concorde$getHeight();
+    }
+
+    @Mixin(SurfaceWaterDepthFilter.class)
+    public interface SurfaceWaterDepthFilterAccessor {
+        @Accessor("maxWaterDepth") int concorde$getMaxWaterDepth();
+    }
+
+    @Mixin(BlockPredicateFilter.class)
+    public interface BlockPredicateFilterAccessor {
+        @Accessor("predicate") BlockPredicate concorde$getPredicate();
+    }
+
+    @Mixin(RandomOffsetPlacement.class)
+    public interface RandomOffsetPlacementAccessor {
+        @Accessor("xzSpread") IntProvider concorde$getXzSpread();
+        @Accessor("ySpread") IntProvider concorde$getYSpread();
+    }
+
+    @Mixin(NoiseThresholdCountPlacement.class)
+    public interface NoiseThresholdCountPlacementAccessor {
+        @Accessor("noiseLevel") double concorde$getNoiseLevel();
+        @Accessor("belowNoise") int concorde$getBelowNoise();
+        @Accessor("aboveNoise") int concorde$getAboveNoise();
+    }
+
+    @Mixin(NoiseBasedCountPlacement.class)
+    public interface NoiseBasedCountPlacementAccessor {
+        @Accessor("noiseToCountRatio") int concorde$getNoiseToCountRatio();
+        @Accessor("noiseFactor") double concorde$getNoiseFactor();
+        @Accessor("noiseOffset") double concorde$getNoiseOffset();
+    }
+
+    @Mixin(EnvironmentScanPlacement.class)
+    public interface EnvironmentScanPlacementAccessor {
+        @Accessor("directionOfSearch") Direction concorde$getDirectionOfSearch();
+        @Accessor("targetCondition") BlockPredicate concorde$getTargetCondition();
+        @Accessor("allowedSearchCondition") BlockPredicate concorde$getAllowedSearchCondition();
+        @Accessor("maxSteps") int concorde$getMaxSteps();
+    }
+
+    /* =========================================================================
+     * 3. LOCK-FREE GEO-META DUCK + PROTOCHUNK -> LEVELCHUNK PROMOTION
      * ========================================================================= */
     @Mixin(ChunkAccess.class)
     public abstract static class ChunkAccessGeoDuck implements GeoSleepEngine.GeoMetaHolder {
         @Unique private volatile GeoSleepEngine.GeoMeta concorde$geoMeta;
 
-        @Override
-        public GeoSleepEngine.GeoMeta concorde$getGeoMeta() {
-            return concorde$geoMeta;
-        }
-
-        @Override
-        public void concorde$setGeoMeta(GeoSleepEngine.GeoMeta meta) {
-            this.concorde$geoMeta = meta;
-        }
+        @Override public GeoSleepEngine.GeoMeta concorde$getGeoMeta() { return concorde$geoMeta; }
+        @Override public void concorde$setGeoMeta(GeoSleepEngine.GeoMeta meta) { this.concorde$geoMeta = meta; }
     }
 
     @Mixin(LevelChunk.class)
@@ -142,7 +230,7 @@ public final class FoliosChunkConcordeMixin {
     }
 
     /* =========================================================================
-     * 2. NOISE CHUNK & RANDOM STATE (CSE + Exact prelimCache + Banding)
+     * 4. NOISE CHUNK & RANDOM STATE (wrap short-circuit + CSE + cellWidth-safe prelim)
      * ========================================================================= */
     @Mixin(NoiseChunk.class)
     public interface NoiseChunkAccess {
@@ -172,6 +260,28 @@ public final class FoliosChunkConcordeMixin {
         @Shadow abstract NoiseChunk forIndex(int arrayIndex);
 
         @Unique private int[] concorde$prelimCache;
+        @Unique private int concorde$prelimSide;
+        @Unique private Set<DensityFunction> concorde$pureNodes;
+
+        @Redirect(method = "<init>",
+                at = @At(value = "INVOKE",
+                        target = "Lnet/minecraft/world/level/levelgen/RandomState;router()Lnet/minecraft/world/level/levelgen/NoiseRouter;"),
+                require = 0)
+        private NoiseRouter concorde$capturePureNodes(RandomState random) {
+            if (ConcordeConfig.enabled && ConcordeConfig.wrapShortCircuit) {
+                this.concorde$pureNodes = FoliosChunkConcorde4.pureNodesOf(random);
+            }
+            return random.router();
+        }
+
+        @Inject(method = "wrap", at = @At("HEAD"), cancellable = true)
+        private void concorde$shortCircuitWrap(DensityFunction df, CallbackInfoReturnable<DensityFunction> cir) {
+            Set<DensityFunction> pure = this.concorde$pureNodes;
+            if (pure != null && pure.contains(df)) {
+                if (ConcordeConfig.debugCounters) ConcordeTelemetry.wrapShortCircuits.increment();
+                cir.setReturnValue(df);
+            }
+        }
 
         @Inject(method = "fillAllDirectly", at = @At("HEAD"), cancellable = true)
         private void concorde$bandFillAllDirectly(double[] values, DensityFunction function, CallbackInfo ci) {
@@ -187,15 +297,24 @@ public final class FoliosChunkConcordeMixin {
         @Inject(method = "preliminarySurfaceLevel", at = @At("HEAD"), cancellable = true)
         private void concorde$getPrelim(int x, int z, CallbackInfoReturnable<Integer> cir) {
             if (!ConcordeConfig.enabled || concorde$prelimCache == null) return;
-            int baseX = this.firstCellX * this.cellWidth;
-            int baseZ = this.firstCellZ * this.cellWidth;
-            int dx = x - baseX;
-            int dz = z - baseZ;
-            if (((dx | dz) & 3) != 0) return;
-            int lx = dx >> 2;
-            int lz = dz >> 2;
-            if (lx >= 0 && lx <= 4 && lz >= 0 && lz <= 4) {
-                int v = concorde$prelimCache[lz * 5 + lx];
+            int cw = this.cellWidth;
+            if (cw <= 0) return;
+            int dx = x - this.firstCellX * cw;
+            int dz = z - this.firstCellZ * cw;
+            if (dx < 0 || dz < 0) return;
+            int lx, lz;
+            if (cw == 4) {
+                if (((dx | dz) & 3) != 0) return;
+                lx = dx >> 2;
+                lz = dz >> 2;
+            } else {
+                if ((dx % cw) != 0 || (dz % cw) != 0) return;
+                lx = dx / cw;
+                lz = dz / cw;
+            }
+            int side = concorde$prelimSide;
+            if (lx < side && lz < side) {
+                int v = concorde$prelimCache[lz * side + lx];
                 if (v != Integer.MIN_VALUE) cir.setReturnValue(v);
             }
         }
@@ -203,44 +322,52 @@ public final class FoliosChunkConcordeMixin {
         @Inject(method = "preliminarySurfaceLevel", at = @At("RETURN"))
         private void concorde$setPrelim(int x, int z, CallbackInfoReturnable<Integer> cir) {
             if (!ConcordeConfig.enabled) return;
-            int baseX = this.firstCellX * this.cellWidth;
-            int baseZ = this.firstCellZ * this.cellWidth;
-            int dx = x - baseX;
-            int dz = z - baseZ;
-            if (((dx | dz) & 3) != 0) return;
-            int lx = dx >> 2;
-            int lz = dz >> 2;
-            if (lx < 0 || lx > 4 || lz < 0 || lz > 4) return;
+            int cw = this.cellWidth;
+            if (cw <= 0) return;
+            int dx = x - this.firstCellX * cw;
+            int dz = z - this.firstCellZ * cw;
+            if (dx < 0 || dz < 0) return;
+            int lx, lz;
+            if (cw == 4) {
+                if (((dx | dz) & 3) != 0) return;
+                lx = dx >> 2;
+                lz = dz >> 2;
+            } else {
+                if ((dx % cw) != 0 || (dz % cw) != 0) return;
+                lx = dx / cw;
+                lz = dz / cw;
+            }
+            int side = (16 / cw) + 1;
+            if (lx >= side || lz >= side) return;
             int[] cache = concorde$prelimCache;
             if (cache == null) {
-                cache = new int[25];
+                cache = new int[side * side];
                 Arrays.fill(cache, Integer.MIN_VALUE);
+                concorde$prelimSide = side;
                 concorde$prelimCache = cache;
             }
-            cache[lz * 5 + lx] = cir.getReturnValue();
+            cache[lz * side + lx] = cir.getReturnValue();
         }
     }
 
     @Mixin(RandomState.class)
-    public abstract static class RandomStateMixin {
-        @Unique private static final ThreadLocal<Boolean> CONCORDE$COMPILING =
-                ThreadLocal.withInitial(() -> Boolean.FALSE);
+    public abstract static class RandomStateMixin implements RandomStateDuck {
         @Unique private volatile RouterProfile concorde$profile;
+        @Unique private final int concorde$genId = FoliosChunkConcorde4.nextGenId();
+
+        @Override public RouterProfile concorde$getProfile() { return concorde$profile; }
+        @Override public void concorde$setProfile(RouterProfile profile) { this.concorde$profile = profile; }
+        @Override public int concorde$getGenId() { return concorde$genId; }
 
         @Inject(method = "router", at = @At("RETURN"), cancellable = true)
         private void concorde$optimizedRouter(CallbackInfoReturnable<NoiseRouter> cir) {
             if (!ConcordeConfig.enabled || !ConcordeConfig.dfCse) return;
-            if (Boolean.TRUE.equals(CONCORDE$COMPILING.get())) return;
             RouterProfile prof = concorde$profile;
-            if (prof == null || prof.configVersion != ConcordeConfig.configVersion) {
-                CONCORDE$COMPILING.set(Boolean.TRUE);
-                try {
-                    prof = FoliosChunkConcorde4.getOrCompile((RandomState) (Object) this);
-                    concorde$profile = prof;
-                } finally {
-                    CONCORDE$COMPILING.set(Boolean.FALSE);
-                }
+            if (prof != null && prof.configVersion == ConcordeConfig.configVersion) {
+                if (prof.optimizedRouter != null) cir.setReturnValue(prof.optimizedRouter);
+                return;
             }
+            prof = FoliosChunkConcorde4.getOrCompile((RandomState) (Object) this);
             if (prof != null && prof.optimizedRouter != null) {
                 cir.setReturnValue(prof.optimizedRouter);
             }
@@ -248,7 +375,8 @@ public final class FoliosChunkConcordeMixin {
     }
 
     /* =========================================================================
-     * 3. GRANULAR NOISE-GEN MIXINS (BaseHeight & Mobs survive C2ME/Noisium!)
+     * 5. GRANULAR NOISE-GEN MIXINS
+     *    (NoiseGenBiomesMixin REMOVED -> vanilla NoiseChunk.cachedClimateSampler runs!)
      * ========================================================================= */
     @Mixin(NoiseBasedChunkGenerator.class)
     public abstract static class NoiseGenBaseHeightMixin {
@@ -271,18 +399,6 @@ public final class FoliosChunkConcordeMixin {
     }
 
     @Mixin(NoiseBasedChunkGenerator.class)
-    public abstract static class NoiseGenBiomesMixin {
-        @Inject(method = "doCreateBiomes", at = @At("HEAD"), cancellable = true)
-        private void concorde$fastBiomes(Blender blender, RandomState random, StructureManager structureManager,
-                                         ChunkAccess chunk, CallbackInfo ci) {
-            if (!ConcordeConfig.enabled || !ConcordeConfig.biomeCache) return;
-            if (blender != null && blender != Blender.empty()) return;
-            NoiseBandEngine.fillBiomesFast(chunk, ((ChunkGenerator) (Object) this).getBiomeSource(), random.sampler());
-            ci.cancel();
-        }
-    }
-
-    @Mixin(NoiseBasedChunkGenerator.class)
     public abstract static class NoiseGenDoFillMixin {
         @Shadow @Final protected Holder<NoiseGeneratorSettings> settings;
         @Shadow protected abstract NoiseChunk createNoiseChunk(ChunkAccess chunk, StructureManager sm,
@@ -293,7 +409,7 @@ public final class FoliosChunkConcordeMixin {
                                                      RandomState random, ChunkAccess chunk,
                                                      int cellMinY, int cellCountY,
                                                      CallbackInfoReturnable<ChunkAccess> cir) {
-            if (!ConcordeConfig.enabled || !ConcordeConfig.noiseBanding
+            if (!ConcordeConfig.enabled || (!ConcordeConfig.noiseBanding && !ConcordeConfig.geoSleepEnabled)
                     || FoliosChunkConcorde1.HAS_NOISIUM || FoliosChunkConcorde1.HAS_C2ME) return;
             if (blender != null && blender != Blender.empty()) return;
 
@@ -313,7 +429,6 @@ public final class FoliosChunkConcordeMixin {
             int chunkMinZ = chunk.getPos().getMinBlockZ();
             int seaLevel = cfg.seaLevel();
 
-            // Pre-compute NoiseChunk + prelim + GeoSleep BEFORE mutating chunk (clean fail-open!).
             NoiseChunk nc;
             int[] prelim;
             int minPrelim, maxPrelim;
@@ -354,7 +469,9 @@ public final class FoliosChunkConcordeMixin {
                         }
                     }
                 }
-                reqMaxY = FoliosChunkConcorde4.initialUpperY(random, maxPrelim, cellH, worldMaxY);
+                reqMaxY = ConcordeConfig.noiseBanding
+                        ? FoliosChunkConcorde4.initialUpperY(random, maxPrelim, cellH, worldMaxY)
+                        : worldMaxY;
             } catch (Throwable t) {
                 ConcordeTelemetry.fallbackErrors.increment();
                 return;
@@ -383,68 +500,53 @@ public final class FoliosChunkConcordeMixin {
 
             int numSecs = chunk.getSections().length;
             boolean useDirect = !FoliosChunkConcorde1.HAS_LITHIUM;
-            boolean[] dirty = slab.ensureDirty(numSecs);
+            slab.ensureSections(numSecs);
+            boolean[] dirty = slab.dirty;
+            short[] nonEmpty = slab.nonEmpty;
+            short[] tickBlk = slab.tickBlk;
+            short[] tickFld = slab.tickFld;
             Arrays.fill(dirty, 0, numSecs, false);
+            Arrays.fill(nonEmpty, 0, numSecs, (short) 0);
+            Arrays.fill(tickBlk, 0, numSecs, (short) 0);
+            Arrays.fill(tickFld, 0, numSecs, (short) 0);
             BlockState air = Blocks.AIR.defaultBlockState();
+            boolean hitTopPlane = false;
 
             NoiseBandEngine.setActiveBand(loIdx, hiIdx);
             try {
-                nc.initializeForFirstCellX();
-                NoiseChunkAccess acc = (NoiseChunkAccess) (Object) nc;
-                for (int cx = 0; cx < cellCountXZ; cx++) {
-                    nc.advanceCellX(cx);
-                    for (int cz = 0; cz < cellCountXZ; cz++) {
-                        int lastSy = -1;
-                        LevelChunkSection curSec = null;
-                        PalettedContainer<BlockState> curPc = null;
-                        for (int cy = loopMaxCy; cy >= loopMinCy; cy--) {
-                            nc.selectCellYZ(cy, cz);
-                            int cellBaseY = (cellMinY + cy) * cellH;
-                            for (int dy = cellH - 1; dy >= 0; dy--) {
-                                int wy = cellBaseY + dy;
-                                if (sleeping && wy < crustBottomY) continue;
-                                if (wy < worldMinY || wy >= worldMaxY) continue;
-                                int sy = chunk.getSectionIndex(wy);
-                                if (sy != lastSy) {
-                                    lastSy = sy;
-                                    curSec = chunk.getSection(sy);
-                                    if (useDirect) curPc = curSec.getStates();
-                                }
-                                int ly = wy & 15;
-                                nc.updateForY(wy, (double) dy / (double) cellH);
-                                for (int dx = 0; dx < cellW; dx++) {
-                                    int lx = cx * cellW + dx;
-                                    nc.updateForX(chunkMinX + lx, (double) dx / (double) cellW);
-                                    for (int dz = 0; dz < cellW; dz++) {
-                                        int lz = cz * cellW + dz;
-                                        nc.updateForZ(chunkMinZ + lz, (double) dz / (double) cellW);
-                                        BlockState st = acc.concorde$getInterpolatedState();
-                                        if (st == null) st = defaultBlock;
-                                        if (st == air || st.isAir()) continue;
-                                        if (useDirect) {
-                                            curPc.getAndSetUnchecked(lx, ly, lz, st);
-                                        } else {
-                                            curSec.setBlockState(lx, ly, lz, st, false);
-                                        }
-                                        dirty[sy] = true;
-                                        int col = (lz << 4) | lx;
-                                        if (wy > topWorld[col]) topWorld[col] = (short) wy;
-                                        if ((st == defaultBlock || st.blocksMotion()) && wy > topOcean[col]) {
-                                            topOcean[col] = (short) wy;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    nc.swapSlices();
-                }
+                hitTopPlane = concorde$runCellLoop(nc, chunk, cellMinY, cellCountXZ, cellW, cellH,
+                        chunkMinX, chunkMinZ, worldMinY, worldMaxY,
+                        loopMinCy, loopMaxCy, loopMaxCy < cellCountY - 1,
+                        sleeping, crustBottomY, defaultBlock, air, useDirect,
+                        topWorld, topOcean, dirty, nonEmpty, tickBlk, tickFld);
             } finally {
                 NoiseBandEngine.clearActiveBand();
                 nc.stopInterpolation();
-                if (useDirect) {
-                    for (int sy = 0; sy < numSecs; sy++) {
-                        if (dirty[sy]) chunk.getSection(sy).recalcBlockCounts();
+            }
+
+            // Real top-plane spire sentinel: if ANY non-air block touched the top row of loopMaxCy,
+            // fill the upper cap with an unbanded NoiseChunk so Tectonic/Terralith spires never clip!
+            if (hitTopPlane && loopMaxCy + 1 < cellCountY) {
+                ConcordeTelemetry.spireExtends.increment();
+                NoiseChunk topNc = createNoiseChunk(chunk, structureManager, blender, random);
+                try {
+                    concorde$runCellLoop(topNc, chunk, cellMinY, cellCountXZ, cellW, cellH,
+                            chunkMinX, chunkMinZ, worldMinY, worldMaxY,
+                            loopMaxCy + 1, cellCountY - 1, false,
+                            false, worldMinY, defaultBlock, air, useDirect,
+                            topWorld, topOcean, dirty, nonEmpty, tickBlk, tickFld);
+                } finally {
+                    topNc.stopInterpolation();
+                }
+            }
+
+            if (useDirect) {
+                for (int sy = 0; sy < numSecs; sy++) {
+                    if (dirty[sy]) {
+                        LevelChunkSectionAccessor sacc = (LevelChunkSectionAccessor) chunk.getSection(sy);
+                        sacc.concorde$setNonEmptyBlockCount(nonEmpty[sy]);
+                        sacc.concorde$setTickingBlockCount(tickBlk[sy]);
+                        sacc.concorde$setTickingFluidCount(tickFld[sy]);
                     }
                 }
             }
@@ -454,6 +556,78 @@ public final class FoliosChunkConcordeMixin {
             ConcordeTelemetry.noiseNanos.add(System.nanoTime() - t0);
             cir.setReturnValue(chunk);
         }
+
+        @Unique
+        private static boolean concorde$runCellLoop(NoiseChunk nc, ChunkAccess chunk,
+                                                    int cellMinY, int cellCountXZ, int cellW, int cellH,
+                                                    int chunkMinX, int chunkMinZ, int worldMinY, int worldMaxY,
+                                                    int loopMinCy, int loopMaxCy, boolean checkTopPlane,
+                                                    boolean sleeping, int crustBottomY,
+                                                    BlockState defaultBlock, BlockState air, boolean useDirect,
+                                                    short[] topWorld, short[] topOcean,
+                                                    boolean[] dirty, short[] nonEmpty,
+                                                    short[] tickBlk, short[] tickFld) {
+            boolean hitTop = false;
+            nc.initializeForFirstCellX();
+            NoiseChunkAccess acc = (NoiseChunkAccess) (Object) nc;
+            for (int cx = 0; cx < cellCountXZ; cx++) {
+                nc.advanceCellX(cx);
+                for (int cz = 0; cz < cellCountXZ; cz++) {
+                    int lastSy = -1;
+                    LevelChunkSection curSec = null;
+                    PalettedContainer<BlockState> curPc = null;
+                    for (int cy = loopMaxCy; cy >= loopMinCy; cy--) {
+                        nc.selectCellYZ(cy, cz);
+                        int cellBaseY = (cellMinY + cy) * cellH;
+                        boolean isTopCell = checkTopPlane && (cy == loopMaxCy);
+                        for (int dy = cellH - 1; dy >= 0; dy--) {
+                            int wy = cellBaseY + dy;
+                            if (sleeping && wy < crustBottomY) continue;
+                            if (wy < worldMinY || wy >= worldMaxY) continue;
+                            int sy = chunk.getSectionIndex(wy);
+                            if (sy != lastSy) {
+                                lastSy = sy;
+                                curSec = chunk.getSection(sy);
+                                if (useDirect) curPc = curSec.getStates();
+                            }
+                            int ly = wy & 15;
+                            boolean isTopRow = isTopCell && (dy == cellH - 1);
+                            nc.updateForY(wy, (double) dy / (double) cellH);
+                            for (int dx = 0; dx < cellW; dx++) {
+                                int lx = cx * cellW + dx;
+                                nc.updateForX(chunkMinX + lx, (double) dx / (double) cellW);
+                                for (int dz = 0; dz < cellW; dz++) {
+                                    int lz = cz * cellW + dz;
+                                    nc.updateForZ(chunkMinZ + lz, (double) dz / (double) cellW);
+                                    BlockState st = acc.concorde$getInterpolatedState();
+                                    if (st == null) st = defaultBlock;
+                                    if (st == air || st.isAir()) continue;
+                                    if (isTopRow) hitTop = true;
+                                    if (useDirect) {
+                                        BlockState prev = curPc.getAndSetUnchecked(lx, ly, lz, st);
+                                        if (prev == air || prev.isAir()) {
+                                            nonEmpty[sy]++;
+                                            if (st.isRandomlyTicking()) tickBlk[sy]++;
+                                            if (!st.getFluidState().isEmpty() && st.getFluidState().isRandomlyTicking()) {
+                                                tickFld[sy]++;
+                                            }
+                                        }
+                                    } else {
+                                        curSec.setBlockState(lx, ly, lz, st, false);
+                                    }
+                                    dirty[sy] = true;
+                                    int col = (lz << 4) | lx;
+                                    if (wy > topWorld[col]) topWorld[col] = (short) wy;
+                                    if (st.blocksMotion() && wy > topOcean[col]) topOcean[col] = (short) wy;
+                                }
+                            }
+                        }
+                    }
+                }
+                nc.swapSlices();
+            }
+            return hitTop;
+        }
     }
 
     @Mixin(NoiseBasedChunkGenerator.class)
@@ -462,7 +636,6 @@ public final class FoliosChunkConcordeMixin {
         private void concorde$skipCarvers(WorldGenRegion level, long seed, RandomState random,
                                           BiomeManager biomeManager, StructureManager structureManager,
                                           ChunkAccess chunk, GenerationStep.Carving step, CallbackInfo ci) {
-            // Only skip carvers when explicitly requested in turbo mode (geosleep preserves caves!).
             if (ConcordeConfig.enabled && ConcordeConfig.turboZeroCarvers) {
                 ConcordeTelemetry.carverChunksSkipped.increment();
                 ci.cancel();
@@ -480,7 +653,7 @@ public final class FoliosChunkConcordeMixin {
     }
 
     /* =========================================================================
-     * 4. AQUIFER BOUNDS GUARD (Exact 1.21.1 long packedPos)
+     * 6. AQUIFER BOUNDS GUARD (Exact 1.21.1 long packedPos)
      * ========================================================================= */
     @Mixin(Aquifer.NoiseBasedAquifer.class)
     public abstract static class AquiferMixin {
@@ -503,7 +676,7 @@ public final class FoliosChunkConcordeMixin {
     }
 
     /* =========================================================================
-     * 5. SURFACE & FEATURES
+     * 7. SURFACE & FEATURES
      * ========================================================================= */
     @Mixin(ChunkGenerator.class)
     public static class ChunkGenDecorMixin {
@@ -584,13 +757,14 @@ public final class FoliosChunkConcordeMixin {
         @Inject(method = "place", at = @At("HEAD"), cancellable = true)
         private void concorde$fastDisk(FeaturePlaceContext<DiskConfiguration> context,
                                        CallbackInfoReturnable<Boolean> cir) {
-            if (!ConcordeConfig.enabled || !ConcordeConfig.diskColumns) return;
-            cir.setReturnValue(FeatureShield.placeDiskFast(context));
+            if (!ConcordeConfig.enabled || !ConcordeConfig.diskColumns || !ConcordeConfig.geoSleepEnabled) return;
+            Boolean res = FeatureShield.tryPlaceDiskSleeping(context);
+            if (res != null) cir.setReturnValue(res);
         }
     }
 
     /* =========================================================================
-     * 6. STRUCTURES (FastJigsaw, Atomic StructureStart, @WrapMethod Locks)
+     * 8. STRUCTURES (FastJigsaw, Atomic StructureStart, @WrapMethod Locks)
      * ========================================================================= */
     @Mixin(StructureTemplate.class)
     public static class StructureTemplateMixin {
@@ -691,7 +865,7 @@ public final class FoliosChunkConcordeMixin {
     }
 
     /* =========================================================================
-     * 7. DIRECT NBT + POOLED DEFLATE + REGION IO + CRUISE + BREACH
+     * 9. DIRECT NBT + POOLED DEFLATE + REGION IO + CRUISE + SINGLE-VOLATILE BREACH
      * ========================================================================= */
     @Mixin(ChunkSerializer.class)
     public static class ChunkSerializerMixin {
@@ -730,10 +904,10 @@ public final class FoliosChunkConcordeMixin {
         @Inject(method = "write", at = @At("HEAD"), cancellable = true)
         private void concorde$skipEmptyPoiEntities(ChunkPos pos, CompoundTag tag, CallbackInfo ci) {
             if (SlipstreamIO.shouldSkipEmptyStorageWrite(folder, pos, tag,
-                    p -> Files.exists(folder.resolve("r." + p.getRegionX() + "." + p.getRegionZ() + ".mca"))
-                            ? getRegionFile(p) : null)) {
+                    p -> SlipstreamIO.regionFileExistsCached(folder, p) ? getRegionFile(p) : null)) {
                 ci.cancel();
             } else {
+                SlipstreamIO.markRegionExists(folder, pos);
                 SlipstreamIO.invalidateNegativeRead(folder, pos);
             }
         }
@@ -785,14 +959,12 @@ public final class FoliosChunkConcordeMixin {
                 at = @At("HEAD"))
         private void concorde$crustBreachGuard(BlockPos pos, BlockState newState, int flags, int recursionLeft,
                                                CallbackInfoReturnable<Boolean> cir) {
-            if (!ConcordeConfig.enabled || !ConcordeConfig.geoSleepEnabled) return;
-            if (GeoWakeScheduler.WAKE_REPLAY_MAX_Y.get() != null) return;
-            if (!GeoSleepEngine.anySleepingFast()) return;
+            // Single static volatile check: skipped in 1 read whenever off, empty, or CRUISE pregen!
+            if (!GeoSleepEngine.ACTIVE_RUNTIME_SLEEP) return;
             int y = pos.getY();
             if (y > GeoSleepEngine.maxTriggerY()) return;
             if (((Object) this) instanceof ServerLevel sl) {
-                // Suppress non-player setBlock wakes (fluid/falling/tick settling) during 0-player CRUISE pregen.
-                if (SlipstreamIO.isCruiseActive(sl)) return;
+                if (GeoWakeScheduler.WAKE_REPLAY_MAX_Y.get() != null) return;
                 if (GeoSleepEngine.hasSleepingChunkFast(sl.dimension(), pos.getX() >> 4, pos.getZ() >> 4)) {
                     boolean record = newState.isAir() || !GeoSleepEngine.isUntouchedStratum(newState);
                     GeoWakeScheduler.maybeTriggerNear(sl, pos.getX(), y, pos.getZ(), record);
@@ -802,7 +974,7 @@ public final class FoliosChunkConcordeMixin {
     }
 
     /* =========================================================================
-     * 8. CHUNK MAP: STAGE MICRO-PROFILER + OPTIONAL PARALLEL MAILBOX + CPS METER
+     * 10. CHUNK MAP: STAGE MICRO-PROFILER + OPTIONAL PARALLEL MAILBOX + CPS METER
      * ========================================================================= */
     @Mixin(ChunkMap.class)
     public abstract static class ChunkMapStageMixin {

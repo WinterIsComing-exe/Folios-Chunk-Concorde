@@ -197,13 +197,12 @@ public final class FoliosChunkConcorde4 {
     public static RouterProfile getOrCompile(RandomState rs) {
         if (rs == null) return null;
         int cfgVer = ConcordeConfig.configVersion;
-        if (rs instanceof RandomStateDuck duck) {
+        if ((Object) rs instanceof RandomStateDuck duck) {
             RouterProfile cached = duck.concorde$getProfile();
             if (cached != null && cached.configVersion == cfgVer) return cached;
             if (Boolean.TRUE.equals(TL_COMPILING.get())) return cached;
             TL_COMPILING.set(Boolean.TRUE);
             try {
-                // Re-check after setting guard
                 cached = duck.concorde$getProfile();
                 if (cached != null && cached.configVersion == cfgVer) return cached;
                 NoiseRouter base = rs.router();
@@ -220,7 +219,7 @@ public final class FoliosChunkConcorde4 {
 
     public static Set<DensityFunction> pureNodesOf(RandomState rs) {
         if (!ConcordeConfig.enabled || !ConcordeConfig.wrapShortCircuit || rs == null) return null;
-        RouterProfile p = (rs instanceof RandomStateDuck duck) ? duck.concorde$getProfile() : getOrCompile(rs);
+        RouterProfile p = ((Object) rs instanceof RandomStateDuck duck) ? duck.concorde$getProfile() : getOrCompile(rs);
         if (p == null || p.configVersion != ConcordeConfig.configVersion) {
             p = getOrCompile(rs);
         }
@@ -268,7 +267,6 @@ public final class FoliosChunkConcorde4 {
             if (doCse) {
                 optimized = base.mapAll(optimizer);
             } else {
-                // Purity scan only (no rewriting) so wrapShortCircuit still works when dfCse=false.
                 base.mapAll(node -> {
                     if (node == null) return null;
                     if (!flagsMap.containsKey(node)) {
@@ -283,7 +281,6 @@ public final class FoliosChunkConcorde4 {
             return new RouterProfile(base, null, true, 0, 0, cfgVer);
         }
 
-        // Build immutable identity-hashed pure node set (read-only across all worker threads).
         Set<DensityFunction> pureSet = Collections.newSetFromMap(new IdentityHashMap<>(flagsMap.size()));
         for (Map.Entry<DensityFunction, Integer> e : flagsMap.entrySet()) {
             int f = e.getValue();
@@ -443,7 +440,7 @@ public final class FoliosChunkConcorde4 {
         private static final ThreadLocal<Ring> TL_RING = ThreadLocal.withInitial(Ring::new);
 
         private static int idOf(Object generator, RandomState rs) {
-            if (rs instanceof RandomStateDuck duck) return duck.concorde$getGenId();
+            if ((Object) rs instanceof RandomStateDuck duck) return duck.concorde$getGenId();
             return System.identityHashCode(rs != null ? rs : generator);
         }
 

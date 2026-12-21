@@ -654,7 +654,7 @@ public final class FoliosChunkConcorde2 {
                         PlacedFeature pf = features.get(idx).value();
                         if (!seen.add(pf)) continue;
                         rng.setFeatureSeed(decoSeed, idx, oreStep);
-                        pf.place(level, nbg, rng, origin);
+                        pf.placeWithBiomeCheck(level, nbg, rng, origin);
                     }
                 }
             } catch (Throwable t) {

@@ -909,11 +909,11 @@ public final class FoliosChunkConcordeMixin {
     @Mixin(RegionFileStorage.class)
     public abstract static class RegionStorageMixin {
         @Shadow @Final private Path folder;
-        @Shadow protected abstract RegionFile getRegionFile(ChunkPos pos, boolean create) throws IOException;
+        @Shadow protected abstract RegionFile getRegionFile(ChunkPos pos) throws IOException;
 
         @Inject(method = "write", at = @At("HEAD"), cancellable = true)
         private void concorde$skipEmptyPoiEntities(ChunkPos pos, CompoundTag tag, CallbackInfo ci) {
-            if (SlipstreamIO.shouldSkipEmptyStorageWrite(folder, pos, tag, p -> getRegionFile(p, false))) {
+            if (SlipstreamIO.shouldSkipEmptyStorageWrite(folder, pos, tag, p -> java.nio.file.Files.exists(folder.resolve("r." + p.getRegionX() + "." + p.getRegionZ() + ".mca")) ? getRegionFile(p) : null)) {
                 ci.cancel();
             } else {
                 SlipstreamIO.invalidateNegativeRead(folder, pos);

@@ -16,7 +16,6 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.util.CubicSpline;
 import net.minecraft.util.KeyDispatchDataCodec;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.biome.Biome;
@@ -93,7 +92,7 @@ public final class FoliosChunkConcorde1 {
         SlipstreamIO.applyCompressionMode(ConcordeConfig.compressionMode);
         NeoForge.EVENT_BUS.register(ServerHooks.class);
         NeoForge.EVENT_BUS.register(EventHandlers.class);
-        LOG.info("[Concorde v2.5] Loaded profile={} (c2me={}, noisium={}, lithium={}, moonrise={}, slo={}, tb={}, chunky={}, comp={}@{})",
+        LOG.info("[Concorde v3.0] Loaded profile={} (c2me={}, noisium={}, lithium={}, moonrise={}, slo={}, tb={}, chunky={}, comp={}@{})",
                 ConcordeConfig.profile, HAS_C2ME, HAS_NOISIUM, HAS_LITHIUM, HAS_MOONRISE, HAS_SLO,
                 HAS_TERRABLENDER, HAS_CHUNKY, ConcordeConfig.compressionMode, ConcordeConfig.deflateLevel);
     }
@@ -125,7 +124,7 @@ public final class FoliosChunkConcorde1 {
             SlipstreamIO.resetState();
             ConcordeFlow.start();
             GeoWakeScheduler.reset();
-            LOG.info("[Concorde v2.5] Active profile={} ({} cores, freeHeap={}MB). Run /concorde stats",
+            LOG.info("[Concorde v3.0] Active profile={} ({} cores, freeHeap={}MB). Run /concorde stats",
                     ConcordeConfig.profile, Runtime.getRuntime().availableProcessors(), freeHeapMB());
         }
 
@@ -189,15 +188,19 @@ public final class FoliosChunkConcorde1 {
         public static volatile boolean enabled = true;
         public static volatile String profile = "geosleep";
         public static volatile boolean geoSleepEnabled = true;
-        public static volatile boolean smartApertures = true;
+        public static volatile boolean smartApertures = false;
         public static volatile boolean turboZeroCarvers = false;
+        public static volatile boolean skipPreGenMobSpawns = false;
         public static volatile int crustDepth = 20;
         public static volatile int wakeTriggerDistance = 24;
         public static volatile int wakeCommitsPerTick = 2;
         public static volatile int wakeRadiusChunks = 1;
 
         public static volatile boolean noiseBanding = true;
+        public static volatile boolean cache2dRing = true;
         public static volatile boolean biomeCache = true;
+        public static volatile boolean biomeFastRead = true;
+        public static volatile boolean regionCursor = true;
         public static volatile boolean surfaceCompiler = true;
         public static volatile boolean placementStreams = true;
         public static volatile boolean fastOre = true;
@@ -224,6 +227,7 @@ public final class FoliosChunkConcorde1 {
                     geoSleepEnabled = false;
                     smartApertures = false;
                     turboZeroCarvers = false;
+                    skipPreGenMobSpawns = false;
                     compressionMode = "deflate";
                     deflateLevel = 1;
                 }
@@ -232,14 +236,16 @@ public final class FoliosChunkConcorde1 {
                     geoSleepEnabled = true;
                     smartApertures = false;
                     turboZeroCarvers = true;
+                    skipPreGenMobSpawns = true;
                     crustDepth = 12;
                     compressionMode = "lz4";
                 }
                 default -> {
                     profile = "geosleep";
                     geoSleepEnabled = true;
-                    smartApertures = true;
+                    smartApertures = false;
                     turboZeroCarvers = false;
+                    skipPreGenMobSpawns = false;
                     crustDepth = 20;
                     compressionMode = "deflate";
                     deflateLevel = 1;
@@ -263,14 +269,18 @@ public final class FoliosChunkConcorde1 {
             profile = props.getProperty("profile", profile).toLowerCase(Locale.ROOT);
             if (!profile.equals("exact") && !profile.equals("geosleep") && !profile.equals("turbo")) profile = "geosleep";
             geoSleepEnabled = getBool(props, "geoSleepEnabled", !profile.equals("exact"));
-            smartApertures = getBool(props, "smartApertures", profile.equals("geosleep"));
+            smartApertures = getBool(props, "smartApertures", false);
             turboZeroCarvers = getBool(props, "turboZeroCarvers", profile.equals("turbo"));
+            skipPreGenMobSpawns = getBool(props, "skipPreGenMobSpawns", profile.equals("turbo"));
             crustDepth = Mth.clamp(getInt(props, "crustDepth", profile.equals("turbo") ? 12 : 20), 8, 48);
             wakeTriggerDistance = Mth.clamp(getInt(props, "wakeTriggerDistance", 24), 12, 48);
             wakeCommitsPerTick = Mth.clamp(getInt(props, "wakeCommitsPerTick", 2), 1, 4);
             wakeRadiusChunks = Mth.clamp(getInt(props, "wakeRadiusChunks", 1), 0, 2);
             noiseBanding = getBool(props, "noiseBanding", noiseBanding);
+            cache2dRing = getBool(props, "cache2dRing", cache2dRing);
             biomeCache = getBool(props, "biomeCache", biomeCache);
+            biomeFastRead = getBool(props, "biomeFastRead", biomeFastRead);
+            regionCursor = getBool(props, "regionCursor", regionCursor);
             surfaceCompiler = getBool(props, "surfaceCompiler", surfaceCompiler);
             placementStreams = getBool(props, "placementStreams", placementStreams);
             fastOre = getBool(props, "fastOre", fastOre);
@@ -296,12 +306,16 @@ public final class FoliosChunkConcorde1 {
             props.setProperty("geoSleepEnabled", Boolean.toString(geoSleepEnabled));
             props.setProperty("smartApertures", Boolean.toString(smartApertures));
             props.setProperty("turboZeroCarvers", Boolean.toString(turboZeroCarvers));
+            props.setProperty("skipPreGenMobSpawns", Boolean.toString(skipPreGenMobSpawns));
             props.setProperty("crustDepth", Integer.toString(crustDepth));
             props.setProperty("wakeTriggerDistance", Integer.toString(wakeTriggerDistance));
             props.setProperty("wakeCommitsPerTick", Integer.toString(wakeCommitsPerTick));
             props.setProperty("wakeRadiusChunks", Integer.toString(wakeRadiusChunks));
             props.setProperty("noiseBanding", Boolean.toString(noiseBanding));
+            props.setProperty("cache2dRing", Boolean.toString(cache2dRing));
             props.setProperty("biomeCache", Boolean.toString(biomeCache));
+            props.setProperty("biomeFastRead", Boolean.toString(biomeFastRead));
+            props.setProperty("regionCursor", Boolean.toString(regionCursor));
             props.setProperty("surfaceCompiler", Boolean.toString(surfaceCompiler));
             props.setProperty("placementStreams", Boolean.toString(placementStreams));
             props.setProperty("fastOre", Boolean.toString(fastOre));
@@ -318,7 +332,7 @@ public final class FoliosChunkConcorde1 {
             try {
                 Files.createDirectories(path().getParent());
                 try (OutputStream out = Files.newOutputStream(path())) {
-                    props.store(out, "Folio's Chunk Concorde v2.5 (NeoForge 1.21.1)");
+                    props.store(out, "Folio's Chunk Concorde v3.0 (NeoForge 1.21.1)");
                 }
             } catch (IOException ex) {
                 LOG.warn("[Concorde] Config save failed: {}", ex.toString());
@@ -358,8 +372,11 @@ public final class FoliosChunkConcorde1 {
         @Override
         public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
             if (mixinClassName.endsWith("$TemplatePoolMixin") && slo) return false;
-            if ((mixinClassName.endsWith("$NoiseGenMixin") || mixinClassName.endsWith("$ChunkGenDecorMixin"))
+            if ((mixinClassName.endsWith("$NoiseGenMixin") || mixinClassName.endsWith("$NoiseChunkMixin")
+                    || mixinClassName.endsWith("$NoiseCache2DMixin") || mixinClassName.endsWith("$ChunkGenDecorMixin"))
                     && (c2me || moonrise)) return false;
+            if ((mixinClassName.endsWith("$RegionStorageMixin") || mixinClassName.endsWith("$RegionVersionMixin"))
+                    && moonrise) return false;
             return true;
         }
 
@@ -370,19 +387,20 @@ public final class FoliosChunkConcorde1 {
     }
 
     /* =========================================================================
-     * 3. REAL TELEMETRY ONLY (Zero dead stubs!)
+     * 3. REAL TELEMETRY ONLY
      * ========================================================================= */
     public static final class ConcordeTelemetry {
         public static final LongAdder noiseChunksBanded = new LongAdder();
         public static final LongAdder noiseBandCellsSkipped = new LongAdder();
         public static final LongAdder noiseUniformSections = new LongAdder();
+        public static final LongAdder cache2dHits = new LongAdder();
         public static final LongAdder noiseNanos = new LongAdder();
 
         public static final LongAdder biomeChunksCached = new LongAdder();
         public static final LongAdder biomeL1Hits = new LongAdder();
         public static final LongAdder biomeL2Hits = new LongAdder();
         public static final LongAdder biomeMisses = new LongAdder();
-        public static final LongAdder biomeSectionsCopied = new LongAdder();
+        public static final LongAdder biomeVoronoiSkipped = new LongAdder();
 
         public static final LongAdder surfaceChunksSliced = new LongAdder();
         public static final LongAdder surfaceRulesBefore = new LongAdder();
@@ -401,7 +419,9 @@ public final class FoliosChunkConcorde1 {
 
         public static final LongAdder placementFastRuns = new LongAdder();
         public static final LongAdder placementFallbackRuns = new LongAdder();
+        public static final LongAdder placementCustomBypassed = new LongAdder();
         public static final LongAdder placementYCutoffs = new LongAdder();
+        public static final LongAdder regionCursorHits = new LongAdder();
 
         public static final LongAdder oreSectionsSkipped = new LongAdder();
         public static final LongAdder oreSectionsChecked = new LongAdder();
@@ -415,7 +435,7 @@ public final class FoliosChunkConcorde1 {
 
         public static final LongAdder deflateChunks = new LongAdder();
         public static final LongAdder emptyPoiEntSkipped = new LongAdder();
-        public static final LongAdder negCacheHits = new LongAdder();
+        public static final LongAdder spawnMobsSkipped = new LongAdder();
         public static final LongAdder fluidTicksSkipped = new LongAdder();
         public static final LongAdder cruiseTicksSkipped = new LongAdder();
         public static final LongAdder fallbackErrors = new LongAdder();
@@ -432,32 +452,34 @@ public final class FoliosChunkConcorde1 {
             long jTot = Math.max(1L, jigsawCacheHits.sum() + jigsawCacheMisses.sum());
             double jPct = 100.0 * jigsawCacheHits.sum() / jTot;
             long wk = Math.max(1L, geoWakeCompleted.sum());
+            long geoTot = Math.max(1L, geoSleepChunks.sum() + geoEagerStructures.sum() + geoEagerApertures.sum());
+            double sleepPct = 100.0 * geoSleepChunks.sum() / geoTot;
 
             return String.join("\n",
-                    "=== Folio's Chunk Concorde v2.5 Stats ===",
+                    "=== Folio's Chunk Concorde v3.0 Stats ===",
                     "Mode: enabled=" + ConcordeConfig.enabled + " profile=" + ConcordeConfig.profile
-                            + " pregen=" + SlipstreamIO.stateLabel()
+                            + " pregen=" + SlipstreamIO.stateLabel() + " mobSkip=" + ConcordeConfig.skipPreGenMobSpawns
                             + " freeHeap=" + freeHeapMB() + "MB",
-                    String.format(Locale.ROOT, "NOISE: chunks=%d avg=%.2fms | skippedCells=%d uniformSec=%d",
+                    String.format(Locale.ROOT, "NOISE: chunks=%d avg=%.2fms | skippedCells=%d uniformSec=%d cache2dHit=%d",
                             noiseChunksBanded.sum(), (noiseNanos.sum() / 1e6) / nc,
-                            noiseBandCellsSkipped.sum(), noiseUniformSections.sum()),
-                    String.format(Locale.ROOT, "GEOSLEEP: sleeping=%d eagerStruct=%d eagerAper=%d | woke=%d(queued=%d, avg=%.1fms)",
-                            geoSleepChunks.sum(), geoEagerStructures.sum(), geoEagerApertures.sum(),
+                            noiseBandCellsSkipped.sum(), noiseUniformSections.sum(), cache2dHits.sum()),
+                    String.format(Locale.ROOT, "GEOSLEEP: sleeping=%d (%.1f%%) eagerStruct=%d eagerAper=%d | woke=%d(queued=%d, avg=%.1fms)",
+                            geoSleepChunks.sum(), sleepPct, geoEagerStructures.sum(), geoEagerApertures.sum(),
                             geoWakeCompleted.sum(), geoWakeQueued.sum(), (geoWakeNanos.sum() / 1e6) / wk),
-                    String.format(Locale.ROOT, "BIOMES: chunks=%d hit=%.1f%% (L1=%d L2=%d miss=%d) copiedSec=%d",
-                            biomeChunksCached.sum(), bHitPct, biomeL1Hits.sum(), biomeL2Hits.sum(),
-                            biomeMisses.sum(), biomeSectionsCopied.sum()),
+                    String.format(Locale.ROOT, "BIOMES: chunks=%d L1hit=%.1f%% (miss=%d) voronoiSkip=%d",
+                            biomeChunksCached.sum(), bHitPct, biomeMisses.sum(), biomeVoronoiSkipped.sum()),
                     String.format(Locale.ROOT, "SURFACE: chunks=%d avg=%.2fms | trimmed=%.1f%% crustStrip=%d | carverSkip=%d",
                             surfaceChunksSliced.sum(), (surfaceNanos.sum() / 1e6) / sc,
                             sTrim, surfaceCrustStripped.sum(), carverChunksSkipped.sum()),
-                    String.format(Locale.ROOT, "FEATURES: placeFast=%d placeFallback=%d yCut=%d | oreSkip=%d(%.1f%%) oreCorners=%d diskSkip=%d",
-                            placementFastRuns.sum(), placementFallbackRuns.sum(), placementYCutoffs.sum(),
+                    String.format(Locale.ROOT, "FEATURES: placeFast=%d customBypass=%d fallback=%d yCut=%d regCursor=%d | oreSkip=%d(%.1f%%) corners=%d diskSkip=%d",
+                            placementFastRuns.sum(), placementCustomBypassed.sum(), placementFallbackRuns.sum(),
+                            placementYCutoffs.sum(), regionCursorHits.sum(),
                             oreSectionsSkipped.sum(), oPct, oreCornersSkipped.sum(), diskColumnsSkipped.sum()),
                     String.format(Locale.ROOT, "STRUCTS: poolCdf=%d | jigsawHit=%d(%.1f%%)",
                             poolCdfPicks.sum(), jigsawCacheHits.sum(), jPct),
-                    String.format(Locale.ROOT, "IO/TICK: comp=%s(lvl=%d) deflate=%d emptySkip=%d negHit=%d fluidSkip=%d cruiseSkip=%d errs=%d",
+                    String.format(Locale.ROOT, "IO/TICK: comp=%s(lvl=%d) deflate=%d emptySkip=%d mobSkip=%d fluidSkip=%d cruiseSkip=%d errs=%d",
                             ConcordeConfig.compressionMode, ConcordeConfig.deflateLevel, deflateChunks.sum(),
-                            emptyPoiEntSkipped.sum(), negCacheHits.sum(), fluidTicksSkipped.sum(),
+                            emptyPoiEntSkipped.sum(), spawnMobsSkipped.sum(), fluidTicksSkipped.sum(),
                             cruiseTicksSkipped.sum(), fallbackErrors.sum())
             );
         }
@@ -470,7 +492,6 @@ public final class FoliosChunkConcorde1 {
         private static final int L2_SIZE = 1 << 16;
         private static final int L2_MASK = L2_SIZE - 1;
         private static volatile AtomicReferenceArray<ColEntry> L2 = new AtomicReferenceArray<>(L2_SIZE);
-
         private static final ThreadLocal<MutablePointCtx> TL_CTX = ThreadLocal.withInitial(MutablePointCtx::new);
 
         static final class MutablePointCtx implements DensityFunction.FunctionContext {
@@ -578,21 +599,11 @@ public final class FoliosChunkConcorde1 {
                 this.channel = channel;
             }
 
-            @Override
-            public double compute(FunctionContext ctx) {
-                return cache.getChannel(channel, ctx.blockX(), ctx.blockZ());
-            }
-
-            @Override
-            public void fillArray(double[] array, ContextProvider provider) {
-                provider.fillAllDirectly(array, this);
-            }
-
-            @Override
-            public DensityFunction mapAll(Visitor visitor) {
+            @Override public double compute(FunctionContext ctx) { return cache.getChannel(channel, ctx.blockX(), ctx.blockZ()); }
+            @Override public void fillArray(double[] array, ContextProvider provider) { provider.fillAllDirectly(array, this); }
+            @Override public DensityFunction mapAll(Visitor visitor) {
                 return visitor.apply(new Cached2DChannel(cache, orig.mapAll(visitor), channel));
             }
-
             @Override public double minValue() { return orig.minValue(); }
             @Override public double maxValue() { return orig.maxValue(); }
             @Override public KeyDispatchDataCodec<? extends DensityFunction> codec() { return orig.codec(); }
@@ -613,7 +624,7 @@ public final class FoliosChunkConcorde1 {
     }
 
     /* =========================================================================
-     * 5. SURFACE COMPILER (Proven biome slice + safe crust deep-rule strip)
+     * 5. SURFACE COMPILER (Chunk-biome slice + conditional crust strip)
      * ========================================================================= */
     public static final class SurfaceCompiler {
         public static final ThreadLocal<Boolean> IN_CONCORDE = ThreadLocal.withInitial(() -> Boolean.FALSE);
@@ -626,7 +637,7 @@ public final class FoliosChunkConcorde1 {
         private static final int MAX_KEYS = 256;
 
         private static volatile Field F_SEQ_LIST, F_TEST_IF, F_TEST_THEN, F_BIOME_TEST, F_NOT_INVERT;
-        private static volatile Field F_VGRAD_NAME, F_VGRAD_TRUE, F_TB_BY_NS, F_TB_BASE;
+        private static volatile Field F_VGRAD_NAME, F_TB_BY_NS, F_TB_BASE;
         private static volatile boolean initDone;
 
         private static synchronized void initReflect() {
@@ -645,7 +656,6 @@ public final class FoliosChunkConcorde1 {
                         F_NOT_INVERT = findField(inner, "invert");
                     } else if (sn.equals("VerticalGradientConditionSource")) {
                         F_VGRAD_NAME = findField(inner, "randomName");
-                        F_VGRAD_TRUE = findField(inner, "trueAtAndBelow");
                     }
                 }
             } catch (Throwable t) {
@@ -689,7 +699,7 @@ public final class FoliosChunkConcorde1 {
             SurfaceRules.RuleSource hit = byHash.get(hash);
             if (hit != null) return hit;
 
-            int[] counts = new int[3]; // [before, after, deepStripped]
+            int[] counts = new int[3];
             SurfaceRules.RuleSource out = pruneRule(root, biomes, stripDeepslate, stripBedrock, counts);
             if (out == null) out = EMPTY_RULE;
             ConcordeTelemetry.surfaceRulesBefore.add(counts[0]);
@@ -791,35 +801,29 @@ public final class FoliosChunkConcorde1 {
                         biomes, stripDeepslate, stripBedrock, counts);
                 return -inner;
             }
-            if (sn.equals("VerticalGradientConditionSource") && F_VGRAD_NAME != null && F_VGRAD_TRUE != null) {
+            if (sn.equals("VerticalGradientConditionSource") && F_VGRAD_NAME != null) {
                 String name = String.valueOf(F_VGRAD_NAME.get(cond)).toLowerCase(Locale.ROOT);
-                if (stripBedrock && name.contains("bedrock_floor")) {
-                    counts[2]++;
-                    return -1;
-                }
-                if (stripDeepslate && name.contains("deepslate")) {
-                    counts[2]++;
-                    return -1;
-                }
+                if (stripBedrock && name.contains("bedrock_floor")) { counts[2]++; return -1; }
+                if (stripDeepslate && name.contains("deepslate")) { counts[2]++; return -1; }
             }
             return 0;
         }
     }
 
     /* =========================================================================
-     * 6. NOISE BAND ENGINE (Isolated banded NoiseChunk + int[25] prelim + FlatSpline)
+     * 6. NOISE BAND ENGINE (Zero duplicate acquire() — fillFromNoise holds locks!)
      * ========================================================================= */
     public static final class NoiseBandEngine {
         public static final ThreadLocal<short[]> TL_TOP_WORLD = ThreadLocal.withInitial(() -> new short[256]);
         public static final ThreadLocal<short[]> TL_TOP_OCEAN = ThreadLocal.withInitial(() -> new short[256]);
 
-        public static int[] samplePrelimGrid(NoiseChunk fullNc, int chunkMinX, int chunkMinZ) {
+        public static int[] samplePrelimGrid(NoiseChunk nc, int chunkMinX, int chunkMinZ) {
             int[] grid = new int[25];
             for (int gz = 0; gz < 5; gz++) {
                 int wz = chunkMinZ + (gz << 2);
                 int row = gz * 5;
                 for (int gx = 0; gx < 5; gx++) {
-                    grid[row + gx] = fullNc.preliminarySurfaceLevel(chunkMinX + (gx << 2), wz);
+                    grid[row + gx] = nc.preliminarySurfaceLevel(chunkMinX + (gx << 2), wz);
                 }
             }
             return grid;
@@ -856,7 +860,7 @@ public final class FoliosChunkConcorde1 {
             );
         }
 
-        public static void fillUniformSection(LevelChunkSection section, BlockState state) {
+        public static void fillUniformSectionUnchecked(LevelChunkSection section, BlockState state) {
             if (state.isAir()) return;
             if (HAS_LITHIUM) {
                 for (int y = 0; y < 16; y++)
@@ -866,15 +870,10 @@ public final class FoliosChunkConcorde1 {
                 return;
             }
             PalettedContainer<BlockState> states = section.getStates();
-            
-            try {
-                for (int y = 0; y < 16; y++)
-                    for (int z = 0; z < 16; z++)
-                        for (int x = 0; x < 16; x++)
-                            states.getAndSetUnchecked(x, y, z, state);
-            } finally {
-                
-            }
+            for (int y = 0; y < 16; y++)
+                for (int z = 0; z < 16; z++)
+                    for (int x = 0; x < 16; x++)
+                        states.getAndSetUnchecked(x, y, z, state);
             section.recalcBlockCounts();
         }
 
@@ -888,7 +887,6 @@ public final class FoliosChunkConcorde1 {
                 if (secY >= crustBottomY) break;
                 LevelChunkSection sec = chunk.getSection(sy);
                 if (sy == 0) {
-                    // Bottom-most section sealed with bedrock layer at local y=0 + strata above
                     if (HAS_LITHIUM) {
                         for (int y = 0; y < 16; y++) {
                             BlockState s = y == 0 ? bedrock : (secY + y < 0 ? deep : defaultBlock);
@@ -898,28 +896,22 @@ public final class FoliosChunkConcorde1 {
                         }
                     } else {
                         PalettedContainer<BlockState> states = sec.getStates();
-                        
-                        try {
-                            for (int y = 0; y < 16; y++) {
-                                BlockState s = y == 0 ? bedrock : (secY + y < 0 ? deep : defaultBlock);
-                                for (int z = 0; z < 16; z++)
-                                    for (int x = 0; x < 16; x++)
-                                        states.getAndSetUnchecked(x, y, z, s);
-                            }
-                        } finally {
-                            
+                        for (int y = 0; y < 16; y++) {
+                            BlockState s = y == 0 ? bedrock : (secY + y < 0 ? deep : defaultBlock);
+                            for (int z = 0; z < 16; z++)
+                                for (int x = 0; x < 16; x++)
+                                    states.getAndSetUnchecked(x, y, z, s);
                         }
                         sec.recalcBlockCounts();
                     }
                 } else {
-                    fillUniformSection(sec, secY < 0 ? deep : defaultBlock);
+                    fillUniformSectionUnchecked(sec, secY < 0 ? deep : defaultBlock);
                 }
                 ConcordeTelemetry.noiseUniformSections.increment();
             }
         }
 
-        public static void fillBiomesFast(ChunkAccess chunk, BiomeSource biomeSource,
-                                          Climate.Sampler sampler, boolean sleeping, int crustBottomY) {
+        public static void fillBiomesFast(ChunkAccess chunk, BiomeSource biomeSource, Climate.Sampler sampler) {
             int qx0 = chunk.getPos().getMinBlockX() >> 2;
             int qz0 = chunk.getPos().getMinBlockZ() >> 2;
             Climate.Sampler cached = ConcordeConfig.biomeCache
@@ -928,48 +920,11 @@ public final class FoliosChunkConcorde1 {
 
             LevelChunkSection[] secs = chunk.getSections();
             int minSec = chunk.getMinSection();
-            int crustSecIdx = sleeping ? Math.max(0, chunk.getSectionIndex(crustBottomY)) : 0;
-
-            // Fill active top-down (so sleeping subterranean sections can reuse crust bottom biome cleanly!)
-            for (int sy = secs.length - 1; sy >= crustSecIdx; sy--) {
+            BiomeResolver resolver = (qx, qy, qz, s) -> biomeSource.getNoiseBiome(qx, qy, qz, s);
+            for (int sy = 0; sy < secs.length; sy++) {
                 LevelChunkSection sec = secs[sy];
                 if (sec == null) continue;
-                int baseQy = (minSec + sy) << 2;
-                BiomeResolver resolver = (qx, qy, qz, s) -> biomeSource.getNoiseBiome(qx, qy, qz, s);
-                sec.fillBiomesFromNoise(resolver, cached, qx0, baseQy, qz0);
-                // Ensure exact y offset isn't skipped by resolver
-                if (sleeping && sy == crustSecIdx) {
-                    copyCrustBiomeBelow(secs, crustSecIdx, baseQy, qx0, qz0, biomeSource, cached);
-                }
-            }
-        }
-
-        private static void copyCrustBiomeBelow(LevelChunkSection[] secs, int crustSecIdx, int crustQy,
-                                                int qx0, int qz0, BiomeSource src, Climate.Sampler sampler) {
-            @SuppressWarnings("unchecked")
-            Holder<Biome>[] row = new Holder[16];
-            for (int qz = 0; qz < 4; qz++) {
-                for (int qx = 0; qx < 4; qx++) {
-                    row[(qz << 2) | qx] = src.getNoiseBiome(qx0 + qx, crustQy, qz0 + qz, sampler);
-                }
-            }
-            for (int sy = 0; sy < crustSecIdx; sy++) {
-                LevelChunkSection sec = secs[sy];
-                if (sec == null) continue;
-                if (sec.getBiomes() instanceof PalettedContainer<Holder<Biome>> pc) {
-                    pc.acquire();
-                    try {
-                        for (int qy = 0; qy < 4; qy++)
-                            for (int qz = 0; qz < 4; qz++)
-                                for (int qx = 0; qx < 4; qx++)
-                                    pc.getAndSetUnchecked(qx, qy, qz, row[(qz << 2) | qx]);
-                    } finally {
-                        pc.release();
-                    }
-                    ConcordeTelemetry.biomeSectionsCopied.increment();
-                } else {
-                    sec.fillBiomesFromNoise((qx, qy, qz, s) -> row[((qz & 3) << 2) | (qx & 3)], sampler, qx0, crustQy, qz0);
-                }
+                sec.fillBiomesFromNoise(resolver, cached, qx0, (minSec + sy) << 2, qz0);
             }
         }
 
@@ -986,43 +941,6 @@ public final class FoliosChunkConcorde1 {
                     if (oy >= minY) oceanHm.update(x, oy, z, stone);
                 }
             }
-        }
-    }
-
-    public static final class FlatSpline {
-        final float[] locations, values, derivatives;
-        final FlatSpline[] children;
-
-        private FlatSpline(float[] locations, float[] values, float[] derivatives, FlatSpline[] children) {
-            this.locations = locations;
-            this.values = values;
-            this.derivatives = derivatives;
-            this.children = children;
-        }
-
-        public static FlatSpline compile(CubicSpline<?, ?> spline) {
-            if (spline instanceof CubicSpline.Constant<?, ?> c) {
-                return new FlatSpline(new float[]{0f}, new float[]{c.value()}, new float[]{0f}, null);
-            }
-            if (spline instanceof CubicSpline.Multipoint<?, ?> mp) {
-                float[] locs = mp.locations();
-                float[] ders = mp.derivatives();
-                List<? extends CubicSpline<?, ?>> vals = mp.values();
-                int n = locs.length;
-                float[] fv = new float[n];
-                FlatSpline[] kids = null;
-                for (int i = 0; i < n; i++) {
-                    CubicSpline<?, ?> sub = vals.get(i);
-                    if (sub instanceof CubicSpline.Constant<?, ?> c) fv[i] = c.value();
-                    else {
-                        fv[i] = Float.NaN;
-                        if (kids == null) kids = new FlatSpline[n];
-                        kids[i] = compile(sub);
-                    }
-                }
-                return new FlatSpline(locs.clone(), fv, ders.clone(), kids);
-            }
-            return null;
         }
     }
 
@@ -1046,7 +964,8 @@ public final class FoliosChunkConcorde1 {
                                 }
                                 ConcordeConfig.applyProfile(n);
                                 CachedClimateSampler.clearL2();
-                                ctx.getSource().sendSuccess(() -> Component.literal("[Concorde] profile -> " + n), true);
+                                ctx.getSource().sendSuccess(() -> Component.literal("[Concorde] profile -> " + n
+                                        + (n.equals("turbo") ? " (restart recommended for uniform LZ4)" : "")), true);
                                 return 1;
                             })))
                     .then(Commands.literal("wake").then(Commands.argument("radius", IntegerArgumentType.integer(0, 16))
@@ -1106,7 +1025,10 @@ public final class FoliosChunkConcorde1 {
                                     case "geosleep" -> ConcordeConfig.geoSleepEnabled = !ConcordeConfig.geoSleepEnabled;
                                     case "apertures" -> ConcordeConfig.smartApertures = !ConcordeConfig.smartApertures;
                                     case "banding" -> ConcordeConfig.noiseBanding = !ConcordeConfig.noiseBanding;
+                                    case "cache2d" -> ConcordeConfig.cache2dRing = !ConcordeConfig.cache2dRing;
                                     case "biome" -> ConcordeConfig.biomeCache = !ConcordeConfig.biomeCache;
+                                    case "voronoi" -> ConcordeConfig.biomeFastRead = !ConcordeConfig.biomeFastRead;
+                                    case "cursor" -> ConcordeConfig.regionCursor = !ConcordeConfig.regionCursor;
                                     case "surface" -> ConcordeConfig.surfaceCompiler = !ConcordeConfig.surfaceCompiler;
                                     case "placement" -> ConcordeConfig.placementStreams = !ConcordeConfig.placementStreams;
                                     case "ore" -> ConcordeConfig.fastOre = !ConcordeConfig.fastOre;
@@ -1115,11 +1037,12 @@ public final class FoliosChunkConcorde1 {
                                     case "pool" -> ConcordeConfig.templatePoolCdf = !ConcordeConfig.templatePoolCdf;
                                     case "fluid" -> ConcordeConfig.fluidSkip = !ConcordeConfig.fluidSkip;
                                     case "poi" -> ConcordeConfig.skipEmptyPoiEntities = !ConcordeConfig.skipEmptyPoiEntities;
+                                    case "mobspawn" -> ConcordeConfig.skipPreGenMobSpawns = !ConcordeConfig.skipPreGenMobSpawns;
                                     case "deflate" -> ConcordeConfig.pooledDeflate = !ConcordeConfig.pooledDeflate;
                                     case "cruise" -> ConcordeConfig.cruiseMode = !ConcordeConfig.cruiseMode;
                                     default -> {
                                         ctx.getSource().sendFailure(Component.literal(
-                                                "all|geosleep|apertures|banding|biome|surface|placement|ore|disk|jigsaw|pool|fluid|poi|deflate|cruise"));
+                                                "all|geosleep|apertures|banding|cache2d|biome|voronoi|cursor|surface|placement|ore|disk|jigsaw|pool|fluid|poi|mobspawn|deflate|cruise"));
                                         yield false;
                                     }
                                 };

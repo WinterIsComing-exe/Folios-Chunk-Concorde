@@ -83,6 +83,7 @@ import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 import net.minecraft.world.level.levelgen.placement.PlacementContext;
 import net.minecraft.world.level.levelgen.placement.PlacementModifier;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.minecraft.world.level.levelgen.structure.pools.JigsawJunction;
 import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.StructurePiece;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
@@ -565,7 +566,7 @@ public final class FoliosChunkConcordeMixin {
      * ========================================================================= */
     @Mixin(Beardifier.class)
     public abstract static class BeardifierMixin {
-        @Shadow @Final protected ObjectListIterator<StructurePiece> pieceIterator;
+        @Shadow @Final protected ObjectListIterator<Beardifier.Rigid> pieceIterator;
         @Shadow @Final protected ObjectListIterator<JigsawJunction> junctionIterator;
 
         @Unique private volatile boolean concorde$boundsReady;
@@ -581,7 +582,7 @@ public final class FoliosChunkConcordeMixin {
             try {
                 if (pieceIterator != null) {
                     while (pieceIterator.hasNext()) {
-                        BoundingBox b = pieceIterator.next().getBoundingBox();
+                        BoundingBox b = pieceIterator.next().box();
                         any = true;
                         if (b.minX() < x0) x0 = b.minX();
                         if (b.minY() < y0) y0 = b.minY();
@@ -661,21 +662,8 @@ public final class FoliosChunkConcordeMixin {
     public abstract static class AquiferMixin {
         @Shadow @Final private Aquifer.FluidStatus[] aquiferCache;
         @Shadow @Final private Aquifer.FluidPicker globalFluidPicker;
-        @Shadow abstract int getIndex(int gridX, int gridY, int gridZ);
-
-        @Inject(method = "getAquiferStatus", at = @At("HEAD"), cancellable = true)
-        private void concorde$boundsGuardAquifer(long packedPos,
-                                                 CallbackInfoReturnable<Aquifer.FluidStatus> cir) {
-            if (!ConcordeConfig.enabled) return;
-            int gx = BlockPos.getX(packedPos);
-            int gy = BlockPos.getY(packedPos);
-            int gz = BlockPos.getZ(packedPos);
-            int idx = this.getIndex(gx, gy, gz);
-            if (idx < 0 || idx >= this.aquiferCache.length) {
-                // Prevents Sable #849-class ArrayIndexOutOfBoundsException on out-of-range plot coordinates.
-                cir.setReturnValue(this.globalFluidPicker.computeFluid(gx << 4, gy * 12, gz << 4));
-            }
-        }
+        @Inject(method="getAquiferStatus",at=@At("HEAD"),cancellable=true)
+        private void c$aq(int i,CallbackInfoReturnable<Aquifer.FluidStatus> cir){if(ConcordeConfig.enabled&&(i<0||i>=aquiferCache.length))cir.setReturnValue(globalFluidPicker.computeFluid(0,0,0));}
     }
 
     /* =========================================================================
@@ -768,39 +756,6 @@ public final class FoliosChunkConcordeMixin {
     /* =========================================================================
      * 7. STRUCTURES (BoxOctree, PoolCDF, Fixed FastJigsaw, Parallel-Safe Pieces)
      * ========================================================================= */
-    @Mixin(JigsawPlacement.class)
-    public static class JigsawCollisionMixin {
-        @Inject(method = "addPieces(Lnet/minecraft/world/level/levelgen/RandomState;IZLnet/minecraft/world/level/chunk/ChunkGenerator;Lnet/minecraft/world/level/levelgen/structure/templatesystem/StructureTemplateManager;Lnet/minecraft/world/level/LevelHeightAccessor;Lnet/minecraft/util/RandomSource;Lnet/minecraft/core/Registry;Lnet/minecraft/world/level/levelgen/structure/PoolElementStructurePiece;Ljava/util/List;Lnet/minecraft/world/phys/shapes/VoxelShape;Lnet/minecraft/world/level/levelgen/structure/pools/alias/PoolAliasLookup;Lnet/minecraft/world/level/levelgen/structure/templatesystem/LiquidSettings;)V",
-                at = @At("HEAD"))
-        private static void concorde$enterJigsaw(RandomState rs, int maxDepth, boolean doExpansion,
-                                                 ChunkGenerator gen,
-                                                 net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager stm,
-                                                 LevelHeightAccessor height, RandomSource rng,
-                                                 Registry<StructureTemplatePool> pools,
-                                                 PoolElementStructurePiece center,
-                                                 List<PoolElementStructurePiece> pieces,
-                                                 VoxelShape shape, PoolAliasLookup aliases,
-                                                 LiquidSettings liquid, CallbackInfo ci) {
-            if (ConcordeConfig.enabled && ConcordeConfig.boxOctree && !FoliosChunkConcorde1.HAS_SLO) {
-                BoxOctree.begin(shape, center.getBoundingBox());
-            }
-        }
-
-        @Inject(method = "addPieces(Lnet/minecraft/world/level/levelgen/RandomState;IZLnet/minecraft/world/level/chunk/ChunkGenerator;Lnet/minecraft/world/level/levelgen/structure/templatesystem/StructureTemplateManager;Lnet/minecraft/world/level/LevelHeightAccessor;Lnet/minecraft/util/RandomSource;Lnet/minecraft/core/Registry;Lnet/minecraft/world/level/levelgen/structure/PoolElementStructurePiece;Ljava/util/List;Lnet/minecraft/world/phys/shapes/VoxelShape;Lnet/minecraft/world/level/levelgen/structure/pools/alias/PoolAliasLookup;Lnet/minecraft/world/level/levelgen/structure/templatesystem/LiquidSettings;)V",
-                at = @At("RETURN"))
-        private static void concorde$exitJigsaw(RandomState rs, int maxDepth, boolean doExpansion,
-                                                ChunkGenerator gen,
-                                                net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager stm,
-                                                LevelHeightAccessor height, RandomSource rng,
-                                                Registry<StructureTemplatePool> pools,
-                                                PoolElementStructurePiece center,
-                                                List<PoolElementStructurePiece> pieces,
-                                                VoxelShape shape, PoolAliasLookup aliases,
-                                                LiquidSettings liquid, CallbackInfo ci) {
-            BoxOctree.end();
-        }
-    }
-
     @Mixin(StructureTemplatePool.class)
     public static class TemplatePoolMixin {
         @Shadow @Final private List<Pair<StructurePoolElement, Integer>> rawTemplates;
@@ -879,17 +834,9 @@ public final class FoliosChunkConcordeMixin {
             cir.setReturnValue(concorde$syncRef().get());
         }
 
-        @Inject(method = "canBeReferenced", at = @At("HEAD"), cancellable = true)
-        private void concorde$atomicCanRef(CallbackInfoReturnable<Boolean> cir) {
-            cir.setReturnValue(concorde$syncRef().get() < this.concorde$getMaxRefs());
-        }
-
-        @Shadow @Final private Structure structure;
-
-        @Unique
-        private int concorde$getMaxRefs() {
-            return (this.structure instanceof JigsawStructure) ? 1 : 1;
-        }
+        @Shadow protected int getMaxReferences(){return 1;}
+        @Inject(method="canBeReferenced",at=@At("HEAD"),cancellable=true)
+        private void c$cr(CallbackInfoReturnable<Boolean> c){c.setReturnValue(concorde$syncRef().get()<getMaxReferences());}
     }
 
     // ZeroSeek thread-safety fix #2: guard static mutable PieceWeight counters.

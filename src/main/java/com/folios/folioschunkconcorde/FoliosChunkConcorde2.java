@@ -421,7 +421,7 @@ public final class FoliosChunkConcorde2 {
 
             // Fixed S5: snapshot Beardifier on the server thread before submitting off-thread task.
             ChunkPos cp = new ChunkPos(cx, cz);
-            Beardifier beard = Beardifier.EMPTY;
+            Beardifier beard = null;
             try {
                 beard = Beardifier.forStructuresInChunk(level.structureManager(), cp);
             } catch (Throwable ignored) { }
@@ -457,7 +457,7 @@ public final class FoliosChunkConcorde2 {
                 Aquifer.FluidStatus seaFs = new Aquifer.FluidStatus(sea, baseCfg.defaultFluid());
                 Aquifer.FluidPicker picker = (x, y, z) -> y < Math.min(-54, sea) ? lava : seaFs;
 
-                NoiseChunk nc = NoiseChunk.forChunk(scratch, rs, task.beard, banded, picker, Blender.empty());
+                if (task.beard == null) { QUEUED.remove(key); return; } NoiseChunk nc = NoiseChunk.forChunk(scratch, rs, task.beard, banded, picker, Blender.empty());
                 NoiseSettings bns = banded.noiseSettings();
                 int cellMinY = Mth.floorDiv(bns.minY(), cellH);
                 int cellCountY = Mth.floorDiv(bns.height(), cellH);
@@ -649,7 +649,7 @@ public final class FoliosChunkConcorde2 {
                 for (Holder<Biome> biome : biomes) {
                     var stepList = biome.value().getGenerationSettings().features();
                     if (oreStep >= stepList.size()) continue;
-                    List<Holder<PlacedFeature>> features = stepList.get(oreStep);
+                    var features = stepList.get(oreStep);
                     for (int idx = 0; idx < features.size(); idx++) {
                         PlacedFeature pf = features.get(idx).value();
                         if (!seen.add(pf)) continue;

@@ -20,7 +20,6 @@
     "FoliosChunkConcordeMixin$PlacedFeatureMixin",
     "FoliosChunkConcordeMixin$OreFeatureMixin",
     "FoliosChunkConcordeMixin$DiskFeatureMixin",
-    "FoliosChunkConcordeMixin$JigsawCollisionMixin",
     "FoliosChunkConcordeMixin$TemplatePoolMixin",
     "FoliosChunkConcordeMixin$StructureTemplateMixin",
     "FoliosChunkConcordeMixin$StructureStartRefMixin",

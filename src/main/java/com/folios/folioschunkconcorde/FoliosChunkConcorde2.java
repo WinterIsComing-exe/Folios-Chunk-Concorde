@@ -45,6 +45,7 @@ import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.blending.Blender;
 import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
+import net.minecraft.world.level.levelgen.structure.TerrainAdjustment;
 import net.minecraft.world.level.lighting.LevelLightEngine;
 import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.level.material.FluidState;
@@ -78,7 +79,7 @@ public final class FoliosChunkConcorde2 {
     private FoliosChunkConcorde2() { }
 
     /* =========================================================================
-     * 1. GEO-SLEEP ENGINE (Crust bounds, exact minY structure shield, Anvil NBT)
+     * 1. GEO-SLEEP ENGINE (Crust bounds, zero-load structure shield, Anvil NBT)
      * ========================================================================= */
     public static final class GeoSleepEngine {
         public static final byte STATE_EAGER = 0;
@@ -91,7 +92,7 @@ public final class FoliosChunkConcorde2 {
         public static final class GeoMeta {
             public volatile byte state;
             public final int crustBottomY;
-            public volatile LongOpenHashSet playerEdits; // lazy-allocated only on deep edit!
+            public volatile LongOpenHashSet playerEdits;
 
             public GeoMeta(byte state, int crustBottomY) {
                 this.state = state;
@@ -117,9 +118,7 @@ public final class FoliosChunkConcorde2 {
             }
         }
 
-        // Loaded/saved world chunks keyed by (dimension, chunkPos) — zero cross-dim collisions
         public static final ConcurrentHashMap<GeoKey, GeoMeta> WORLD_META = new ConcurrentHashMap<>();
-        // In-flight ProtoChunks auto-GC'd if aborted
         public static final Map<ChunkAccess, GeoMeta> PROTO_META =
                 Collections.synchronizedMap(new WeakHashMap<>());
 
@@ -155,7 +154,6 @@ public final class FoliosChunkConcorde2 {
         }
 
         public static int computeCrustBottomY(ChunkAccess chunk, int minPrelim, int seaLevel, BlockState defaultBlock) {
-            // Only put stone-based overworld-height terrain to sleep (leaves Nether/End 100% untouched!)
             if (chunk.getHeight() <= 128 || !defaultBlock.is(Blocks.STONE)) return Integer.MIN_VALUE;
             int raw = Math.min(minPrelim, seaLevel - 8) - ConcordeConfig.crustDepth;
             int aligned = NoiseBandEngine.alignDown16(raw);
@@ -166,7 +164,7 @@ public final class FoliosChunkConcorde2 {
         }
 
         /**
-         * Exact StructureStart minY check (never false-wakes surface villages!).
+         * Zero-neighbor-load structure immunity check (never blocks or deadlocks worldgen!).
          */
         public static boolean hasDeepStructure(ChunkAccess chunk, StructureManager sm, int crustBottomY) {
             try {
@@ -175,22 +173,25 @@ public final class FoliosChunkConcorde2 {
                         return true;
                     }
                 }
-                List<StructureStart> refs = sm.startsForStructure(chunk.getPos(), s -> true);
-                for (StructureStart start : refs) {
-                    if (start != null && start.isValid() && start.getBoundingBox().minY() < crustBottomY - 8) {
+                for (var entry : chunk.getAllReferences().entrySet()) {
+                    if (entry.getValue().isEmpty()) continue;
+                    var st = entry.getKey();
+                    var step = st.step();
+                    var adj = st.terrainAdaptation();
+                    if (step == GenerationStep.Decoration.UNDERGROUND_STRUCTURES
+                            || step == GenerationStep.Decoration.STRONGHOLDS
+                            || adj == TerrainAdjustment.ENCAPSULATE
+                            || adj == TerrainAdjustment.BURY) {
                         return true;
                     }
                 }
             } catch (Throwable t) {
                 ConcordeTelemetry.fallbackErrors.increment();
-                return true; // Conservative: stay full if structure check fails
+                return true;
             }
             return false;
         }
 
-        /**
-         * Lightweight 4x4 (16-point) cave-mouth aperture probe at y = crustBottomY.
-         */
         public static boolean hasApertureAtCrust(DensityFunction finalDf, int minX, int minZ, int crustBottomY) {
             ProbeCtx ctx = TL_PROBE.get();
             ctx.y = crustBottomY;
@@ -367,7 +368,6 @@ public final class FoliosChunkConcorde2 {
         public static void onServerTick(MinecraftServer srv) {
             if (!ConcordeConfig.enabled || !ConcordeConfig.geoSleepEnabled) return;
 
-            // 1. Player proximity scanner every 10 ticks
             if (++scanTickCounter >= 10 && srv.getPlayerCount() > 0) {
                 scanTickCounter = 0;
                 for (ServerPlayer player : srv.getPlayerList().getPlayers()) {
@@ -376,7 +376,6 @@ public final class FoliosChunkConcorde2 {
                 }
             }
 
-            // 2. Commit at most wakeCommitsPerTick chunks per tick (locks TPS at 20.0!)
             int budget = ConcordeConfig.wakeCommitsPerTick;
             WakeResult res;
             while (budget-- > 0 && (res = READY.poll()) != null) {
@@ -395,7 +394,6 @@ public final class FoliosChunkConcorde2 {
                 if (meta == null || meta.state != GeoSleepEngine.STATE_SLEEPING) return;
 
                 LevelLightEngine light = level.getLightEngine();
-                BlockPos.MutableBlockPos mpos = new BlockPos.MutableBlockPos();
                 int minX = chunk.getPos().getMinBlockX();
                 int minZ = chunk.getPos().getMinBlockZ();
                 List<BlockPos> emissives = new ArrayList<>(16);
@@ -428,18 +426,15 @@ public final class FoliosChunkConcorde2 {
                     light.updateSectionStatus(SectionPos.of(chunk.getPos(), res.minSec + sy), sec.hasOnlyAir());
                 }
 
-                // Mark awake strictly before replaying underground ores so PlacedFeature Y-veto allows them!
                 meta.state = GeoSleepEngine.STATE_AWAKE;
                 chunk.setUnsaved(true);
 
-                // Replay strictly UNDERGROUND_ORES step inside [minY..crustBottomY]
                 replayUndergroundOres(level, chunk, res.crustBottomY);
 
                 for (BlockPos ep : emissives) {
                     light.checkBlock(ep);
                 }
 
-                // Send 1 clean chunk refresh packet to players tracking this chunk
                 List<ServerPlayer> trackers = level.getChunkSource().chunkMap.getPlayers(chunk.getPos(), false);
                 if (!trackers.isEmpty()) {
                     ClientboundLevelChunkWithLightPacket pkt =
@@ -478,7 +473,6 @@ public final class FoliosChunkConcorde2 {
         private static final AtomicLong LAST_PREGEN_SIGNAL_MS = new AtomicLong(0L);
         private static volatile boolean pregenActive = false;
 
-        // 128-byte (1024-bit) per-region cache of known-on-disk slots (prevents stale entity deletion bug!)
         private static final ConcurrentHashMap<Long, long[]> REGION_EXISTS = new ConcurrentHashMap<>();
         private static final Set<String> CHECKED_EMPTY_FOLDERS = ConcurrentHashMap.newKeySet();
 
@@ -559,10 +553,6 @@ public final class FoliosChunkConcorde2 {
             }
         }
 
-        /**
-         * Rule #13 safety guarantee: only skips writing an empty entities/poi tag when
-         * the region file itself does not yet contain a previous record for this slot!
-         */
         public static boolean shouldSkipEmptyStorageWrite(Path folder, ChunkPos pos, CompoundTag tag) {
             if (!ConcordeConfig.enabled || !ConcordeConfig.skipEmptyPoiEntities || folder == null || tag == null) {
                 return false;
@@ -588,13 +578,12 @@ public final class FoliosChunkConcorde2 {
             }
             long[] bits = REGION_EXISTS.get(rKey);
             if (bits != null && (bits[word] & bit) != 0L) {
-                return false; // Previously existed -> must overwrite to clear old entities/POIs!
+                return false;
             }
             String mcaKey = folder.toString() + "/r." + rx + "." + rz + ".mca";
             if (!CHECKED_EMPTY_FOLDERS.contains(mcaKey)) {
                 Path mcaPath = folder.resolve("r." + rx + "." + rz + ".mca");
                 if (Files.exists(mcaPath)) {
-                    // Existing region file on disk from before restart -> conservative write to avoid duplicates!
                     return false;
                 }
                 CHECKED_EMPTY_FOLDERS.add(mcaKey);
@@ -604,9 +593,6 @@ public final class FoliosChunkConcorde2 {
             return true;
         }
 
-        /**
-         * Rule #12: skips WATER/LAVA source block ticks only when all 6 loaded faces match identically.
-         */
         public static boolean shouldSkipEquilibriumFluid(ServerLevel level, BlockPos pos, Fluid fluid) {
             if (!ConcordeConfig.enabled || !ConcordeConfig.fluidSkip) return false;
             if (fluid != Fluids.WATER && fluid != Fluids.LAVA) return false;

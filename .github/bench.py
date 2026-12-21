@@ -51,7 +51,7 @@ def run_c(name, cx, cz, r):
     send(f"chunky center {cx} {cz}")
     send(f"chunky radius {r}")
     send("chunky start")
-    o, dt = wait("task finished", 420)
+    o, dt = wait("task finished", 600)
     m = re.search(r"Processed:\s*(\d+)", o[-1])
     n = int(m.group(1)) if m else (((r + 15) // 16) * 2 + 1) ** 2
     return n, dt, n / dt
@@ -80,24 +80,25 @@ wait("Done (", 240)
 send("concorde toggle all")
 send("say __WARM_OFF__")
 wait("__WARM_OFF__", 20)
-run_c("warmup", 0, 0, 64)
-n0, t0, c0 = run_c("OFF", 15000, 15000, 250)
+run_c("warmup", 0, 0, 128)
+n0, t0, c0 = run_c("OFF", 15000, 15000, 400)
 
 send("concorde toggle all")
 send("concorde profile geosleep")
 send("concorde stages on")
 send("concorde stages reset")
 send("concorde pregen on")
-n1, t1, c1 = run_c("geosleep", 25000, 25000, 250)
+n1, t1, c1 = run_c("geosleep", 25000, 25000, 400)
 s1 = dump("concorde stats", "__S1__")
 st1 = dump("concorde stages", "__T1__")
 
 send("concorde profile turbo")
 send("concorde stages reset")
 send("concorde pregen on")
-n2, t2, c2 = run_c("turbo", 35000, 35000, 250)
+n2, t2, c2 = run_c("turbo", 35000, 35000, 400)
 s2 = dump("concorde stats", "__S2__")
 st2 = dump("concorde stages", "__T2__")
+dg = dump("concorde diag", "__DG__")
 
 send("concorde pregen off")
 send("stop")
@@ -109,7 +110,7 @@ r1, top1 = summarize_stats("geosleep", s1, st1)
 r2, top2 = summarize_stats("turbo", s2, st2)
 
 md = (
-    "## Concorde v4.0 Bench (4 vCPU, Terralith+Tectonic, r=250)\n"
+    "## Concorde v4.1 Bench (4 vCPU, Terralith+Tectonic, r=400)\n"
     "| Mode | Chunks | Time | CPS | vs OFF |\n|---|---:|---:|---:|---:|\n"
     f"| OFF | {n0} | {t0:.1f}s | {c0:.2f} | 1.00x |\n"
     f"| geosleep | {n1} | {t1:.1f}s | {c1:.2f} | {c1/c0:.2f}x ({(c1/c0-1)*100:+.1f}%) |\n"
@@ -121,4 +122,4 @@ md = (
 )
 print("\n" + md)
 with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
-    f.write(md + "\n<details><summary>Raw stats & stages</summary>\n\n```\n" + s1 + st1 + s2 + st2 + "\n```\n</details>\n")
+    f.write(md + "\n<details><summary>Raw stats, stages & diag</summary>\n\n```\n" + s1 + st1 + s2 + st2 + dg + "\n```\n</details>\n")

@@ -1,0 +1,23 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.folios.folioschunkconcorde",
+  "compatibilityLevel": "JAVA_21",
+  "plugin": "com.folios.folioschunkconcorde.FoliosChunkConcorde1$ConcordeMixinPlugin",
+  "mixins": [
+    "FoliosChunkConcorde1$BeardifierMixin",
+    "FoliosChunkConcorde1$NoiseChunkAccess",
+    "FoliosChunkConcorde1$NoiseChunkMixin",
+    "FoliosChunkConcorde1$NoiseGenMixin",
+    "FoliosChunkConcorde1$MultiNoiseMixin",
+    "FoliosChunkConcorde1$SurfaceSystemMixin",
+    "FoliosChunkConcorde1$OreFeatureMixin",
+    "FoliosChunkConcorde1$TemplatePoolMixin",
+    "FoliosChunkConcorde1$RegionVersionMixin",
+    "FoliosChunkConcorde1$DistanceManagerMixin",
+    "FoliosChunkConcorde1$ServerLevelMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}

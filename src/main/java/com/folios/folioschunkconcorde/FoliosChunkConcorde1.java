@@ -1,4 +1,4 @@
-package com.folio.folioschunkconcorde;
+package com.folios.folioschunkconcorde;
 
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
@@ -8,14 +8,11 @@ import com.mojang.logging.LogUtils;
 import it.unimi.dsi.fastutil.objects.ObjectListIterator;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
-import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
 import net.minecraft.core.SectionPos;
-import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.DistanceManager;
 import net.minecraft.server.level.ServerLevel;
@@ -24,7 +21,6 @@ import net.minecraft.util.CubicSpline;
 import net.minecraft.util.Mth;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.level.Level;
 import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.biome.Biome;
@@ -48,6 +44,7 @@ import net.minecraft.world.level.levelgen.NoiseChunk;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import net.minecraft.world.level.levelgen.NoiseRouter;
 import net.minecraft.world.level.levelgen.NoiseSettings;
+import net.minecraft.world.level.levelgen.PositionalRandomFactory;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.SurfaceRules;
 import net.minecraft.world.level.levelgen.SurfaceSystem;
@@ -65,7 +62,6 @@ import net.minecraft.world.level.levelgen.structure.templatesystem.RandomBlockMa
 import net.minecraft.world.level.levelgen.structure.templatesystem.RandomBlockStateMatchTest;
 import net.minecraft.world.level.levelgen.structure.templatesystem.RuleTest;
 import net.minecraft.world.level.levelgen.structure.templatesystem.TagMatchTest;
-import net.minecraft.world.level.levelgen.synth.NormalNoise;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.ModContainer;
@@ -85,6 +81,7 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
+import org.spongepowered.asm.mixin.gen.Invoker;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -103,7 +100,6 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -113,7 +109,6 @@ import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReferenceArray;
@@ -124,8 +119,8 @@ import java.util.function.Supplier;
 import java.util.zip.Deflater;
 import java.util.zip.DeflaterOutputStream;
 
-@Mod(ChunkConcorde1.MOD_ID)
-public final class ChunkConcorde1 {
+@Mod(FoliosChunkConcorde1.MOD_ID)
+public final class FoliosChunkConcorde1 {
     public static final String MOD_ID = "folioschunkconcorde";
     public static final Logger LOG = LogUtils.getLogger();
 
@@ -139,7 +134,7 @@ public final class ChunkConcorde1 {
 
     static volatile MinecraftServer ACTIVE_SERVER;
 
-    public ChunkConcorde1(IEventBus modBus, ModContainer container) {
+    public FoliosChunkConcorde1(IEventBus modBus, ModContainer container) {
         detectMods();
         ConcordeConfig.load();
         SlipstreamEngine.applyCompressionMode(ConcordeConfig.compressionMode);
@@ -245,10 +240,10 @@ public final class ChunkConcorde1 {
         static volatile boolean haloEnabled = true;
         static volatile boolean cruiseMode = true;
         static volatile boolean verifyMode = false;
-        static volatile String pregenMode = "auto";      // auto | on | off
-        static volatile String compressionMode = "deflate"; // deflate | lz4
-        static volatile int deflateLevel = 1;            // 1..6 (1 = ~3x faster, 100% vanilla tool-safe)
-        static volatile int superTileSlots = 4096;       // power of 2
+        static volatile String pregenMode = "auto";
+        static volatile String compressionMode = "deflate";
+        static volatile int deflateLevel = 1;
+        static volatile int superTileSlots = 4096;
         static volatile int haloMaxChunks = 768;
 
         private static Path path() {
@@ -349,11 +344,14 @@ public final class ChunkConcorde1 {
         }
 
         @Override public String getRefMapperConfig() { return null; }
-        @Override public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+
+        @Override
+        public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
             if (mixinClassName.endsWith("$TemplatePoolMixin") && slo) return false;
             if (mixinClassName.endsWith("$DistanceManagerMixin") && (c2me || moonrise)) return false;
             return true;
         }
+
         @Override public void acceptTargets(Set<String> myTargets, Set<String> otherTargets) { }
         @Override public List<String> getMixins() { return null; }
         @Override public void preApply(String t, ClassNode tc, String m, IMixinInfo i) { }
@@ -386,7 +384,6 @@ public final class ChunkConcorde1 {
         static final LongAdder cruiseTicksSkipped = new LongAdder();
         static final LongAdder verifyMismatches = new LongAdder();
         static final LongAdder fallbackErrors = new LongAdder();
-        static final AtomicLong sessionStartMs = new AtomicLong(System.currentTimeMillis());
 
         static String summary() {
             long bio = Math.max(1L, biomeLookups.sum());
@@ -427,7 +424,7 @@ public final class ChunkConcorde1 {
     }
 
     /* =========================================================================
-     * 4. INTEGRITY SHIELD (Beardifier ±12 AABB, NOISE->SURFACE handoff, kill-switch)
+     * 4. INTEGRITY SHIELD (Beardifier ±12 AABB, NOISE->SURFACE handoff)
      * ========================================================================= */
     public static final class IntegrityShield {
         static final int BEARD_MARGIN = 12;
@@ -443,7 +440,6 @@ public final class ChunkConcorde1 {
         private static volatile boolean beardReflectWarned = false;
 
         static final class BeardSummary {
-            // Flat packed 6-int tuples: [minX, minY, minZ, maxX, maxY, maxZ] pre-inflated by +-12
             final int[] boxes;
             final boolean isEmpty;
 
@@ -477,7 +473,7 @@ public final class ChunkConcorde1 {
 
         @SuppressWarnings("unchecked")
         static BeardSummary summarize(Beardifier beard) {
-            if (beard == null || beard == Beardifier.EMPTY) return EMPTY_BEARD;
+            if (beard == null) return EMPTY_BEARD;
             BeardSummary cached = BEARD_CACHE.get(beard);
             if (cached != null) return cached;
             if (F_BEARD_PIECES == null || F_BEARD_JUNCTIONS == null) {
@@ -558,7 +554,7 @@ public final class ChunkConcorde1 {
         }
 
         static BeardSummary lookup(DensityFunctions.BeardifierOrMarker marker) {
-            if (marker == null || marker == Beardifier.EMPTY) return EMPTY_BEARD;
+            if (marker == null) return EMPTY_BEARD;
             if (marker instanceof Beardifier b) return summarize(b);
             return BEARD_CACHE.getOrDefault(marker, new BeardSummary(new int[]{Integer.MIN_VALUE / 2,
                     Integer.MIN_VALUE / 2, Integer.MIN_VALUE / 2, Integer.MAX_VALUE / 2,
@@ -600,7 +596,7 @@ public final class ChunkConcorde1 {
     }
 
     /* =========================================================================
-     * 5. SUPER-TILE RING (Lock-free striped 2D climate & prelimSurface cache)
+     * 5. SUPER-TILE RING (Lock-free striped 2D climate cache)
      * ========================================================================= */
     public static final class SuperTileRing {
         private static volatile AtomicReferenceArray<Tile> ring = new AtomicReferenceArray<>(ConcordeConfig.superTileSlots);
@@ -647,9 +643,8 @@ public final class ChunkConcorde1 {
                 return cur;
             }
             ConcordeTelemetry.biomeTileMisses.increment();
-            // Sample 5 strictly 2D climate channels ONCE per (qx, qz) column (reused across all 96 Y quarts!)
             DensityFunction.SinglePointContext ctx = new DensityFunction.SinglePointContext(
-                    QuartPosToBlock(qx), 0, QuartPosToBlock(qz));
+                    quartToBlock(qx), 0, quartToBlock(qz));
             long t = Climate.quantizeCoord((float) sampler.temperature().compute(ctx));
             long h = Climate.quantizeCoord((float) sampler.humidity().compute(ctx));
             long c = Climate.quantizeCoord((float) sampler.continentalness().compute(ctx));
@@ -660,23 +655,19 @@ public final class ChunkConcorde1 {
             return created;
         }
 
-        static int QuartPosToBlock(int q) { return q << 2; }
+        static int quartToBlock(int q) { return q << 2; }
     }
 
     /* =========================================================================
-     * 6. INTERVAL ENGINE & DENSITY OPTIMIZER (FlatSpline + exact [lo, hi] math)
+     * 6. INTERVAL ENGINE & FLAT SPLINE (Exact [lo, hi] AST bounds)
      * ========================================================================= */
     public static final class IntervalEngine {
         static final double[] UNBOUNDED = {Double.NEGATIVE_INFINITY, Double.POSITIVE_INFINITY};
         private static final double NOISE_SAFETY_MULT = 1.25;
-        private static final Map<Class<?>, Field[]> RECORD_FIELDS = new ConcurrentHashMap<>();
         private static final Map<NoiseRouter, Boolean> ROUTER_ANALYZABLE =
                 Collections.synchronizedMap(new WeakHashMap<>());
+        private static final Map<Class<?>, Map<String, Field>> FIELD_CACHE = new ConcurrentHashMap<>();
 
-        /**
-         * Conservative [lo, hi] bounds for any DensityFunction tree across box [x0..x1, y0..y1, z0..z1].
-         * Unrecognized custom modded DensityFunctions safely widen to [-Inf, +Inf] (zero false pruning).
-         */
         static double[] bound(DensityFunction df, int x0, int y0, int z0, int x1, int y1, int z1, int depth) {
             if (df == null || depth > 48) return UNBOUNDED;
             if (df instanceof DensityFunctions.HolderHolder hh) {
@@ -778,7 +769,7 @@ public final class ChunkConcorde1 {
                     }
                 }
                 if (cls.equals("BeardifierMarker")) {
-                    return new double[]{0.0, 0.0}; // Caller strictly verifies !beard.intersects(...) first!
+                    return new double[]{0.0, 0.0};
                 }
                 if (cls.equals("BlendDensity")) {
                     return bound(readDfField(df, "input"), x0, y0, z0, x1, y1, z1, depth + 1);
@@ -790,7 +781,6 @@ public final class ChunkConcorde1 {
             } catch (Throwable ignored) {
                 return UNBOUNDED;
             }
-            // Any unknown custom DF safely widens using vanilla declared min/max only if finite and non-trivial
             double lo = df.minValue(), hi = df.maxValue();
             return (Double.isFinite(lo) && Double.isFinite(hi) && lo <= hi && Math.abs(lo) < 1e6 && Math.abs(hi) < 1e6)
                     ? new double[]{lo, hi} : UNBOUNDED;
@@ -802,34 +792,25 @@ public final class ChunkConcorde1 {
         }
 
         static int readIntField(Object o, String name) throws Exception {
-            Field f = findCached(o.getClass(), name);
-            return f.getInt(o);
+            return findCached(o.getClass(), name).getInt(o);
         }
 
         static double readDoubleField(Object o, String name) throws Exception {
-            Field f = findCached(o.getClass(), name);
-            return f.getDouble(o);
+            return findCached(o.getClass(), name).getDouble(o);
         }
 
         static DensityFunction readDfField(Object o, String name) throws Exception {
-            Field f = findCached(o.getClass(), name);
-            return (DensityFunction) f.get(o);
+            return (DensityFunction) findCached(o.getClass(), name).get(o);
         }
 
         static Object readObjField(Object o, String name) throws Exception {
-            Field f = findCached(o.getClass(), name);
-            return f.get(o);
+            return findCached(o.getClass(), name).get(o);
         }
-
-        private static final Map<Class<?>, Map<String, Field>> FIELD_CACHE = new ConcurrentHashMap<>();
 
         private static Field findCached(Class<?> cls, String name) throws NoSuchFieldException {
             Field f = FIELD_CACHE
                     .computeIfAbsent(cls, k -> new ConcurrentHashMap<>())
-                    .computeIfAbsent(name, n -> {
-                        Field found = findField(cls, n);
-                        return found;
-                    });
+                    .computeIfAbsent(name, n -> findField(cls, n));
             if (f == null) throw new NoSuchFieldException(name);
             return f;
         }
@@ -842,12 +823,9 @@ public final class ChunkConcorde1 {
         }
     }
 
-    /**
-     * Pure-JVM FlatSpline + 2D-hoist helper for Terralith/Tectonic nested CubicSplines.
-     */
     public static final class FlatSpline {
         final float[] locations;
-        final float[] values;     // NaN marks a child sub-spline at childNodes[i]
+        final float[] values;
         final float[] derivatives;
         final FlatSpline[] children;
 
@@ -859,7 +837,7 @@ public final class ChunkConcorde1 {
         }
 
         static FlatSpline compile(CubicSpline<?, ?> spline) {
-            if (spline instanceof CubicSpline.Constant<?> c) {
+            if (spline instanceof CubicSpline.Constant<?, ?> c) {
                 float v = c.value();
                 return new FlatSpline(new float[]{0f}, new float[]{v}, new float[]{0f}, null);
             }
@@ -872,7 +850,7 @@ public final class ChunkConcorde1 {
                 FlatSpline[] kids = null;
                 for (int i = 0; i < n; i++) {
                     CubicSpline<?, ?> sub = vals.get(i);
-                    if (sub instanceof CubicSpline.Constant<?> c) {
+                    if (sub instanceof CubicSpline.Constant<?, ?> c) {
                         flatVals[i] = c.value();
                     } else {
                         flatVals[i] = Float.NaN;
@@ -919,7 +897,7 @@ public final class ChunkConcorde1 {
     public static final class HyperlaneBiomeIndex {
         private static final Map<Climate.ParameterList<Holder<Biome>>, HyperlaneBiomeIndex> CACHE =
                 Collections.synchronizedMap(new WeakHashMap<>());
-        private static final Field F_RTREE_ROOT = findField(Climate.RTree.class, "root");
+        private static volatile Field F_RTREE_ROOT;
         private static final Field F_PARAM_INDEX = findField(Climate.ParameterList.class, "index");
 
         private static final ThreadLocal<int[]> TL_CANDS = ThreadLocal.withInitial(() -> new int[64]);
@@ -966,17 +944,24 @@ public final class ChunkConcorde1 {
             return created;
         }
 
-        @SuppressWarnings("unchecked")
         private static List<Pair<Climate.ParameterPoint, Holder<Biome>>> extractRTreeOrder(
                 Climate.ParameterList<Holder<Biome>> params) {
-            // Preserve exact RTree DFS traversal order for 100% tie-break parity!
             try {
-                if (F_PARAM_INDEX != null && F_RTREE_ROOT != null) {
+                if (F_PARAM_INDEX != null) {
                     Object tree = F_PARAM_INDEX.get(params);
-                    Object root = F_RTREE_ROOT.get(tree);
-                    List<Pair<Climate.ParameterPoint, Holder<Biome>>> out = new ArrayList<>(params.values().size());
-                    collectLeaves(root, out);
-                    if (out.size() == params.values().size()) return out;
+                    if (tree != null) {
+                        Field rootField = F_RTREE_ROOT;
+                        if (rootField == null) {
+                            rootField = findField(tree.getClass(), "root");
+                            F_RTREE_ROOT = rootField;
+                        }
+                        if (rootField != null) {
+                            Object root = rootField.get(tree);
+                            List<Pair<Climate.ParameterPoint, Holder<Biome>>> out = new ArrayList<>(params.values().size());
+                            collectLeaves(root, out);
+                            if (out.size() == params.values().size()) return out;
+                        }
+                    }
                 }
             } catch (Throwable ignored) { }
             return params.values();
@@ -1016,9 +1001,6 @@ public final class ChunkConcorde1 {
 
         private static long sq(long x) { return x * x; }
 
-        /**
-         * Fast 5D column lookup + 1D depth evaluation with exact tie-break preservation (<=).
-         */
         Holder<Biome> find(long t, long h, long c, long e, long w, long d) {
             ConcordeTelemetry.biomeLookups.increment();
             long bestD2 = Long.MAX_VALUE;
@@ -1053,10 +1035,6 @@ public final class ChunkConcorde1 {
             return holders[bestIdx];
         }
 
-        /**
-         * Pre-filters the 2D biome column (5D -> tiny candidate list) ONCE per (qx, qz) quart column,
-         * then resolves any vertical depth(qy) in ~3-8 primitive compares instead of traversing a 500-node RTree.
-         */
         int prefilterColumn(long t, long h, long c, long e, long w, long dMinCol, long dMaxCol) {
             long bestWorstD2 = Long.MAX_VALUE;
             int[] cands = TL_CANDS.get();
@@ -1067,7 +1045,6 @@ public final class ChunkConcorde1 {
                 TL_CANDS.set(cands);
                 TL_BASE_D2.set(base);
             }
-            // First pass: find tight upper bound from best 5D entry evaluated across [dMinCol, dMaxCol]
             for (int i = 0; i < count; i++) {
                 long d5 = sq(axisDist(t, tMin[i], tMax[i]))
                         + sq(axisDist(h, hMin[i], hMax[i]))
@@ -1082,7 +1059,6 @@ public final class ChunkConcorde1 {
                     if (bound < bestWorstD2) bestWorstD2 = bound;
                 }
             }
-            // Second pass: keep every biome whose 5D distance <= bestWorstD2 (exact tie preservation!)
             int n = 0;
             for (int i = 0; i < count; i++) {
                 long d5 = sq(axisDist(t, tMin[i], tMax[i]))
@@ -1125,13 +1101,7 @@ public final class ChunkConcorde1 {
      * ========================================================================= */
     public static final class SurfaceCompiler {
         static final ThreadLocal<Boolean> IN_CONCORDE = ThreadLocal.withInitial(() -> Boolean.FALSE);
-        private static final SurfaceRules.RuleSource EMPTY_RULE = new SurfaceRules.RuleSource() {
-            private final SurfaceRules.SurfaceRule zero = (x, y, z) -> null;
-            @Override public SurfaceRules.SurfaceRule apply(SurfaceRules.Context ctx) { return zero; }
-            @Override public net.minecraft.util.KeyDispatchDataCodec<? extends SurfaceRules.RuleSource> codec() {
-                throw new UnsupportedOperationException("Concorde sentinel");
-            }
-        };
+        private static final SurfaceRules.RuleSource EMPTY_RULE = SurfaceRules.sequence();
 
         private static final Map<SurfaceRules.RuleSource, Map<Long, SurfaceRules.RuleSource>> SLICE_CACHE =
                 Collections.synchronizedMap(new WeakHashMap<>());
@@ -1167,9 +1137,6 @@ public final class ChunkConcorde1 {
             }
         }
 
-        /**
-         * Collects distinct biomes actually present in this chunk (4x4xN quart scan via cached section palettes).
-         */
         static Set<ResourceKey<Biome>> collectChunkBiomes(ChunkAccess chunk) {
             Set<ResourceKey<Biome>> set = new HashSet<>(8);
             for (LevelChunkSection sec : chunk.getSections()) {
@@ -1179,11 +1146,6 @@ public final class ChunkConcorde1 {
             return set;
         }
 
-        /**
-         * Prunes the full Terralith/TerraBlender SurfaceRules AST down to ONLY branches reachable
-         * by the 1-4 biomes present inside this chunk. 100% preserves badlands, frozen ocean, steep,
-         * hole, verticalGradient, stoneDepth, and any custom modded RuleSource/ConditionSource!
-         */
         static SurfaceRules.RuleSource sliceForChunk(SurfaceRules.RuleSource root, ChunkAccess chunk,
                                                      Registry<Biome> registry) {
             if (root == null || F_SEQ_LIST == null || F_TEST_IF == null || F_TEST_THEN == null) {
@@ -1206,7 +1168,7 @@ public final class ChunkConcorde1 {
             SurfaceRules.RuleSource cached = byHash.get(hash);
             if (cached != null) return cached;
 
-            int[] counts = new int[2]; // [before, after]
+            int[] counts = new int[2];
             SurfaceRules.RuleSource sliced = pruneRule(root, chunkBiomes, counts);
             if (sliced == null) sliced = EMPTY_RULE;
             ConcordeTelemetry.surfaceRulesBefore.add(counts[0]);
@@ -1222,7 +1184,6 @@ public final class ChunkConcorde1 {
             counts[0]++;
             String clsName = rule.getClass().getName();
             try {
-                // Soft-unwrap TerraBlender NamespacedSurfaceRuleSource when present!
                 if (clsName.contains("NamespacedSurfaceRuleSource")) {
                     if (F_TB_BY_NS == null) F_TB_BY_NS = findField(rule.getClass(), "sources");
                     if (F_TB_BASE == null) F_TB_BASE = findField(rule.getClass(), "base");
@@ -1267,7 +1228,6 @@ public final class ChunkConcorde1 {
                         }
                         if (p != child) changed = true;
                         keep.add(p);
-                        // Unconditional block rule stops sequence evaluation!
                         if (p.getClass().getSimpleName().equals("BlockRuleSource")) {
                             if (keep.size() < seq.size()) changed = true;
                             break;
@@ -1282,10 +1242,10 @@ public final class ChunkConcorde1 {
                     SurfaceRules.ConditionSource cond = (SurfaceRules.ConditionSource) F_TEST_IF.get(rule);
                     SurfaceRules.RuleSource thenRun = (SurfaceRules.RuleSource) F_TEST_THEN.get(rule);
                     int verdict = evalBiomeConst(cond, presentBiomes);
-                    if (verdict == -1) return null; // provably FALSE for every biome in this chunk!
+                    if (verdict == -1) return null;
                     SurfaceRules.RuleSource prunedThen = pruneRule(thenRun, presentBiomes, counts);
                     if (prunedThen == null) return null;
-                    if (verdict == 1) return prunedThen; // provably TRUE for every biome in this chunk!
+                    if (verdict == 1) return prunedThen;
                     counts[1]++;
                     return prunedThen == thenRun ? rule : SurfaceRules.ifTrue(cond, prunedThen);
                 }
@@ -1294,11 +1254,6 @@ public final class ChunkConcorde1 {
             return rule;
         }
 
-        /**
-         * Returns:  1 = always TRUE for every biome in chunk
-         *          -1 = always FALSE for every biome in chunk
-         *           0 = depends on Y/noise/multiple biomes (keep condition!)
-         */
         @SuppressWarnings("unchecked")
         private static int evalBiomeConst(SurfaceRules.ConditionSource cond, Set<ResourceKey<Biome>> present)
                 throws Exception {
@@ -1330,7 +1285,7 @@ public final class ChunkConcorde1 {
         static final ThreadLocal<short[]> TL_TOP_OCEAN = ThreadLocal.withInitial(() -> new short[256]);
 
         static void fillUniformSection(LevelChunkSection section, BlockState state) {
-            if (state.isAir()) return; // Newly created sections already use SingleValuePalette(AIR)!
+            if (state.isAir()) return;
             if (HAS_LITHIUM) {
                 for (int y = 0; y < 16; y++) {
                     for (int z = 0; z < 16; z++) {
@@ -1419,10 +1374,6 @@ public final class ChunkConcorde1 {
                 Collections.synchronizedMap(new WeakHashMap<>());
         private static final Predicate<BlockState> UNCACHEABLE = s -> true;
 
-        /**
-         * Returns a strict whitelisted palette predicate for safe O(1) section rejection,
-         * or null if any RuleTest could have side-effects or unconditional RNG consumption.
-         */
         static Predicate<BlockState> buildOreTargetPredicate(OreConfiguration cfg) {
             Predicate<BlockState> cached = ORE_PRED_CACHE.get(cfg);
             if (cached != null) return cached == UNCACHEABLE ? null : cached;
@@ -1434,7 +1385,6 @@ public final class ChunkConcorde1 {
                 if (rt instanceof BlockMatchTest || rt instanceof BlockStateMatchTest
                         || rt instanceof TagMatchTest || rt instanceof RandomBlockMatchTest
                         || rt instanceof RandomBlockStateMatchTest) {
-                    // Built-in matchers short-circuit block match BEFORE any random.nextFloat()!
                     preds.add(state -> rt.test(state, DummyRandom.INSTANCE));
                 } else {
                     ORE_PRED_CACHE.put(cfg, UNCACHEABLE);
@@ -1455,19 +1405,16 @@ public final class ChunkConcorde1 {
             return combined;
         }
 
-        /** Zero-alloc deterministic dummy RNG solely for safe built-in RuleTest palette probes. */
         static final class DummyRandom implements RandomSource {
             static final DummyRandom INSTANCE = new DummyRandom();
             @Override public RandomSource fork() { return this; }
-            @Override public net.minecraft.world.level.levelgen.PositionalRandomFactory forkPositional() {
-                throw new UnsupportedOperationException();
-            }
+            @Override public PositionalRandomFactory forkPositional() { throw new UnsupportedOperationException(); }
             @Override public void setSeed(long seed) { }
             @Override public int nextInt() { return 0; }
             @Override public int nextInt(int bound) { return 0; }
             @Override public long nextLong() { return 0L; }
             @Override public boolean nextBoolean() { return false; }
-            @Override public float nextFloat() { return 0.0F; } // Always passes probability probe safely
+            @Override public float nextFloat() { return 0.0F; }
             @Override public double nextDouble() { return 0.0D; }
             @Override public double nextGaussian() { return 0.0D; }
         }
@@ -1523,7 +1470,6 @@ public final class ChunkConcorde1 {
         private static final ConcurrentLinkedQueue<PendingTicket> PENDING_REMOVES = new ConcurrentLinkedQueue<>();
         private static final Map<Long, Long> PINNED_CHUNKS = new LinkedHashMap<>(1024, 0.75f, true);
         private static volatile DistanceManager MAIN_DM;
-        private static volatile ServerLevel OVERWORLD;
         private static volatile boolean pregenActive = false;
 
         private static final ThreadLocal<Deflater> TL_DEFLATER = ThreadLocal.withInitial(
@@ -1573,7 +1519,6 @@ public final class ChunkConcorde1 {
         }
 
         static void onServerTick(MinecraftServer srv) {
-            OVERWORLD = srv.overworld();
             long now = System.currentTimeMillis();
             boolean forcedOn = ConcordeConfig.pregenMode.equals("on");
             boolean forcedOff = ConcordeConfig.pregenMode.equals("off");
@@ -1592,7 +1537,6 @@ public final class ChunkConcorde1 {
                 return;
             }
 
-            // Dynamic heap-bounded halo cap (768 KB budget/chunk)
             int dynamicCap = (int) Math.min(ConcordeConfig.haloMaxChunks, Math.max(64L, freeMB * 1024L / 768L));
             int added = 0;
             PendingTicket pt;
@@ -1606,12 +1550,13 @@ public final class ChunkConcorde1 {
                     PINNED_CHUNKS.put(key, now);
                 }
             }
-            // Evict oldest region entries when above cap or older than 8s (ahead of 10s TTL)
             if (!PINNED_CHUNKS.isEmpty()) {
                 var it = PINNED_CHUNKS.entrySet().iterator();
-                while (it.hasNext() && (PINNED_CHUNKS.size() > dynamicCap
-                        || (now - PINNED_CHUNKS.values().iterator().next() > 8_000L))) {
+                while (it.hasNext()) {
                     var entry = it.next();
+                    if (PINNED_CHUNKS.size() <= dynamicCap && (now - entry.getValue() <= 8_000L)) {
+                        break;
+                    }
                     it.remove();
                     if (MAIN_DM != null) {
                         ChunkPos cp = new ChunkPos(entry.getKey());
@@ -1684,9 +1629,9 @@ public final class ChunkConcorde1 {
                 if (closed) return;
                 closed = true;
                 try {
-                    super.close(); // usesDefaultDeflater==false, so JDK will NOT call pooled.end()
+                    super.close();
                 } finally {
-                    pooled.reset(); // Guaranteed clean reset even on mid-stream IOException!
+                    pooled.reset();
                 }
             }
         }
@@ -1775,7 +1720,7 @@ public final class ChunkConcorde1 {
     }
 
     /* =========================================================================
-     * 13. MIXINS (10 compact static nested classes)
+     * 13. MIXINS (11 compact static nested types incl. NoiseChunkAccess)
      * ========================================================================= */
 
     @Mixin(Beardifier.class)
@@ -1785,10 +1730,16 @@ public final class ChunkConcorde1 {
                                                   CallbackInfoReturnable<Beardifier> cir) {
             if (!ConcordeConfig.enabled) return;
             Beardifier b = cir.getReturnValue();
-            if (b != null && b != Beardifier.EMPTY) {
+            if (b != null) {
                 IntegrityShield.summarize(b);
             }
         }
+    }
+
+    @Mixin(NoiseChunk.class)
+    public interface NoiseChunkAccess {
+        @Invoker("getInterpolatedState")
+        BlockState concorde$getInterpolatedState();
     }
 
     @Mixin(NoiseChunk.class)
@@ -1814,7 +1765,7 @@ public final class ChunkConcorde1 {
     }
 
     @Mixin(NoiseBasedChunkGenerator.class)
-    public static class NoiseGenMixin {
+    public abstract static class NoiseGenMixin {
         @Shadow @Final protected Holder<NoiseGeneratorSettings> settings;
         @Shadow @Final private Supplier<Aquifer.FluidPicker> globalFluidPicker;
         @Shadow protected abstract NoiseChunk createNoiseChunk(ChunkAccess chunk, StructureManager sm,
@@ -1825,7 +1776,7 @@ public final class ChunkConcorde1 {
                                          ChunkAccess chunk, int cellMinY, int cellCountY,
                                          CallbackInfoReturnable<ChunkAccess> cir) {
             if (!ConcordeConfig.enabled || !ConcordeConfig.noiseFastPath || HAS_NOISIUM || HAS_C2ME) return;
-            if (blender != null && !blender.isEmpty()) return;
+            if (blender != null && blender != Blender.empty()) return;
 
             NoiseGeneratorSettings cfg = settings.value();
             BlockState defaultBlock = cfg.defaultBlock();
@@ -1848,7 +1799,6 @@ public final class ChunkConcorde1 {
             IntegrityShield.BeardSummary bs = IntegrityShield.lookup(beard);
             NoiseChunk nc = chunk.getOrCreateNoiseChunk(c -> createNoiseChunk(c, structureManager, blender, random));
 
-            // Pre-compute max preliminary surface level across chunk corners to bound aquifer sky ceiling
             int maxPrelim = seaLevel;
             for (int cz = 0; cz <= 16; cz += 4) {
                 for (int cx = 0; cx <= 16; cx += 4) {
@@ -1897,10 +1847,9 @@ public final class ChunkConcorde1 {
                 }
             }
 
-            // Standard exact vanilla loop order with pruned-section bypass + Airframe direct palette write!
             try {
                 nc.initializeForFirstCellX();
-                BlockPos.MutableBlockPos mpos = new BlockPos.MutableBlockPos();
+                NoiseChunkAccess ncAccess = (NoiseChunkAccess) (Object) nc;
                 for (int cx = 0; cx < cellCountXZ; cx++) {
                     nc.advanceCellX(cx);
                     for (int cz = 0; cz < cellCountXZ; cz++) {
@@ -1930,13 +1879,9 @@ public final class ChunkConcorde1 {
                                         int wz = chunkMinZ + lz;
                                         double zFrac = (double) dz / (double) cellW;
                                         nc.updateForZ(wz, zFrac);
-                                        BlockState state = nc.getInterpolatedState();
+                                        BlockState state = ncAccess.concorde$getInterpolatedState();
                                         if (state == null) state = defaultBlock;
                                         if (state.isAir()) continue;
-                                        if (state.getLightEmission() != 0 && chunk instanceof net.minecraft.world.level.chunk.ProtoChunk pc) {
-                                            mpos.set(wx, wy, wz);
-                                            pc.addLightSource(mpos);
-                                        }
                                         curSec.setBlockState(lx, ly, lz, state, false);
                                         int col = (lz << 4) | lx;
                                         if (wy > topWorld[col]) topWorld[col] = (short) wy;
@@ -1961,7 +1906,7 @@ public final class ChunkConcorde1 {
     }
 
     @Mixin(MultiNoiseBiomeSource.class)
-    public static class MultiNoiseMixin {
+    public abstract static class MultiNoiseMixin {
         @Shadow public abstract Climate.ParameterList<Holder<Biome>> parameters();
 
         @Inject(method = "getNoiseBiome(IIILnet/minecraft/world/level/biome/Climate$Sampler;)Lnet/minecraft/core/Holder;",
@@ -1969,7 +1914,6 @@ public final class ChunkConcorde1 {
         private void concorde$fastBiome(int qx, int qy, int qz, Climate.Sampler sampler,
                                         CallbackInfoReturnable<Holder<Biome>> cir) {
             if (!ConcordeConfig.enabled || !ConcordeConfig.biomeHyperlane) return;
-            // Skip if TerraBlender or custom subclass overrides parameters dynamically per call
             if (((Object) this).getClass() != MultiNoiseBiomeSource.class) return;
             Climate.ParameterList<Holder<Biome>> params = parameters();
             HyperlaneBiomeIndex idx = HyperlaneBiomeIndex.getOrBuild(params);
@@ -1994,7 +1938,7 @@ public final class ChunkConcorde1 {
     }
 
     @Mixin(SurfaceSystem.class)
-    public static class SurfaceSystemMixin {
+    public abstract static class SurfaceSystemMixin {
         @Shadow public abstract void buildSurface(RandomState randomState, BiomeManager biomeManager,
                                                   Registry<Biome> biomes, boolean useLegacyRandom,
                                                   WorldGenerationContext ctx, ChunkAccess chunk,
@@ -2009,9 +1953,9 @@ public final class ChunkConcorde1 {
             if (!ConcordeConfig.enabled || !ConcordeConfig.surfaceCompiler) return;
             if (Boolean.TRUE.equals(SurfaceCompiler.IN_CONCORDE.get())) return;
             long t0 = System.nanoTime();
-            IntegrityShield.popHandoff(chunk); // Consume & free bounded handoff entry
+            IntegrityShield.popHandoff(chunk);
             SurfaceRules.RuleSource sliced = SurfaceCompiler.sliceForChunk(ruleSource, chunk, biomes);
-            if (sliced == ruleSource) return; // Nothing pruned; let current call continue naturally!
+            if (sliced == ruleSource) return;
 
             SurfaceCompiler.IN_CONCORDE.set(Boolean.TRUE);
             try {
@@ -2034,7 +1978,7 @@ public final class ChunkConcorde1 {
                                              int width, int height, CallbackInfoReturnable<Boolean> cir) {
             if (!ConcordeConfig.enabled || !ConcordeConfig.orePaletteCull) return;
             Predicate<BlockState> targetPred = FeatureShield.buildOreTargetPredicate(config);
-            if (targetPred == null) return; // Custom RuleTest -> fall back safely for 100% RNG parity!
+            if (targetPred == null) return;
 
             int secMinX = SectionPos.blockToSectionCoord(x);
             int secMaxX = SectionPos.blockToSectionCoord(x + width - 1);
@@ -2046,7 +1990,7 @@ public final class ChunkConcorde1 {
             boolean anyMatch = false;
             for (int cx = secMinX; cx <= secMaxX && !anyMatch; cx++) {
                 for (int cz = secMinZ; cz <= secMaxZ && !anyMatch; cz++) {
-                    if (!level.hasChunk(cx, cz)) return; // Let vanilla handle chunk boundary check
+                    if (!level.hasChunk(cx, cz)) return;
                     ChunkAccess chunk = level.getChunk(cx, cz);
                     for (int sy = secMinY; sy <= secMaxY; sy++) {
                         int idx = chunk.getSectionIndexFromSectionY(sy);
@@ -2062,7 +2006,7 @@ public final class ChunkConcorde1 {
             }
             if (!anyMatch) {
                 ConcordeTelemetry.oreSectionsSkipped.increment();
-                cir.setReturnValue(false); // Zero blocks in vein bbox match ANY target -> O(1) instant reject!
+                cir.setReturnValue(false);
             } else {
                 ConcordeTelemetry.oreSectionsChecked.increment();
             }
@@ -2135,7 +2079,6 @@ public final class ChunkConcorde1 {
 
         @Inject(method = "tick", at = @At("HEAD"))
         private void concorde$noopHook(BooleanSupplier hasTimeLeft, CallbackInfo ci) {
-            // Kept lightweight for future adaptive MSPT pacing without interfering with Chunky scheduling.
         }
     }
 }

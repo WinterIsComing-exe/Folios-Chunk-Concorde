@@ -983,7 +983,7 @@ public final class FoliosChunkConcorde1 {
 
     public static final class SurfaceCompiler {
         public static final ThreadLocal<Boolean> IN_CONCORDE = ThreadLocal.withInitial(() -> Boolean.FALSE);
-        private static final SurfaceRules.RuleSource EMPTY_RULE = SurfaceRules.sequence();
+        private static final SurfaceRules.RuleSource EMPTY_RULE = SurfaceRules.ifTrue(SurfaceRules.yBlockCheck(net.minecraft.world.level.levelgen.VerticalAnchor.absolute(32768), 0), SurfaceRules.state(Blocks.STONE.defaultBlockState()));
 
         private static final Map<SurfaceRules.RuleSource, Map<Long, SurfaceRules.RuleSource>> SLICE_CACHE =
                 Collections.synchronizedMap(new WeakHashMap<>());

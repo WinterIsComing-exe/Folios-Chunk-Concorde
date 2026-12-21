@@ -816,6 +816,8 @@ public final class FoliosChunkConcorde1 {
     public static final class NoiseBandEngine {
         public static final ThreadLocal<short[]> TL_TOP_WORLD = ThreadLocal.withInitial(() -> new short[256]);
         public static final ThreadLocal<short[]> TL_TOP_OCEAN = ThreadLocal.withInitial(() -> new short[256]);
+                public static final ThreadLocal<int[]> TL_ACTIVE_BAND = new ThreadLocal<>();
+        
 
         public static int[] samplePrelimGrid(NoiseChunk nc, int chunkMinX, int chunkMinZ) {
             int[] grid = new int[25];

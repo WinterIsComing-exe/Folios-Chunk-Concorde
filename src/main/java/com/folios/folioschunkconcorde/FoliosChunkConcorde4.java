@@ -19,23 +19,33 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.WeakHashMap;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Lean Pure-JVM Density Graph & BaseHeight Engine (Concorde v4.1).
+ * Lean Pure-JVM Density Graph & BaseHeight Engine (Concorde v5.0-P1).
  *
- *  - Structural CSE across stacked modded datapacks (strict net.minecraft.* FQN check
- *    + DensityFunctions.Spline.Coordinate inspection; zero Column2DNode runtime tax).
- *  - 4096-slot (2-way associative) per-thread BaseHeightCache with lock-free GEN_IDS.
- *  - Tight initial sky cap paired with zero-cost top-plane solid sentinel in doFill.
+ *  - Zero-lock RandomStateDuck storage (eliminates synchronized WeakHashMap contention).
+ *  - Memoized structural CSE + immutable identity-set pureNodes for O(1) NoiseChunk.wrap
+ *    short-circuiting (skips cloning, deep record hashCode(), and spline re-validation).
+ *  - 4096-slot (2-way associative) per-thread BaseHeightCache keyed by duck genId.
  */
 public final class FoliosChunkConcorde4 {
     private FoliosChunkConcorde4() { }
 
+    public interface RandomStateDuck {
+        RouterProfile concorde$getProfile();
+        void concorde$setProfile(RouterProfile profile);
+        int concorde$getGenId();
+    }
+
+    private static final AtomicInteger NEXT_GEN_ID = new AtomicInteger(1);
+
+    public static int nextGenId() {
+        return NEXT_GEN_ID.getAndIncrement();
+    }
+
     /* =========================================================================
-     * 1. CONSERVATIVE FQN + SPLINE.COORDINATE CLASSIFICATION
+     * 1. CONSERVATIVE FQN + SPLINE.COORDINATE PURITY CLASSIFICATION
      * ========================================================================= */
     private static final int FLAG_PURE        = 1;
     private static final int FLAG_CHUNK_BOUND = 1 << 1;
@@ -160,54 +170,83 @@ public final class FoliosChunkConcorde4 {
     }
 
     /* =========================================================================
-     * 2. ROUTER PROFILE (CSE ONLY — ZERO RUNTIME WRAPPER TAX)
+     * 2. ROUTER PROFILE (CSE + PURE-SUBTREE IDENTITY SET FOR NoiseChunk.wrap)
      * ========================================================================= */
     public static final class RouterProfile {
         public final NoiseRouter optimizedRouter;
+        public final Set<DensityFunction> pureNodes;
         public final boolean hasAggressiveJaggedness;
         public final int dedupedCount;
+        public final int pureCount;
         public final int configVersion;
 
-        RouterProfile(NoiseRouter optimizedRouter, boolean hasAggressiveJaggedness,
-                      int dedupedCount, int configVersion) {
+        RouterProfile(NoiseRouter optimizedRouter, Set<DensityFunction> pureNodes,
+                      boolean hasAggressiveJaggedness, int dedupedCount,
+                      int pureCount, int configVersion) {
             this.optimizedRouter = optimizedRouter;
+            this.pureNodes = pureNodes;
             this.hasAggressiveJaggedness = hasAggressiveJaggedness;
             this.dedupedCount = dedupedCount;
+            this.pureCount = pureCount;
             this.configVersion = configVersion;
         }
     }
 
-    private static final Map<RandomState, RouterProfile> ROUTER_PROFILES =
-            Collections.synchronizedMap(new WeakHashMap<>());
+    private static final ThreadLocal<Boolean> TL_COMPILING = ThreadLocal.withInitial(() -> Boolean.FALSE);
 
     public static RouterProfile getOrCompile(RandomState rs) {
         if (rs == null) return null;
-        if (!ConcordeConfig.enabled || !ConcordeConfig.dfCse) return null;
         int cfgVer = ConcordeConfig.configVersion;
-        RouterProfile cached = ROUTER_PROFILES.get(rs);
-        if (cached != null && cached.configVersion == cfgVer) return cached;
-        NoiseRouter base = rs.router();
-        if (base == null) return null;
-        RouterProfile compiled = compileRouter(base, cfgVer);
-        ROUTER_PROFILES.put(rs, compiled);
-        return compiled;
+        if (rs instanceof RandomStateDuck duck) {
+            RouterProfile cached = duck.concorde$getProfile();
+            if (cached != null && cached.configVersion == cfgVer) return cached;
+            if (Boolean.TRUE.equals(TL_COMPILING.get())) return cached;
+            TL_COMPILING.set(Boolean.TRUE);
+            try {
+                // Re-check after setting guard
+                cached = duck.concorde$getProfile();
+                if (cached != null && cached.configVersion == cfgVer) return cached;
+                NoiseRouter base = rs.router();
+                if (base == null) return null;
+                RouterProfile compiled = compileRouter(base, cfgVer);
+                duck.concorde$setProfile(compiled);
+                return compiled;
+            } finally {
+                TL_COMPILING.set(Boolean.FALSE);
+            }
+        }
+        return null;
+    }
+
+    public static Set<DensityFunction> pureNodesOf(RandomState rs) {
+        if (!ConcordeConfig.enabled || !ConcordeConfig.wrapShortCircuit || rs == null) return null;
+        RouterProfile p = (rs instanceof RandomStateDuck duck) ? duck.concorde$getProfile() : getOrCompile(rs);
+        if (p == null || p.configVersion != ConcordeConfig.configVersion) {
+            p = getOrCompile(rs);
+        }
+        return p != null ? p.pureNodes : null;
     }
 
     public static void clearCaches() {
-        ROUTER_PROFILES.clear();
+        // Duck fields self-invalidate on ConcordeConfig.configVersion bump.
     }
 
     private static RouterProfile compileRouter(NoiseRouter base, int cfgVer) {
-        IdentityHashMap<DensityFunction, Integer> flagsMap = new IdentityHashMap<>(256);
-        Map<StructuralKey, DensityFunction> cseTable = new HashMap<>(256);
+        IdentityHashMap<DensityFunction, Integer> flagsMap = new IdentityHashMap<>(512);
+        IdentityHashMap<DensityFunction, DensityFunction> visitMemo = new IdentityHashMap<>(512);
+        Map<StructuralKey, DensityFunction> cseTable = new HashMap<>(512);
+        boolean doCse = ConcordeConfig.dfCse;
         int[] deduped = new int[1];
 
         DensityFunction.Visitor optimizer = node -> {
             if (node == null) return null;
+            DensityFunction memo = visitMemo.get(node);
+            if (memo != null) return memo;
+
             int flags = classify(node, flagsMap);
             DensityFunction result = node;
 
-            if ((flags & FLAG_PURE) != 0 && (flags & (FLAG_CHUNK_BOUND | FLAG_OPAQUE)) == 0) {
+            if (doCse && (flags & FLAG_PURE) != 0 && (flags & (FLAG_CHUNK_BOUND | FLAG_OPAQUE)) == 0) {
                 StructuralKey key = buildStructuralKey(node);
                 if (key != null) {
                     DensityFunction canon = cseTable.putIfAbsent(key, node);
@@ -219,23 +258,46 @@ public final class FoliosChunkConcorde4 {
                 }
             }
             flagsMap.put(result, flags);
+            visitMemo.put(node, result);
+            if (result != node) visitMemo.put(result, result);
             return result;
         };
 
         NoiseRouter optimized = base;
         try {
-            optimized = base.mapAll(optimizer);
+            if (doCse) {
+                optimized = base.mapAll(optimizer);
+            } else {
+                // Purity scan only (no rewriting) so wrapShortCircuit still works when dfCse=false.
+                base.mapAll(node -> {
+                    if (node == null) return null;
+                    if (!flagsMap.containsKey(node)) {
+                        flagsMap.put(node, classify(node, flagsMap));
+                    }
+                    return node;
+                });
+            }
         } catch (Throwable t) {
             ConcordeTelemetry.fallbackErrors.increment();
-            FoliosChunkConcorde1.LOG.warn("[Concorde] DensityGraph CSE fallback: {}", t.toString());
-            return new RouterProfile(base, true, 0, cfgVer);
+            FoliosChunkConcorde1.LOG.warn("[Concorde] DensityGraph compile fallback: {}", t.toString());
+            return new RouterProfile(base, null, true, 0, 0, cfgVer);
+        }
+
+        // Build immutable identity-hashed pure node set (read-only across all worker threads).
+        Set<DensityFunction> pureSet = Collections.newSetFromMap(new IdentityHashMap<>(flagsMap.size()));
+        for (Map.Entry<DensityFunction, Integer> e : flagsMap.entrySet()) {
+            int f = e.getValue();
+            if ((f & FLAG_PURE) != 0 && (f & (FLAG_CHUNK_BOUND | FLAG_OPAQUE)) == 0) {
+                pureSet.add(e.getKey());
+            }
         }
 
         double finalMax = safeMax(optimized.finalDensity());
         double initMax = safeMax(optimized.initialDensityWithoutJaggedness());
         boolean jagged = (finalMax - initMax > 0.25) || finalMax > 2.5;
         if (deduped[0] > 0) ConcordeTelemetry.dfNodesDeduped.add(deduped[0]);
-        return new RouterProfile(optimized, jagged, deduped[0], cfgVer);
+        return new RouterProfile(optimized, pureSet.isEmpty() ? null : pureSet,
+                jagged, deduped[0], pureSet.size(), cfgVer);
     }
 
     private static double safeMax(DensityFunction df) {
@@ -250,7 +312,6 @@ public final class FoliosChunkConcorde4 {
     private static int classify(DensityFunction node, IdentityHashMap<DensityFunction, Integer> flagsMap) {
         Class<?> cls = node.getClass();
         String fqn = cls.getName();
-        // FQN check prevents getSimpleName() collisions with modded classes.
         if (!fqn.startsWith("net.minecraft.")) {
             return FLAG_OPAQUE | FLAG_CHUNK_BOUND;
         }
@@ -298,7 +359,9 @@ public final class FoliosChunkConcorde4 {
         }
         if (obj instanceof net.minecraft.core.Holder<?> holder) {
             Object val = holder.value();
-            return val instanceof DensityFunction df ? inspectSplineObject(df, flagsMap, depth + 1) : (FLAG_OPAQUE | FLAG_CHUNK_BOUND);
+            return val instanceof DensityFunction df
+                    ? inspectSplineObject(df, flagsMap, depth + 1)
+                    : (FLAG_OPAQUE | FLAG_CHUNK_BOUND);
         }
         Class<?> cls = obj.getClass();
         String fqn = cls.getName();
@@ -323,7 +386,6 @@ public final class FoliosChunkConcorde4 {
                             || v instanceof net.minecraft.core.Holder<?>
                             || v.getClass().getName().contains("CubicSpline")
                             || v.getClass().getSimpleName().equals("Coordinate"))) {
-                        // Fixes Spline.Coordinate inspection gap.
                         flags |= inspectSplineObject(v, flagsMap, depth + 1);
                         if ((flags & FLAG_OPAQUE) != 0) return flags;
                     } else if (v != null && v.getClass().isArray() && !v.getClass().getComponentType().isPrimitive()) {
@@ -343,8 +405,8 @@ public final class FoliosChunkConcorde4 {
     }
 
     /**
-     * Tight initial upper bound matching v3.0 speed; doFill extends cell-by-cell
-     * upward automatically via top-plane non-air sentinel if a spire hits the top cell.
+     * Tight initial upper bound paired with NoiseGenDoFillMixin's top-plane spire
+     * sentinel extension (guarantees zero clipped Tectonic/Terralith peaks).
      */
     public static int initialUpperY(RandomState rs, int maxPrelim, int cellH, int worldMaxY) {
         if (!ConcordeConfig.jaggedGuard) {
@@ -356,7 +418,7 @@ public final class FoliosChunkConcorde4 {
     }
 
     /* =========================================================================
-     * 3. 4096-SLOT (2-WAY ASSOCIATIVE) BASE HEIGHT CACHE + LOCK-FREE GEN_IDS
+     * 3. 4096-SLOT (2-WAY ASSOCIATIVE) BASE HEIGHT CACHE (DUCK genId, NO MAP)
      * ========================================================================= */
     public static final class BaseHeightCache {
         private static final int BUCKETS = 2048;
@@ -379,20 +441,17 @@ public final class FoliosChunkConcorde4 {
         }
 
         private static final ThreadLocal<Ring> TL_RING = ThreadLocal.withInitial(Ring::new);
-        private static final ConcurrentHashMap<Integer, Integer> GEN_IDS = new ConcurrentHashMap<>(16);
-        private static final AtomicInteger NEXT_GEN_ID = new AtomicInteger(1);
 
         private static int idOf(Object generator, RandomState rs) {
-            int hash = System.identityHashCode(rs != null ? rs : generator);
-            Integer id = GEN_IDS.get(hash);
-            if (id != null) return id;
-            if (GEN_IDS.size() > 256) GEN_IDS.clear();
-            return GEN_IDS.computeIfAbsent(hash, k -> NEXT_GEN_ID.getAndIncrement());
+            if (rs instanceof RandomStateDuck duck) return duck.concorde$getGenId();
+            return System.identityHashCode(rs != null ? rs : generator);
         }
 
         private static int bucket(int x, int z, int typeIdx) {
             long h = FoliosChunkConcorde1.mix64(
-                    ((long) x * 0x9E3779B97F4A7C15L) ^ ((long) z * 0xBF58476D1CE4E5B9L) ^ (typeIdx * 0x94D049BB133111EBL));
+                    ((long) x * 0x9E3779B97F4A7C15L)
+                            ^ ((long) z * 0xBF58476D1CE4E5B9L)
+                            ^ (typeIdx * 0x94D049BB133111EBL));
             return (int) h & MASK;
         }
 
@@ -454,7 +513,7 @@ public final class FoliosChunkConcorde4 {
         }
 
         public static void clear() {
-            GEN_IDS.clear();
+            // Per-thread rings self-refresh naturally via genId / bounds checks.
         }
     }
 }

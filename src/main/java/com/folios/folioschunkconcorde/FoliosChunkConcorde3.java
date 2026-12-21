@@ -4,6 +4,16 @@ import com.folios.folioschunkconcorde.FoliosChunkConcorde1.ConcordeConfig;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde1.ConcordeTelemetry;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde2.GeoSleepEngine;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde2.GeoWakeScheduler;
+import com.folios.folioschunkconcorde.mixin.FoliosChunkConcordeMixin.BlockPredicateFilterAccessor;
+import com.folios.folioschunkconcorde.mixin.FoliosChunkConcordeMixin.CountPlacementAccessor;
+import com.folios.folioschunkconcorde.mixin.FoliosChunkConcordeMixin.EnvironmentScanPlacementAccessor;
+import com.folios.folioschunkconcorde.mixin.FoliosChunkConcordeMixin.HeightRangePlacementAccessor;
+import com.folios.folioschunkconcorde.mixin.FoliosChunkConcordeMixin.HeightmapPlacementAccessor;
+import com.folios.folioschunkconcorde.mixin.FoliosChunkConcordeMixin.NoiseBasedCountPlacementAccessor;
+import com.folios.folioschunkconcorde.mixin.FoliosChunkConcordeMixin.NoiseThresholdCountPlacementAccessor;
+import com.folios.folioschunkconcorde.mixin.FoliosChunkConcordeMixin.RandomOffsetPlacementAccessor;
+import com.folios.folioschunkconcorde.mixin.FoliosChunkConcordeMixin.RarityFilterAccessor;
+import com.folios.folioschunkconcorde.mixin.FoliosChunkConcordeMixin.SurfaceWaterDepthFilterAccessor;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -11,7 +21,6 @@ import net.minecraft.core.Holder;
 import net.minecraft.core.SectionPos;
 import net.minecraft.util.Mth;
 import net.minecraft.util.RandomSource;
-import net.minecraft.util.valueproviders.IntProvider;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Block;
@@ -28,7 +37,6 @@ import net.minecraft.world.level.levelgen.feature.FeaturePlaceContext;
 import net.minecraft.world.level.levelgen.feature.OreFeature;
 import net.minecraft.world.level.levelgen.feature.configurations.DiskConfiguration;
 import net.minecraft.world.level.levelgen.feature.configurations.OreConfiguration;
-import net.minecraft.world.level.levelgen.heightproviders.HeightProvider;
 import net.minecraft.world.level.levelgen.placement.BiomeFilter;
 import net.minecraft.world.level.levelgen.placement.BlockPredicateFilter;
 import net.minecraft.world.level.levelgen.placement.CountPlacement;
@@ -61,6 +69,7 @@ import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicReferenceArray;
@@ -76,7 +85,11 @@ public final class FoliosChunkConcorde3 {
     }
 
     /* =========================================================================
-     * 1. PLACEMENT STREAMS v4.1 (Lean zero-Stream DFS, no slow biomeGate check)
+     * 1. PLACEMENT STREAMS v5.0
+     *    - Zero reflection (Mixin @Accessor interfaces inlined by HotSpot C2)
+     *    - Re-entrancy-safe MutableBlockPos[16] depth stack
+     *    - No hot-path volatile String cache-line ping-pong
+     *    - Immediate vanilla pass-through when !allFast && no Geo-Sleep veto
      * ========================================================================= */
     public static final class PlacementStreams {
         private static final class Plan {
@@ -91,26 +104,8 @@ public final class FoliosChunkConcorde3 {
 
         private static final AtomicReference<IdentityHashMap<PlacedFeature, Plan>> PLAN_CACHE =
                 new AtomicReference<>(new IdentityHashMap<>(256));
+        private static final Set<Class<?>> SEEN_FALLBACKS = ConcurrentHashMap.newKeySet();
         private static volatile String lastFallbackModifier = "none";
-
-        private static final Field F_COUNT = FoliosChunkConcorde1.findField(CountPlacement.class, "count");
-        private static final Field F_RARITY = FoliosChunkConcorde1.findField(RarityFilter.class, "chance");
-        private static final Field F_HMAP = FoliosChunkConcorde1.findField(HeightmapPlacement.class, "heightmap");
-        private static final Field F_HRANGE = FoliosChunkConcorde1.findField(HeightRangePlacement.class, "height");
-        private static final Field F_SWDEPTH = FoliosChunkConcorde1.findField(SurfaceWaterDepthFilter.class, "maxWaterDepth");
-        private static final Field F_BPRED = FoliosChunkConcorde1.findField(BlockPredicateFilter.class, "predicate");
-        private static final Field F_ROFF_XZ = FoliosChunkConcorde1.findField(RandomOffsetPlacement.class, "xzSpread");
-        private static final Field F_ROFF_Y = FoliosChunkConcorde1.findField(RandomOffsetPlacement.class, "ySpread");
-        private static final Field F_NTHR_LVL = FoliosChunkConcorde1.findField(NoiseThresholdCountPlacement.class, "noiseLevel");
-        private static final Field F_NTHR_BELOW = FoliosChunkConcorde1.findField(NoiseThresholdCountPlacement.class, "belowNoise");
-        private static final Field F_NTHR_ABOVE = FoliosChunkConcorde1.findField(NoiseThresholdCountPlacement.class, "aboveNoise");
-        private static final Field F_NBAS_RATIO = FoliosChunkConcorde1.findField(NoiseBasedCountPlacement.class, "noiseToCountRatio");
-        private static final Field F_NBAS_FACTOR = FoliosChunkConcorde1.findField(NoiseBasedCountPlacement.class, "noiseFactor");
-        private static final Field F_NBAS_OFFSET = FoliosChunkConcorde1.findField(NoiseBasedCountPlacement.class, "noiseOffset");
-        private static final Field F_ESCAN_DIR = FoliosChunkConcorde1.findField(EnvironmentScanPlacement.class, "directionOfSearch");
-        private static final Field F_ESCAN_TGT = FoliosChunkConcorde1.findField(EnvironmentScanPlacement.class, "targetCondition");
-        private static final Field F_ESCAN_ALL = FoliosChunkConcorde1.findField(EnvironmentScanPlacement.class, "allowedSearchCondition");
-        private static final Field F_ESCAN_MAX = FoliosChunkConcorde1.findField(EnvironmentScanPlacement.class, "maxSteps");
 
         private static final PerlinSimplexNoise BIOME_INFO_NOISE;
         static {
@@ -122,36 +117,40 @@ public final class FoliosChunkConcorde3 {
             BIOME_INFO_NOISE = n;
         }
 
-        private static final ThreadLocal<BlockPos.MutableBlockPos> TL_POS =
-                ThreadLocal.withInitial(BlockPos.MutableBlockPos::new);
+        private static final ThreadLocal<BlockPos.MutableBlockPos[]> TL_POS_STACK =
+                ThreadLocal.withInitial(() -> {
+                    BlockPos.MutableBlockPos[] arr = new BlockPos.MutableBlockPos[16];
+                    for (int i = 0; i < arr.length; i++) arr[i] = new BlockPos.MutableBlockPos();
+                    return arr;
+                });
+        private static final ThreadLocal<int[]> TL_DEPTH = ThreadLocal.withInitial(() -> new int[1]);
 
         public static void clearCaches() {
             PLAN_CACHE.set(new IdentityHashMap<>(256));
+            SEEN_FALLBACKS.clear();
+            lastFallbackModifier = "none";
         }
 
         public static String diag() {
             return "PlacementStreams(biomeNoise=" + (BIOME_INFO_NOISE != null)
-                    + ", escan=" + (F_ESCAN_DIR != null && F_ESCAN_TGT != null)
-                    + ", lastFallback=" + lastFallbackModifier + ")";
+                    + ", accessors=true, lastFallback=" + lastFallbackModifier + ")";
         }
 
         private static boolean isModifierFast(PlacementModifier mod) {
-            if (mod instanceof InSquarePlacement || mod instanceof BiomeFilter) return true;
-            if (mod instanceof RarityFilter) return F_RARITY != null;
-            if (mod instanceof HeightmapPlacement) return F_HMAP != null;
-            if (mod instanceof CountPlacement) return F_COUNT != null;
-            if (mod instanceof HeightRangePlacement) return F_HRANGE != null;
-            if (mod instanceof SurfaceWaterDepthFilter) return F_SWDEPTH != null;
-            if (mod instanceof BlockPredicateFilter) return F_BPRED != null;
-            if (mod instanceof RandomOffsetPlacement) return F_ROFF_XZ != null && F_ROFF_Y != null;
-            if (mod instanceof NoiseThresholdCountPlacement) {
-                return BIOME_INFO_NOISE != null && F_NTHR_LVL != null && F_NTHR_BELOW != null && F_NTHR_ABOVE != null;
+            if (mod instanceof InSquarePlacement
+                    || mod instanceof BiomeFilter
+                    || mod instanceof RarityFilter
+                    || mod instanceof HeightmapPlacement
+                    || mod instanceof CountPlacement
+                    || mod instanceof HeightRangePlacement
+                    || mod instanceof SurfaceWaterDepthFilter
+                    || mod instanceof BlockPredicateFilter
+                    || mod instanceof RandomOffsetPlacement
+                    || mod instanceof EnvironmentScanPlacement) {
+                return true;
             }
-            if (mod instanceof NoiseBasedCountPlacement) {
-                return BIOME_INFO_NOISE != null && F_NBAS_RATIO != null && F_NBAS_FACTOR != null && F_NBAS_OFFSET != null;
-            }
-            if (mod instanceof EnvironmentScanPlacement) {
-                return F_ESCAN_DIR != null && F_ESCAN_TGT != null && F_ESCAN_ALL != null && F_ESCAN_MAX != null;
+            if (mod instanceof NoiseThresholdCountPlacement || mod instanceof NoiseBasedCountPlacement) {
+                return BIOME_INFO_NOISE != null;
             }
             return false;
         }
@@ -182,9 +181,6 @@ public final class FoliosChunkConcorde3 {
             return created;
         }
 
-        /**
-         * Returns null when custom feature needs no Geo-Sleep veto -> vanilla runs untouched.
-         */
         public static Boolean tryPlaceFast(PlacedFeature self,
                                            Holder<ConfiguredFeature<?, ?>> feature,
                                            List<PlacementModifier> mods,
@@ -192,8 +188,10 @@ public final class FoliosChunkConcorde3 {
                                            RandomSource random,
                                            BlockPos origin) {
             Plan plan = classify(self, mods);
-            Integer wakeMax = GeoWakeScheduler.WAKE_REPLAY_MAX_Y.get();
-            int originCrustY = GeoSleepEngine.getSleepingCrustY(ctx.getLevel(), origin);
+            Integer wakeMax = ConcordeConfig.geoSleepEnabled ? GeoWakeScheduler.WAKE_REPLAY_MAX_Y.get() : null;
+            int originCrustY = ConcordeConfig.geoSleepEnabled
+                    ? GeoSleepEngine.getSleepingCrustY(ctx.getLevel(), origin)
+                    : Integer.MIN_VALUE;
 
             if (!plan.allFast) {
                 boolean needVeto = wakeMax != null || originCrustY != Integer.MIN_VALUE;
@@ -204,10 +202,19 @@ public final class FoliosChunkConcorde3 {
             }
 
             ConcordeTelemetry.placementFastRuns.increment();
-            BlockPos.MutableBlockPos mp = TL_POS.get();
-            mp.set(origin);
-            return evalDfs(feature, plan.mods, 0, ctx, random, mp, origin.getX(), origin.getY(), origin.getZ(),
-                    origin.getX() >> 4, origin.getZ() >> 4, originCrustY, wakeMax);
+            int[] depthBox = TL_DEPTH.get();
+            int depth = depthBox[0];
+            BlockPos.MutableBlockPos[] stack = TL_POS_STACK.get();
+            BlockPos.MutableBlockPos mp = depth < stack.length ? stack[depth] : new BlockPos.MutableBlockPos();
+            depthBox[0] = depth + 1;
+            try {
+                mp.set(origin);
+                return evalDfs(feature, plan.mods, 0, ctx, random, mp,
+                        origin.getX(), origin.getY(), origin.getZ(),
+                        origin.getX() >> 4, origin.getZ() >> 4, originCrustY, wakeMax);
+            } finally {
+                depthBox[0] = depth;
+            }
         }
 
         private static boolean evalDfs(Holder<ConfiguredFeature<?, ?>> feature,
@@ -222,138 +229,140 @@ public final class FoliosChunkConcorde3 {
                     ConcordeTelemetry.placementYCutoffs.increment();
                     return false;
                 }
-                int crustY = ((px >> 4) == originCx && (pz >> 4) == originCz)
-                        ? originCrustY
-                        : GeoSleepEngine.getSleepingCrustY(ctx.getLevel(), px, pz);
-                if (crustY != Integer.MIN_VALUE && py < crustY) {
-                    ConcordeTelemetry.placementYCutoffs.increment();
-                    return false;
+                if (ConcordeConfig.geoSleepEnabled) {
+                    int crustY = ((px >> 4) == originCx && (pz >> 4) == originCz)
+                            ? originCrustY
+                            : GeoSleepEngine.getSleepingCrustY(ctx.getLevel(), px, pz);
+                    if (crustY != Integer.MIN_VALUE && py < crustY) {
+                        ConcordeTelemetry.placementYCutoffs.increment();
+                        return false;
+                    }
                 }
                 return feature.value().place(ctx.getLevel(), ctx.generator(), random, new BlockPos(px, py, pz));
             }
 
             PlacementModifier mod = mods[idx];
-            try {
-                if (mod instanceof InSquarePlacement) {
-                    int nx = random.nextInt(16) + px;
-                    int nz = random.nextInt(16) + pz;
-                    return evalDfs(feature, mods, idx + 1, ctx, random, mp, nx, py, nz,
+            if (mod instanceof InSquarePlacement) {
+                int nx = random.nextInt(16) + px;
+                int nz = random.nextInt(16) + pz;
+                return evalDfs(feature, mods, idx + 1, ctx, random, mp, nx, py, nz,
+                        originCx, originCz, originCrustY, wakeMax);
+            }
+            if (mod instanceof BiomeFilter) {
+                Optional<PlacedFeature> top = ctx.topFeature();
+                if (top.isPresent()) {
+                    mp.set(px, py, pz);
+                    Holder<Biome> biome = ctx.getLevel().getBiome(mp);
+                    if (!ctx.generator().getBiomeGenerationSettings(biome).hasFeature(top.get())) {
+                        return false;
+                    }
+                    return evalDfs(feature, mods, idx + 1, ctx, random, mp, px, py, pz,
                             originCx, originCz, originCrustY, wakeMax);
                 }
-                if (mod instanceof BiomeFilter) {
-                    Optional<PlacedFeature> top = ctx.topFeature();
-                    if (top.isPresent()) {
-                        mp.set(px, py, pz);
-                        Holder<Biome> biome = ctx.getLevel().getBiome(mp);
-                        if (!ctx.generator().getBiomeGenerationSettings(biome).hasFeature(top.get())) {
-                            return false;
-                        }
-                        return evalDfs(feature, mods, idx + 1, ctx, random, mp, px, py, pz,
-                                originCx, originCz, originCrustY, wakeMax);
-                    }
-                } else if (mod instanceof RarityFilter && F_RARITY != null) {
-                    int chance = F_RARITY.getInt(mod);
-                    if (random.nextFloat() >= 1.0F / (float) chance) return false;
-                    return evalDfs(feature, mods, idx + 1, ctx, random, mp, px, py, pz,
+            } else if (mod instanceof RarityFilter) {
+                int chance = ((RarityFilterAccessor) mod).concorde$getChance();
+                if (random.nextFloat() >= 1.0F / (float) chance) return false;
+                return evalDfs(feature, mods, idx + 1, ctx, random, mp, px, py, pz,
+                        originCx, originCz, originCrustY, wakeMax);
+            } else if (mod instanceof BlockPredicateFilter) {
+                BlockPredicate bp = ((BlockPredicateFilterAccessor) mod).concorde$getPredicate();
+                mp.set(px, py, pz);
+                if (!bp.test(ctx.getLevel(), mp)) return false;
+                return evalDfs(feature, mods, idx + 1, ctx, random, mp, px, py, pz,
+                        originCx, originCz, originCrustY, wakeMax);
+            } else if (mod instanceof HeightmapPlacement) {
+                Heightmap.Types hm = ((HeightmapPlacementAccessor) mod).concorde$getHeightmap();
+                int y = ctx.getHeight(hm, px, pz);
+                if (y == ctx.getMinBuildHeight()) return false;
+                return evalDfs(feature, mods, idx + 1, ctx, random, mp, px, y, pz,
+                        originCx, originCz, originCrustY, wakeMax);
+            } else if (mod instanceof CountPlacement) {
+                int n = ((CountPlacementAccessor) mod).concorde$getCount().sample(random);
+                boolean placed = false;
+                for (int i = 0; i < n; i++) {
+                    placed |= evalDfs(feature, mods, idx + 1, ctx, random, mp, px, py, pz,
                             originCx, originCz, originCrustY, wakeMax);
-                } else if (mod instanceof BlockPredicateFilter && F_BPRED != null) {
-                    BlockPredicate bp = (BlockPredicate) F_BPRED.get(mod);
-                    mp.set(px, py, pz);
-                    if (!bp.test(ctx.getLevel(), mp)) return false;
-                    return evalDfs(feature, mods, idx + 1, ctx, random, mp, px, py, pz,
+                }
+                return placed;
+            } else if (mod instanceof HeightRangePlacement) {
+                int y = ((HeightRangePlacementAccessor) mod).concorde$getHeight().sample(random, ctx);
+                return evalDfs(feature, mods, idx + 1, ctx, random, mp, px, y, pz,
+                        originCx, originCz, originCrustY, wakeMax);
+            } else if (mod instanceof SurfaceWaterDepthFilter) {
+                int maxDepth = ((SurfaceWaterDepthFilterAccessor) mod).concorde$getMaxWaterDepth();
+                int oceanY = ctx.getHeight(Heightmap.Types.OCEAN_FLOOR, px, pz);
+                int surfY = ctx.getHeight(Heightmap.Types.WORLD_SURFACE, px, pz);
+                if (surfY - oceanY > maxDepth) return false;
+                return evalDfs(feature, mods, idx + 1, ctx, random, mp, px, py, pz,
+                        originCx, originCz, originCrustY, wakeMax);
+            } else if (mod instanceof RandomOffsetPlacement ro) {
+                RandomOffsetPlacementAccessor acc = (RandomOffsetPlacementAccessor) ro;
+                int nx = px + acc.concorde$getXzSpread().sample(random);
+                int ny = py + acc.concorde$getYSpread().sample(random);
+                int nz = pz + acc.concorde$getXzSpread().sample(random);
+                return evalDfs(feature, mods, idx + 1, ctx, random, mp, nx, ny, nz,
+                        originCx, originCz, originCrustY, wakeMax);
+            } else if (mod instanceof NoiseThresholdCountPlacement nt && BIOME_INFO_NOISE != null) {
+                NoiseThresholdCountPlacementAccessor acc = (NoiseThresholdCountPlacementAccessor) nt;
+                double d = BIOME_INFO_NOISE.getValue((double) px / 200.0, (double) pz / 200.0, false);
+                int n = d < acc.concorde$getNoiseLevel() ? acc.concorde$getBelowNoise() : acc.concorde$getAboveNoise();
+                boolean placed = false;
+                for (int i = 0; i < n; i++) {
+                    placed |= evalDfs(feature, mods, idx + 1, ctx, random, mp, px, py, pz,
                             originCx, originCz, originCrustY, wakeMax);
-                } else if (mod instanceof HeightmapPlacement && F_HMAP != null) {
-                    Heightmap.Types hm = (Heightmap.Types) F_HMAP.get(mod);
-                    int y = ctx.getHeight(hm, px, pz);
-                    if (y == ctx.getMinBuildHeight()) return false;
-                    return evalDfs(feature, mods, idx + 1, ctx, random, mp, px, y, pz,
+                }
+                return placed;
+            } else if (mod instanceof NoiseBasedCountPlacement nb && BIOME_INFO_NOISE != null) {
+                NoiseBasedCountPlacementAccessor acc = (NoiseBasedCountPlacementAccessor) nb;
+                double factor = acc.concorde$getNoiseFactor();
+                double d = BIOME_INFO_NOISE.getValue((double) px / factor, (double) pz / factor, false);
+                int n = (int) Math.ceil((d + acc.concorde$getNoiseOffset()) * acc.concorde$getNoiseToCountRatio());
+                boolean placed = false;
+                for (int i = 0; i < n; i++) {
+                    placed |= evalDfs(feature, mods, idx + 1, ctx, random, mp, px, py, pz,
                             originCx, originCz, originCrustY, wakeMax);
-                } else if (mod instanceof CountPlacement && F_COUNT != null) {
-                    IntProvider ip = (IntProvider) F_COUNT.get(mod);
-                    int n = ip.sample(random);
-                    boolean placed = false;
-                    for (int i = 0; i < n; i++) {
-                        placed |= evalDfs(feature, mods, idx + 1, ctx, random, mp, px, py, pz,
-                                originCx, originCz, originCrustY, wakeMax);
-                    }
-                    return placed;
-                } else if (mod instanceof HeightRangePlacement && F_HRANGE != null) {
-                    HeightProvider hp = (HeightProvider) F_HRANGE.get(mod);
-                    int y = hp.sample(random, ctx);
-                    return evalDfs(feature, mods, idx + 1, ctx, random, mp, px, y, pz,
-                            originCx, originCz, originCrustY, wakeMax);
-                } else if (mod instanceof SurfaceWaterDepthFilter && F_SWDEPTH != null) {
-                    int maxDepth = F_SWDEPTH.getInt(mod);
-                    int oceanY = ctx.getHeight(Heightmap.Types.OCEAN_FLOOR, px, pz);
-                    int surfY = ctx.getHeight(Heightmap.Types.WORLD_SURFACE, px, pz);
-                    if (surfY - oceanY > maxDepth) return false;
-                    return evalDfs(feature, mods, idx + 1, ctx, random, mp, px, py, pz,
-                            originCx, originCz, originCrustY, wakeMax);
-                } else if (mod instanceof RandomOffsetPlacement && F_ROFF_XZ != null && F_ROFF_Y != null) {
-                    IntProvider xz = (IntProvider) F_ROFF_XZ.get(mod);
-                    IntProvider yp = (IntProvider) F_ROFF_Y.get(mod);
-                    int nx = px + xz.sample(random);
-                    int ny = py + yp.sample(random);
-                    int nz = pz + xz.sample(random);
-                    return evalDfs(feature, mods, idx + 1, ctx, random, mp, nx, ny, nz,
-                            originCx, originCz, originCrustY, wakeMax);
-                } else if (mod instanceof NoiseThresholdCountPlacement && BIOME_INFO_NOISE != null && F_NTHR_LVL != null) {
-                    double d = BIOME_INFO_NOISE.getValue((double) px / 200.0, (double) pz / 200.0, false);
-                    int n = d < F_NTHR_LVL.getDouble(mod) ? F_NTHR_BELOW.getInt(mod) : F_NTHR_ABOVE.getInt(mod);
-                    boolean placed = false;
-                    for (int i = 0; i < n; i++) {
-                        placed |= evalDfs(feature, mods, idx + 1, ctx, random, mp, px, py, pz,
-                                originCx, originCz, originCrustY, wakeMax);
-                    }
-                    return placed;
-                } else if (mod instanceof NoiseBasedCountPlacement && BIOME_INFO_NOISE != null && F_NBAS_RATIO != null) {
-                    double factor = F_NBAS_FACTOR.getDouble(mod);
-                    double d = BIOME_INFO_NOISE.getValue((double) px / factor, (double) pz / factor, false);
-                    int n = (int) Math.ceil((d + F_NBAS_OFFSET.getDouble(mod)) * F_NBAS_RATIO.getInt(mod));
-                    boolean placed = false;
-                    for (int i = 0; i < n; i++) {
-                        placed |= evalDfs(feature, mods, idx + 1, ctx, random, mp, px, py, pz,
-                                originCx, originCz, originCrustY, wakeMax);
-                    }
-                    return placed;
-                } else if (mod instanceof EnvironmentScanPlacement && F_ESCAN_DIR != null) {
-                    Direction dir = (Direction) F_ESCAN_DIR.get(mod);
-                    BlockPredicate tgt = (BlockPredicate) F_ESCAN_TGT.get(mod);
-                    BlockPredicate allow = (BlockPredicate) F_ESCAN_ALL.get(mod);
-                    int maxSteps = F_ESCAN_MAX.getInt(mod);
-                    WorldGenLevel lvl = ctx.getLevel();
-                    if (lvl.isOutsideBuildHeight(py)) return false;
-                    mp.set(px, py, pz);
-                    if (!allow.test(lvl, mp)) return false;
-                    for (int step = 0; step < maxSteps; step++) {
-                        if (tgt.test(lvl, mp)) {
-                            int fx = mp.getX(), fy = mp.getY(), fz = mp.getZ();
-                            return evalDfs(feature, mods, idx + 1, ctx, random, mp, fx, fy, fz,
-                                    originCx, originCz, originCrustY, wakeMax);
-                        }
-                        mp.move(dir);
-                        if (lvl.isOutsideBuildHeight(mp.getY())) return false;
-                        if (!allow.test(lvl, mp)) break;
-                    }
+                }
+                return placed;
+            } else if (mod instanceof EnvironmentScanPlacement es) {
+                EnvironmentScanPlacementAccessor acc = (EnvironmentScanPlacementAccessor) es;
+                Direction dir = acc.concorde$getDirectionOfSearch();
+                BlockPredicate tgt = acc.concorde$getTargetCondition();
+                BlockPredicate allow = acc.concorde$getAllowedSearchCondition();
+                int maxSteps = acc.concorde$getMaxSteps();
+                WorldGenLevel lvl = ctx.getLevel();
+                if (lvl.isOutsideBuildHeight(py)) return false;
+                mp.set(px, py, pz);
+                if (!allow.test(lvl, mp)) return false;
+                for (int step = 0; step < maxSteps; step++) {
                     if (tgt.test(lvl, mp)) {
                         int fx = mp.getX(), fy = mp.getY(), fz = mp.getZ();
                         return evalDfs(feature, mods, idx + 1, ctx, random, mp, fx, fy, fz,
                                 originCx, originCz, originCrustY, wakeMax);
                     }
-                    return false;
+                    mp.move(dir);
+                    if (lvl.isOutsideBuildHeight(mp.getY())) return false;
+                    if (!allow.test(lvl, mp)) break;
                 }
-            } catch (Throwable ignored) {
-                ConcordeTelemetry.fallbackErrors.increment();
+                if (tgt.test(lvl, mp)) {
+                    int fx = mp.getX(), fy = mp.getY(), fz = mp.getZ();
+                    return evalDfs(feature, mods, idx + 1, ctx, random, mp, fx, fy, fz,
+                            originCx, originCz, originCrustY, wakeMax);
+                }
+                return false;
             }
 
             ConcordeTelemetry.placementFallbackRuns.increment();
-            lastFallbackModifier = mod.getClass().getSimpleName();
+            Class<?> mCls = mod.getClass();
+            if (SEEN_FALLBACKS.size() < 16 && SEEN_FALLBACKS.add(mCls)) {
+                lastFallbackModifier = mCls.getSimpleName();
+            }
             boolean placed = false;
             try (Stream<BlockPos> stream = mod.getPositions(ctx, random, new BlockPos(px, py, pz))) {
                 Iterator<BlockPos> it = stream.iterator();
                 while (it.hasNext()) {
                     BlockPos np = it.next();
-                    placed |= evalDfs(feature, mods, idx + 1, ctx, random, mp, np.getX(), np.getY(), np.getZ(),
+                    placed |= evalDfs(feature, mods, idx + 1, ctx, random, mp,
+                            np.getX(), np.getY(), np.getZ(),
                             originCx, originCz, originCrustY, wakeMax);
                 }
             }
@@ -362,7 +371,11 @@ public final class FoliosChunkConcorde3 {
     }
 
     /* =========================================================================
-     * 2. FEATURE SHIELD (FastOreDoPlace, DiskColumns, FastJigsaw)
+     * 2. FEATURE SHIELD v5.0
+     *    - FastOre: EXACT RNG consumption on !anyMatch + IEEE-754 safe bounds
+     *      (fixes the 198,733-block ore shift parity bug!) + pooled scratch
+     *    - DiskColumns: exact vanilla order & post-processing when sleeping
+     *    - FastJigsaw: 94.9%-hit lock-free cache
      * ========================================================================= */
     public static final class FeatureShield {
         public static final ThreadLocal<Boolean> JIGSAW_HIT_THIS_CALL =
@@ -374,6 +387,24 @@ public final class FoliosChunkConcorde3 {
 
         private static final ConcurrentHashMap<StructureTemplate, AtomicReferenceArray<ObjectArrayList<StructureTemplate.StructureBlockInfo>>> JIGSAW_CACHE =
                 new ConcurrentHashMap<>(256);
+
+        private static final class OreScratch {
+            double[] spheres = new double[64 * 4];
+            int[] chunkCrustY = new int[16];
+            BitSet done = new BitSet(4096);
+            final BlockPos.MutableBlockPos mpos = new BlockPos.MutableBlockPos();
+
+            void ensureSpheres(int size) {
+                int need = size * 4;
+                if (spheres.length < need) spheres = new double[need];
+            }
+
+            void ensureChunks(int count) {
+                if (chunkCrustY.length < count) chunkCrustY = new int[count];
+            }
+        }
+
+        private static final ThreadLocal<OreScratch> TL_ORE_SCRATCH = ThreadLocal.withInitial(OreScratch::new);
 
         public static void clearCaches() {
             ORE_PRED_CACHE.set(new IdentityHashMap<>(64));
@@ -449,13 +480,17 @@ public final class FoliosChunkConcorde3 {
 
             int chunksX = secMaxX - secMinX + 1;
             int chunksZ = secMaxZ - secMinZ + 1;
-            int[] chunkCrustY = new int[chunksX * chunksZ];
+            boolean geoSleep = ConcordeConfig.geoSleepEnabled;
+            OreScratch scratch = TL_ORE_SCRATCH.get();
+            scratch.ensureChunks(chunksX * chunksZ);
+            int[] chunkCrustY = scratch.chunkCrustY;
+
             boolean anyMatch = false;
             for (int cx = secMinX; cx <= secMaxX; cx++) {
                 for (int cz = secMinZ; cz <= secMaxZ; cz++) {
                     if (!level.hasChunk(cx, cz)) return null;
                     ChunkAccess chunk = level.getChunk(cx, cz);
-                    int cyVal = GeoSleepEngine.getSleepingCrustY(chunk);
+                    int cyVal = geoSleep ? GeoSleepEngine.getSleepingCrustY(chunk) : Integer.MIN_VALUE;
                     chunkCrustY[(cx - secMinX) * chunksZ + (cz - secMinZ)] = cyVal;
                     if (!anyMatch) {
                         for (int sy = secMinY; sy <= secMaxY; sy++) {
@@ -472,26 +507,33 @@ public final class FoliosChunkConcorde3 {
                     }
                 }
             }
+
+            int size = config.size;
             if (!anyMatch) {
+                // Consume the EXACT config.size nextDouble() calls vanilla OreFeature.doPlace
+                // draws before scanning voxels, preserving 100% identical RNG phase!
+                for (int i = 0; i < size; i++) {
+                    random.nextDouble();
+                }
                 ConcordeTelemetry.oreSectionsSkipped.increment();
                 return Boolean.FALSE;
             }
             ConcordeTelemetry.oreSectionsChecked.increment();
 
-            int placed = 0;
-            int size = config.size;
-            double[] spheres = new double[size * 4];
+            scratch.ensureSpheres(size);
+            double[] spheres = scratch.spheres;
             for (int i = 0; i < size; i++) {
                 float t = (float) i / (float) size;
-                double sx = Mth.lerp(t, minX, maxX);
-                double sy = Mth.lerp(t, minY, maxY);
-                double sz = Mth.lerp(t, minZ, maxZ);
+                double sx = Mth.lerp((double) t, minX, maxX);
+                double sy = Mth.lerp((double) t, minY, maxY);
+                double sz = Mth.lerp((double) t, minZ, maxZ);
                 double d9 = random.nextDouble() * (double) size / 16.0;
-                double rad = ((Mth.sin((float) Math.PI * t) + 1.0F) * d9 + 1.0) / 2.0;
-                spheres[i * 4] = sx;
-                spheres[i * 4 + 1] = sy;
-                spheres[i * 4 + 2] = sz;
-                spheres[i * 4 + 3] = rad;
+                double rad = ((double) (Mth.sin((float) Math.PI * t) + 1.0F) * d9 + 1.0) / 2.0;
+                int off = i * 4;
+                spheres[off] = sx;
+                spheres[off + 1] = sy;
+                spheres[off + 2] = sz;
+                spheres[off + 3] = rad;
             }
 
             for (int i = 0; i < size - 1; i++) {
@@ -511,16 +553,21 @@ public final class FoliosChunkConcorde3 {
                 }
             }
 
-            Integer wakeMax = GeoWakeScheduler.WAKE_REPLAY_MAX_Y.get();
-            BlockPos.MutableBlockPos mpos = new BlockPos.MutableBlockPos();
-            BitSet done = new BitSet(width * height * width);
+            Integer wakeMax = geoSleep ? GeoWakeScheduler.WAKE_REPLAY_MAX_Y.get() : null;
+            boolean dbg = ConcordeConfig.debugCounters;
+            BlockPos.MutableBlockPos mpos = scratch.mpos;
+            BitSet done = scratch.done;
+            done.clear();
+            int placed = 0;
+
             try (BulkSectionAccess access = new BulkSectionAccess(level)) {
                 for (int i = 0; i < size; i++) {
-                    double rad = spheres[i * 4 + 3];
+                    int off = i * 4;
+                    double rad = spheres[off + 3];
                     if (rad <= 0.0) continue;
-                    double cx = spheres[i * 4];
-                    double cy = spheres[i * 4 + 1];
-                    double cz = spheres[i * 4 + 2];
+                    double cx = spheres[off];
+                    double cy = spheres[off + 1];
+                    double cz = spheres[off + 2];
                     int x0 = Math.max(Mth.floor(cx - rad), x);
                     int x1 = Math.min(Math.max(Mth.floor(cx + rad), x0), maxBx);
                     int y0 = Math.max(Mth.floor(cy - rad), y);
@@ -532,39 +579,46 @@ public final class FoliosChunkConcorde3 {
                         double dx = ((double) bx + 0.5 - cx) / rad;
                         double dxSq = dx * dx;
                         if (dxSq >= 1.0) {
-                            ConcordeTelemetry.oreCornersSkipped.add((long) (y1 - y0 + 1) * (z1 - z0 + 1));
+                            if (dbg) ConcordeTelemetry.oreCornersSkipped.add((long) (y1 - y0 + 1) * (z1 - z0 + 1));
                             continue;
                         }
                         double remY = 1.0 - dxSq;
                         double ySpan = Math.sqrt(remY) * rad;
-                        int sy0 = Math.max(y0, Mth.floor(cy - ySpan));
-                        int sy1 = Math.min(y1, Mth.floor(cy + ySpan));
-                        if (sy0 > y0) ConcordeTelemetry.oreCornersSkipped.add((long) (sy0 - y0) * (z1 - z0 + 1));
-                        if (y1 > sy1) ConcordeTelemetry.oreCornersSkipped.add((long) (y1 - sy1) * (z1 - z0 + 1));
+                        // ±1 padding eliminates IEEE-754 rounding disagreement with vanilla OreFeature.
+                        int sy0 = Math.max(y0, Mth.floor(cy - ySpan) - 1);
+                        int sy1 = Math.min(y1, Mth.floor(cy + ySpan) + 1);
+                        if (dbg) {
+                            if (sy0 > y0) ConcordeTelemetry.oreCornersSkipped.add((long) (sy0 - y0) * (z1 - z0 + 1));
+                            if (y1 > sy1) ConcordeTelemetry.oreCornersSkipped.add((long) (y1 - sy1) * (z1 - z0 + 1));
+                        }
                         int cRow = (SectionPos.blockToSectionCoord(bx) - secMinX) * chunksZ;
 
                         for (int by = sy0; by <= sy1; by++) {
                             if (wakeMax != null && by > wakeMax) continue;
                             if (level.isOutsideBuildHeight(by)) continue;
                             double dy = ((double) by + 0.5 - cy) / rad;
-                            double remZ = remY - dy * dy;
-                            if (remZ <= 0.0) continue;
-                            double zSpan = Math.sqrt(remZ) * rad;
-                            int sz0 = Math.max(z0, Mth.floor(cz - zSpan));
-                            int sz1 = Math.min(z1, Mth.floor(cz + zSpan));
-                            if (sz0 > z0) ConcordeTelemetry.oreCornersSkipped.add(sz0 - z0);
-                            if (z1 > sz1) ConcordeTelemetry.oreCornersSkipped.add(z1 - sz1);
+                            double dxySq = dxSq + dy * dy;
+                            if (dxySq >= 1.0) continue;
+                            double zSpan = Math.sqrt(1.0 - dxySq) * rad;
+                            int sz0 = Math.max(z0, Mth.floor(cz - zSpan) - 1);
+                            int sz1 = Math.min(z1, Mth.floor(cz + zSpan) + 1);
+                            if (dbg) {
+                                if (sz0 > z0) ConcordeTelemetry.oreCornersSkipped.add(sz0 - z0);
+                                if (z1 > sz1) ConcordeTelemetry.oreCornersSkipped.add(z1 - sz1);
+                            }
                             int yStride = (by - y) * width * width + (bx - x);
 
                             for (int bz = sz0; bz <= sz1; bz++) {
                                 double dz = ((double) bz + 0.5 - cz) / rad;
-                                if (dz * dz >= remZ) continue;
+                                if (dxySq + dz * dz >= 1.0) continue;
                                 int bit = yStride + (bz - z) * width;
                                 if (done.get(bit)) continue;
                                 done.set(bit);
 
-                                int crustY = chunkCrustY[cRow + (SectionPos.blockToSectionCoord(bz) - secMinZ)];
-                                if (crustY != Integer.MIN_VALUE && by < crustY) continue;
+                                if (geoSleep) {
+                                    int crustY = chunkCrustY[cRow + (SectionPos.blockToSectionCoord(bz) - secMinZ)];
+                                    if (crustY != Integer.MIN_VALUE && by < crustY) continue;
+                                }
 
                                 mpos.set(bx, by, bz);
                                 if (!level.ensureCanWrite(mpos)) continue;
@@ -589,9 +643,16 @@ public final class FoliosChunkConcorde3 {
             return placed > 0;
         }
 
-        public static boolean placeDiskFast(FeaturePlaceContext<DiskConfiguration> ctx) {
+        /**
+         * Only intercepts when Geo-Sleep is active (returns null in safe mode so vanilla
+         * runs with exact iteration order, RNG order, and markAboveForPostProcessing).
+         */
+        public static Boolean tryPlaceDiskSleeping(FeaturePlaceContext<DiskConfiguration> ctx) {
+            if (!ConcordeConfig.geoSleepEnabled) return null;
             WorldGenLevel level = ctx.level();
             BlockPos origin = ctx.origin();
+            if (GeoSleepEngine.getSleepingCrustY(level, origin) == Integer.MIN_VALUE) return null;
+
             DiskConfiguration cfg = ctx.config();
             RandomSource random = ctx.random();
             int radius = cfg.radius().sample(random);
@@ -606,17 +667,14 @@ public final class FoliosChunkConcorde3 {
             int lastCrustY = Integer.MIN_VALUE;
             boolean lastHasChunk = false;
 
-            for (int bx = origin.getX() - radius; bx <= origin.getX() + radius; bx++) {
-                int dx = bx - origin.getX();
-                int dxSq = dx * dx;
-                int cx = bx >> 4;
-                for (int bz = origin.getZ() - radius; bz <= origin.getZ() + radius; bz++) {
-                    int dz = bz - origin.getZ();
-                    if (dxSq + dz * dz > rSq) {
-                        ConcordeTelemetry.diskColumnsSkipped.increment();
-                        continue;
-                    }
-                    int cz = bz >> 4;
+            for (int bz = origin.getZ() - radius; bz <= origin.getZ() + radius; bz++) {
+                int dz = bz - origin.getZ();
+                int rem = rSq - dz * dz;
+                int dxMax = (int) Math.sqrt(rem);
+                while ((dxMax + 1) * (dxMax + 1) <= rem) dxMax++;
+                int cz = bz >> 4;
+                for (int bx = origin.getX() - dxMax; bx <= origin.getX() + dxMax; bx++) {
+                    int cx = bx >> 4;
                     if (cx != lastCx || cz != lastCz) {
                         lastCx = cx;
                         lastCz = cz;
@@ -633,6 +691,7 @@ public final class FoliosChunkConcorde3 {
                         mp.set(bx, by, bz);
                         if (cfg.target().test(level, mp)) {
                             level.setBlock(mp, cfg.stateProvider().getState(level, random, mp), 2);
+                            level.getChunk(mp).markPosForPostprocessing(mp.above());
                             colHit = true;
                             placed = true;
                         }

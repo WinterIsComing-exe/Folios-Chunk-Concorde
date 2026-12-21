@@ -82,6 +82,7 @@ import net.neoforged.neoforge.event.level.ExplosionEvent;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.reflect.Field;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -110,13 +111,17 @@ public final class FoliosChunkConcorde2 {
     private FoliosChunkConcorde2() { }
 
     /* =========================================================================
-     * 1. GEO-SLEEP ENGINE v4.1 (Piece-level deep structure shield)
+     * 1. GEO-SLEEP ENGINE v5.0 (Single-volatile Level.setBlock gate, schema v2)
      * ========================================================================= */
     public static final class GeoSleepEngine {
         public static final byte STATE_EAGER = 0;
         public static final byte STATE_SLEEPING = 1;
         public static final byte STATE_AWAKE = 2;
+        public static final byte SCHEMA_VERSION = 2;
         public static final String NBT_KEY = "ConcordeGeoSleep";
+
+        /** Single volatile guard for Level.setBlock: false when off, empty, or CRUISE pregen. */
+        public static volatile boolean ACTIVE_RUNTIME_SLEEP = false;
 
         public interface GeoMetaHolder {
             GeoMeta concorde$getGeoMeta();
@@ -168,6 +173,13 @@ public final class FoliosChunkConcorde2 {
             @Override public int blockZ() { return z; }
         }
 
+        public static void refreshActiveRuntimeSleep() {
+            ACTIVE_RUNTIME_SLEEP = ConcordeConfig.enabled
+                    && ConcordeConfig.geoSleepEnabled
+                    && SLEEPING_COUNT.get() > 0
+                    && !SlipstreamIO.isCruiseActiveAny();
+        }
+
         public static boolean anySleepingFast() {
             return SLEEPING_COUNT.get() > 0;
         }
@@ -187,11 +199,13 @@ public final class FoliosChunkConcorde2 {
             if (add) {
                 if (SLEEPING_INDEX.computeIfAbsent(dim, k -> ConcurrentHashMap.newKeySet()).add(chunkPosLong)) {
                     SLEEPING_COUNT.incrementAndGet();
+                    refreshActiveRuntimeSleep();
                 }
             } else {
                 Set<Long> set = SLEEPING_INDEX.get(dim);
                 if (set != null && set.remove(chunkPosLong)) {
                     SLEEPING_COUNT.updateAndGet(v -> Math.max(0, v - 1));
+                    refreshActiveRuntimeSleep();
                 }
             }
         }
@@ -277,12 +291,6 @@ public final class FoliosChunkConcorde2 {
             return false;
         }
 
-        /**
-         * Piece-level StructureStart protection: checks individual StructurePiece boxes
-         * (with 4-block margin) instead of huge outer Mineshaft union rectangles.
-         * Keeps Ancient Cities, Strongholds, Trial Chambers, and Mineshafts safe
-         * without throwing away 44% of Geo-Sleep!
-         */
         public static boolean hasDeepStructure(ChunkAccess chunk, StructureManager sm, int crustBottomY) {
             try {
                 int cMinX = chunk.getPos().getMinBlockX() - 4;
@@ -355,14 +363,12 @@ public final class FoliosChunkConcorde2 {
             SLEEPING_INDEX.clear();
             SLEEPING_COUNT.set(0);
             MAX_CRUST_Y.set(48);
+            ACTIVE_RUNTIME_SLEEP = false;
         }
     }
 
     /* =========================================================================
-     * 2. GEO-WAKE SCHEDULER v4.1
-     *    - placeWithBiomeCheck(...) in deterministic biome order (fixes zero-ore wake)
-     *    - Dimension-safe FluidPicker (no hardcoded -54 lava in custom dimensions)
-     *    - wakeAllLoaded(ServerLevel) for /concorde wakeall
+     * 2. GEO-WAKE SCHEDULER v5.0 (nextFloat() bedrock parity)
      * ========================================================================= */
     public static final class GeoWakeScheduler {
         public static final ThreadLocal<Integer> WAKE_REPLAY_MAX_Y = new ThreadLocal<>();
@@ -427,7 +433,7 @@ public final class FoliosChunkConcorde2 {
             if (!QUEUED.add(key)) return false;
 
             ChunkPos cp = new ChunkPos(cx, cz);
-            Beardifier beard = null;
+            Beardifier beard;
             try {
                 beard = Beardifier.forStructuresInChunk(level.structureManager(), cp);
             } catch (Throwable ignored) {
@@ -524,8 +530,8 @@ public final class FoliosChunkConcorde2 {
                                             if (wy == worldMinY) {
                                                 st = bedrock;
                                             } else if (wy < worldMinY + 5
-                                                    && bedFactory.at(wx, wy, wz).nextDouble()
-                                                    < Mth.map(wy, worldMinY, worldMinY + 5, 1.0, 0.0)) {
+                                                    && bedFactory.at(wx, wy, wz).nextFloat()
+                                                    < (float) Mth.map(wy, worldMinY, worldMinY + 5, 1.0, 0.0)) {
                                                 st = bedrock;
                                             } else {
                                                 st = acc.concorde$getInterpolatedState();
@@ -674,7 +680,6 @@ public final class FoliosChunkConcorde2 {
                         PlacedFeature pf = features.get(idx).value();
                         if (!seen.add(pf)) continue;
                         rng.setFeatureSeed(decoSeed, idx, oreStep);
-                        // Fixed Han F2: placeWithBiomeCheck sets topFeature so BiomeFilter never throws.
                         pf.placeWithBiomeCheck(level, nbg, rng, origin);
                     }
                 }
@@ -687,13 +692,19 @@ public final class FoliosChunkConcorde2 {
     }
 
     /* =========================================================================
-     * 3. FAST CHUNK NBT (Plain vanilla NBT for BOTH BlockState & Biome palettes)
+     * 3. FAST CHUNK NBT (Cached biome IdMap per server lifecycle)
      * ========================================================================= */
     public static final class FastChunkNbt {
         private static final ConcurrentHashMap<BlockState, CompoundTag> STATE_TAG_CACHE =
                 new ConcurrentHashMap<>(512);
         private static final ConcurrentHashMap<String, StringTag> BIOME_TAG_CACHE =
                 new ConcurrentHashMap<>(256);
+        private static volatile IdMap<Holder<Biome>> CACHED_BIOME_IDS;
+
+        public static void bindServer(MinecraftServer srv) {
+            CACHED_BIOME_IDS = srv == null ? null
+                    : srv.registryAccess().registryOrThrow(Registries.BIOME).asHolderIdMap();
+        }
 
         public static void clearCaches() {
             STATE_TAG_CACHE.clear();
@@ -744,10 +755,8 @@ public final class FoliosChunkConcorde2 {
                 }
                 if (sample instanceof Holder<?> h && h.unwrapKey().isPresent()
                         && h.unwrapKey().get().registry().equals(Registries.BIOME.location())) {
-                    MinecraftServer srv = FoliosChunkConcorde1.ACTIVE_SERVER;
-                    if (srv == null) return null;
-                    IdMap<Holder<Biome>> biomeIds = srv.registryAccess()
-                            .registryOrThrow(Registries.BIOME).asHolderIdMap();
+                    IdMap<Holder<Biome>> biomeIds = CACHED_BIOME_IDS;
+                    if (biomeIds == null) return null;
                     PalettedContainer<Holder<Biome>> biomePc = (PalettedContainer<Holder<Biome>>) pc;
                     PalettedContainerRO.PackedData<Holder<Biome>> packed =
                             biomePc.pack(biomeIds, PalettedContainer.Strategy.SECTION_BIOMES);
@@ -779,7 +788,7 @@ public final class FoliosChunkConcorde2 {
     }
 
     /* =========================================================================
-     * 4. SLIPSTREAM I/O
+     * 4. SLIPSTREAM I/O (Cached region existence — zero Files.exists() spam)
      * ========================================================================= */
     public static final class SlipstreamIO {
         @FunctionalInterface
@@ -790,6 +799,7 @@ public final class FoliosChunkConcorde2 {
         private static final AtomicLong LAST_PREGEN_SIGNAL_NS = new AtomicLong(0L);
         private static final long PREGEN_TIMEOUT_NS = TimeUnit.SECONDS.toNanos(10);
         private static volatile boolean pregenActive = false;
+        private static volatile boolean cruiseActiveAny = false;
 
         private static final ThreadLocal<Deflater> TL_DEFLATER = ThreadLocal.withInitial(
                 () -> new Deflater(ConcordeConfig.deflateLevel));
@@ -800,17 +810,22 @@ public final class FoliosChunkConcorde2 {
                 ThreadLocal.withInitial(BlockPos.MutableBlockPos::new);
 
         private static final ConcurrentHashMap<Path, Set<Long>> NEGATIVE_READS = new ConcurrentHashMap<>();
+        private static final ConcurrentHashMap<Path, Set<Long>> EXISTING_REGIONS = new ConcurrentHashMap<>();
         private static final int MAX_NEG_PER_FOLDER = 16_384;
 
         public static void resetState() {
             pregenActive = false;
+            cruiseActiveAny = false;
             LAST_PREGEN_SIGNAL_NS.set(0L);
             NEGATIVE_READS.clear();
+            EXISTING_REGIONS.clear();
+            GeoSleepEngine.refreshActiveRuntimeSleep();
         }
 
         public static void clear() {
             GeoSleepEngine.clear();
             NEGATIVE_READS.clear();
+            EXISTING_REGIONS.clear();
             FastChunkNbt.clearCaches();
         }
 
@@ -833,11 +848,35 @@ public final class FoliosChunkConcorde2 {
             long last = LAST_PREGEN_SIGNAL_NS.get();
             boolean recent = last != 0L && (System.nanoTime() - last) < PREGEN_TIMEOUT_NS;
             pregenActive = ConcordeConfig.enabled && !forcedOff && (forcedOn || recent);
+            cruiseActiveAny = ConcordeConfig.enabled && ConcordeConfig.cruiseMode
+                    && pregenActive && srv.getPlayerCount() == 0;
+            GeoSleepEngine.refreshActiveRuntimeSleep();
+        }
+
+        public static boolean isCruiseActiveAny() {
+            return cruiseActiveAny;
         }
 
         public static boolean isCruiseActive(ServerLevel level) {
             return ConcordeConfig.enabled && ConcordeConfig.cruiseMode
                     && pregenActive && level.getServer().getPlayerCount() == 0;
+        }
+
+        public static boolean regionFileExistsCached(Path folder, ChunkPos pos) {
+            long rKey = ChunkPos.asLong(pos.getRegionX(), pos.getRegionZ());
+            Set<Long> existing = EXISTING_REGIONS.computeIfAbsent(folder, k -> ConcurrentHashMap.newKeySet());
+            if (existing.contains(rKey)) return true;
+            if (Files.exists(folder.resolve("r." + pos.getRegionX() + "." + pos.getRegionZ() + ".mca"))) {
+                existing.add(rKey);
+                return true;
+            }
+            return false;
+        }
+
+        public static void markRegionExists(Path folder, ChunkPos pos) {
+            if (folder == null) return;
+            EXISTING_REGIONS.computeIfAbsent(folder, k -> ConcurrentHashMap.newKeySet())
+                    .add(ChunkPos.asLong(pos.getRegionX(), pos.getRegionZ()));
         }
 
         public static void applyCompressionMode(String mode) {
@@ -957,7 +996,7 @@ public final class FoliosChunkConcorde2 {
     }
 
     /* =========================================================================
-     * 5. CONCORDE FLOW (Balanced worker pool — zero core oversubscription)
+     * 5. CONCORDE FLOW
      * ========================================================================= */
     public static final class ConcordeFlow {
         private static volatile boolean stopping = false;
@@ -977,7 +1016,6 @@ public final class FoliosChunkConcorde2 {
                 });
             }
             if (WORLDGEN_EXEC == null || WORLDGEN_EXEC.isShutdown()) {
-                // Capped at cores/2 so it does not thrash vanilla's Util worker pool.
                 int wgThreads = Math.max(1, cores / 2);
                 WORLDGEN_EXEC = new ThreadPoolExecutor(
                         wgThreads, wgThreads, 0L, TimeUnit.MILLISECONDS,
@@ -1053,7 +1091,7 @@ public final class FoliosChunkConcorde2 {
     }
 
     /* =========================================================================
-     * 6. PARALLEL MAILBOX (Per-step trip, no color queue stall, tryLock fallback)
+     * 6. PARALLEL MAILBOX (Race-free sorted lock retry + 30s trip backoff)
      * ========================================================================= */
     public static final class ParallelMailbox {
         private static final int STRIPE_COUNT = 256;
@@ -1064,14 +1102,15 @@ public final class FoliosChunkConcorde2 {
         }
 
         private static final Field F_WG_CONTEXT = FoliosChunkConcorde1.findField(ChunkMap.class, "worldGenContext");
-        private static final Set<ChunkStatus> TRIPPED_STEPS = ConcurrentHashMap.newKeySet();
+        private static final ConcurrentHashMap<ChunkStatus, Long> TRIP_UNTIL_NS = new ConcurrentHashMap<>();
+        private static final long TRIP_COOLDOWN_NS = TimeUnit.SECONDS.toNanos(30);
 
         public static void reset() {
-            TRIPPED_STEPS.clear();
+            TRIP_UNTIL_NS.clear();
         }
 
         public static String diag() {
-            return "ParallelMailbox(wgCtx=" + (F_WG_CONTEXT != null) + ", tripped=" + TRIPPED_STEPS.size() + ")";
+            return "ParallelMailbox(wgCtx=" + (F_WG_CONTEXT != null) + ", tripped=" + TRIP_UNTIL_NS.size() + ")";
         }
 
         public static boolean shouldDispatch(ChunkStep step) {
@@ -1081,7 +1120,11 @@ public final class FoliosChunkConcorde2 {
                     || FoliosChunkConcorde1.HAS_MOONRISE || FoliosChunkConcorde1.HAS_FASTCHUNKGEN
                     || FoliosChunkConcorde1.HAS_SLEEPIUM) return false;
             ChunkStatus st = step.targetStatus();
-            if (TRIPPED_STEPS.contains(st)) return false;
+            Long until = TRIP_UNTIL_NS.get(st);
+            if (until != null) {
+                if (System.nanoTime() < until) return false;
+                TRIP_UNTIL_NS.remove(st, until);
+            }
             return st == ChunkStatus.SURFACE
                     || st == ChunkStatus.CARVERS
                     || st == ChunkStatus.FEATURES
@@ -1093,7 +1136,7 @@ public final class FoliosChunkConcorde2 {
                     & STRIPE_MASK;
         }
 
-        private static int[] tryLockRegion3x3(int cx, int cz) {
+        private static int[] sortedUniqueStripes(int cx, int cz) {
             int[] ids = new int[9];
             int k = 0;
             for (int dz = -1; dz <= 1; dz++) {
@@ -1102,16 +1145,28 @@ public final class FoliosChunkConcorde2 {
                 }
             }
             Arrays.sort(ids);
-            int acquired = 0;
+            int n = 0;
             for (int i = 0; i < 9; i++) {
-                if (i > 0 && ids[i] == ids[i - 1]) continue;
+                if (i == 0 || ids[i] != ids[i - 1]) ids[n++] = ids[i];
+            }
+            return Arrays.copyOf(ids, n);
+        }
+
+        private static int[] tryLockRegion3x3(int cx, int cz) {
+            int[] ids = sortedUniqueStripes(cx, cz);
+            for (int i = 0; i < ids.length; i++) {
                 if (!FEATURE_STRIPES[ids[i]].tryLock()) {
-                    for (int j = acquired - 1; j >= 0; j--) FEATURE_STRIPES[ids[j]].unlock();
+                    for (int j = i - 1; j >= 0; j--) FEATURE_STRIPES[ids[j]].unlock();
                     return null;
                 }
-                ids[acquired++] = ids[i];
             }
-            return Arrays.copyOf(ids, acquired);
+            return ids;
+        }
+
+        private static int[] lockRegion3x3Blocking(int cx, int cz) {
+            int[] ids = sortedUniqueStripes(cx, cz);
+            for (int id : ids) FEATURE_STRIPES[id].lock();
+            return ids;
         }
 
         private static void unlockRegion(int[] locked) {
@@ -1146,8 +1201,18 @@ public final class FoliosChunkConcorde2 {
                     if (lock3x3) {
                         locks = tryLockRegion3x3(pos.x, pos.z);
                         if (locks == null) {
-                            // Contended: hand back to vanilla main-thread/serial path instead of blocking worker.
-                            result.complete(step.apply(wgCtx, cache, chunk).join());
+                            // Never execute unlocked on a worker! Re-dispatch to server executor with sorted locks.
+                            level.getServer().execute(() -> {
+                                int[] retryLocks = lockRegion3x3Blocking(pos.x, pos.z);
+                                try {
+                                    result.complete(step.apply(wgCtx, cache, chunk).join());
+                                } catch (Throwable rt) {
+                                    ConcordeTelemetry.fallbackErrors.increment();
+                                    result.completeExceptionally(rt);
+                                } finally {
+                                    unlockRegion(retryLocks);
+                                }
+                            });
                             return;
                         }
                     }
@@ -1156,9 +1221,9 @@ public final class FoliosChunkConcorde2 {
                     result.complete(out);
                 } catch (Throwable t) {
                     ConcordeTelemetry.fallbackErrors.increment();
-                    if (TRIPPED_STEPS.add(status)) {
+                    if (TRIP_UNTIL_NS.put(status, System.nanoTime() + TRIP_COOLDOWN_NS) == null) {
                         FoliosChunkConcorde1.LOG.warn(
-                                "[Concorde] ParallelMailbox tripped on {} ({}): {}",
+                                "[Concorde] ParallelMailbox cooling down {} for 30s ({}): {}",
                                 status.getName(), pos, t.toString());
                     }
                     result.completeExceptionally(t);
@@ -1172,7 +1237,7 @@ public final class FoliosChunkConcorde2 {
     }
 
     /* =========================================================================
-     * 7. NEOFORGE EVENT HANDLERS (Decoupled SaveHandler for C2ME compatibility)
+     * 7. NEOFORGE EVENT HANDLERS (Cruise-guarded + NBT schema v2 check)
      * ========================================================================= */
     public static final class EventHandlers {
         @SubscribeEvent
@@ -1181,6 +1246,12 @@ public final class FoliosChunkConcorde2 {
             CompoundTag data = e.getData();
             if (!data.contains(GeoSleepEngine.NBT_KEY, Tag.TAG_COMPOUND)) return;
             CompoundTag tag = data.getCompound(GeoSleepEngine.NBT_KEY);
+            int ver = tag.contains("v", Tag.TAG_BYTE) ? tag.getByte("v") : 1;
+            if (ver != 1 && ver != GeoSleepEngine.SCHEMA_VERSION) {
+                FoliosChunkConcorde1.LOG.warn("[Concorde] Ignoring unknown GeoSleep NBT schema v={} at {}",
+                        ver, e.getChunk().getPos());
+                return;
+            }
             byte state = tag.getByte("s");
             int cy = tag.getInt("cy");
             GeoSleepEngine.GeoMeta meta = new GeoSleepEngine.GeoMeta(state, cy);
@@ -1208,7 +1279,7 @@ public final class FoliosChunkConcorde2 {
 
         @SubscribeEvent
         public static void onBlockBreak(BlockEvent.BreakEvent e) {
-            if (e.getLevel() instanceof ServerLevel sl) {
+            if (e.getLevel() instanceof ServerLevel sl && !SlipstreamIO.isCruiseActive(sl)) {
                 BlockPos p = e.getPos();
                 GeoWakeScheduler.maybeTriggerNear(sl, p.getX(), p.getY(), p.getZ(), true);
             }
@@ -1216,7 +1287,7 @@ public final class FoliosChunkConcorde2 {
 
         @SubscribeEvent
         public static void onBlockPlace(BlockEvent.EntityPlaceEvent e) {
-            if (e.getLevel() instanceof ServerLevel sl) {
+            if (e.getLevel() instanceof ServerLevel sl && !SlipstreamIO.isCruiseActive(sl)) {
                 BlockPos p = e.getPos();
                 GeoWakeScheduler.maybeTriggerNear(sl, p.getX(), p.getY(), p.getZ(), true);
             }
@@ -1224,7 +1295,7 @@ public final class FoliosChunkConcorde2 {
 
         @SubscribeEvent
         public static void onExplosion(ExplosionEvent.Detonate e) {
-            if (e.getLevel() instanceof ServerLevel sl) {
+            if (e.getLevel() instanceof ServerLevel sl && !SlipstreamIO.isCruiseActive(sl)) {
                 var c = e.getExplosion().center();
                 GeoWakeScheduler.maybeTriggerNear(sl, Mth.floor(c.x), Mth.floor(c.y), Mth.floor(c.z), false);
             }
@@ -1234,7 +1305,9 @@ public final class FoliosChunkConcorde2 {
         public static void onTeleport(EntityTeleportEvent e) {
             if (!ConcordeConfig.enabled || !ConcordeConfig.geoSleepEnabled) return;
             if (e.getTargetY() <= GeoSleepEngine.maxTriggerY() && e.getEntity() instanceof ServerPlayer sp) {
-                GeoWakeScheduler.maybeTriggerNear(sp.serverLevel(),
+                ServerLevel sl = sp.serverLevel();
+                if (SlipstreamIO.isCruiseActive(sl)) return;
+                GeoWakeScheduler.maybeTriggerNear(sl,
                         Mth.floor(e.getTargetX()), Mth.floor(e.getTargetY()), Mth.floor(e.getTargetZ()), false);
             }
         }
@@ -1256,7 +1329,7 @@ public final class FoliosChunkConcorde2 {
             }
             if (meta == null || meta.state == GeoSleepEngine.STATE_EAGER) return;
             CompoundTag tag = new CompoundTag();
-            tag.putByte("v", (byte) 1);
+            tag.putByte("v", GeoSleepEngine.SCHEMA_VERSION);
             tag.putByte("s", meta.state);
             tag.putInt("cy", meta.crustBottomY);
             long[] edits = meta.exportEdits();

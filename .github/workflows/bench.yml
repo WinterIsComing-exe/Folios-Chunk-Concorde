@@ -1,26 +1,167 @@
 name: Bench
 on:
   workflow_dispatch:
+    inputs:
+      radius:
+        description: "Chunky radius (blocks)"
+        type: string
+        default: "400"
+      gc:
+        description: "GC configuration"
+        type: choice
+        default: "g1"
+        options:
+          - g1
+          - zgc
+          - both
+      max_working:
+        description: "Chunky maxWorkingCount"
+        type: string
+        default: "50"
+      with_scalablelux:
+        description: "Include ScalableLux companion"
+        type: boolean
+        default: false
+      run_parity:
+        description: "Run vanilla vs safe .mca parity gate (r=128)"
+        type: boolean
+        default: true
+      modes:
+        description: "Comma-separated modes"
+        type: string
+        default: "vanilla,off,safe,geosleep"
+      reps:
+        description: "Repetitions per mode (interleaved)"
+        type: string
+        default: "1"
+
 jobs:
   bench:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
-          java-version: '21'
-          distribution: 'temurin'
+          java-version: "21"
+          distribution: "temurin"
       - uses: gradle/actions/setup-gradle@v4
-      - run: ./gradlew build
-      - name: Setup MC server
+
+      - name: Record runner environment
         run: |
-          mkdir -p /tmp/mc/mods && cp build/libs/folioschunkconcorde-*.jar /tmp/mc/mods/
-          cd /tmp/mc && curl -sSLO https://maven.neoforged.net/releases/net/neoforged/neoforge/21.1.268/neoforge-21.1.268-installer.jar
-          java -jar neoforge-21.1.268-installer.jar --installServer > /tmp/inst.log
-          echo eula=true > eula.txt
-          printf 'sync-chunk-writes=false\nonline-mode=false\nview-distance=4\nsimulation-distance=4\nlevel-seed=123456789\n' > server.properties
-          printf '%s\n' -Xms4G -Xmx8G -XX:+UseZGC -XX:+ZGenerational -Dchunky.maxWorkingCount=256 > user_jvm_args.txt
-          python3 -c 'import json,urllib.request as u,urllib.parse as p; H={"User-Agent":"concorde-ci/4.0"}; [(lambda f:(print("DL",f["filename"]),u.urlretrieve(f["url"],"mods/"+f["filename"])))(json.loads(u.urlopen(u.Request(f"https://api.modrinth.com/v2/project/{m}/version?loaders="+p.quote("[\"neoforge\"]")+"&game_versions="+p.quote("[\"1.21.1\"]"),headers=H)).read())[0]["files"][0]) for m in ("terralith","lithostitched","terrablender","tectonic","chunky")]'
-      - name: Run bench
+          {
+            echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "nproc=$(nproc)"
+            echo "cpu=$(lscpu | awk -F: '/Model name/{gsub(/^[ \t]+/,"",$2); print $2; exit}')"
+            echo "ram=$(free -h | awk '/^Mem:/{print $2}')"
+            echo "java=$(java -version 2>&1 | head -n 1)"
+          } | tee /tmp/mc-env.txt
+
+      - name: Build Concorde jar
+        run: ./gradlew build
+
+      - name: Cache NeoForge installer and test mods
+        uses: actions/cache@v4
+        with:
+          path: /tmp/mc-cache
+          key: mc-1.21.1-nf-21.1.268-sl-${{ inputs.with_scalablelux }}-v1
+
+      - name: Prepare clean base MC server
+        env:
+          WITH_SL: ${{ inputs.with_scalablelux }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/mc-cache/mods /tmp/mc-base/mods /tmp/bench-out
+          if [ ! -f /tmp/mc-cache/neoforge-21.1.268-installer.jar ]; then
+            curl -sSLo /tmp/mc-cache/neoforge-21.1.268-installer.jar \
+              https://maven.neoforged.net/releases/net/neoforged/neoforge/21.1.268/neoforge-21.1.268-installer.jar
+          fi
+
+          python3 - <<'PY'
+          import hashlib, json, os, urllib.parse, urllib.request
+          CACHE = "/tmp/mc-cache"
+          MODS_DIR = os.path.join(CACHE, "mods")
+          MANIFEST = os.path.join(CACHE, "mods_manifest.txt")
+          H = {"User-Agent": "concorde-ci/5.0"}
+          slugs = ["terralith", "lithostitched", "terrablender", "tectonic", "chunky"]
+          if os.environ.get("WITH_SL", "false").lower() == "true":
+              slugs.append("scalablelux")
+
+          if os.path.isfile(MANIFEST) and all(
+              os.path.isfile(os.path.join(MODS_DIR, line.split("\t")[2]))
+              for line in open(MANIFEST) if line.strip() and not line.startswith("#")
+          ):
+              print("Using cached mods manifest:")
+              print(open(MANIFEST).read())
+              raise SystemExit(0)
+
+          for f in os.listdir(MODS_DIR):
+              if f.endswith(".jar"):
+                  os.remove(os.path.join(MODS_DIR, f))
+
+          loaders = urllib.parse.quote('["neoforge"]')
+          gvs = urllib.parse.quote('["1.21.1"]')
+          lines = ["# slug\tversion\tfilename\tsha256"]
+          for slug in slugs:
+              url = f"https://api.modrinth.com/v2/project/{slug}/version?loaders={loaders}&game_versions={gvs}"
+              req = urllib.request.Request(url, headers=H)
+              versions = json.loads(urllib.request.urlopen(req, timeout=30).read())
+              if not versions:
+                  raise RuntimeError(f"No 1.21.1 neoforge version found for {slug}")
+              releases = [v for v in versions if v.get("version_type") == "release"]
+              chosen = releases[0] if releases else versions[0]
+              fobj = next((f for f in chosen["files"] if f.get("primary")), chosen["files"][0])
+              dest = os.path.join(MODS_DIR, fobj["filename"])
+              print(f"DL {slug} {chosen['version_number']} -> {fobj['filename']}")
+              urllib.request.urlretrieve(fobj["url"], dest)
+              h = hashlib.sha256(open(dest, "rb").read()).hexdigest()
+              lines.append(f"{slug}\t{chosen['version_number']}\t{fobj['filename']}\t{h}")
+
+          with open(MANIFEST, "w") as out:
+              out.write("\n".join(lines) + "\n")
+          print("\n".join(lines))
+          PY
+
+          cp /tmp/mc-cache/mods_manifest.txt /tmp/bench-out/mods_manifest.txt
+          cp /tmp/mc-env.txt /tmp/bench-out/env.txt
+          cp /tmp/mc-cache/mods/*.jar /tmp/mc-base/mods/
+          cp build/libs/folioschunkconcorde-*.jar /tmp/concorde.jar
+
+          cd /tmp/mc-base
+          cp /tmp/mc-cache/neoforge-21.1.268-installer.jar .
+          java -jar neoforge-21.1.268-installer.jar --installServer > /tmp/bench-out/neoforge_install.log
+          rm -f neoforge-21.1.268-installer.jar
+          echo "eula=true" > eula.txt
+          cat > server.properties <<'EOF'
+          sync-chunk-writes=false
+          online-mode=false
+          view-distance=4
+          simulation-distance=4
+          level-seed=123456789
+          spawn-protection=0
+          max-tick-time=-1
+          EOF
+
+      - name: Run throughput benchmark
+        env:
+          CONCORDE_RADIUS: ${{ inputs.radius }}
+          CONCORDE_GC: ${{ inputs.gc }}
+          CONCORDE_MAX_WORKING: ${{ inputs.max_working }}
+          CONCORDE_MODES: ${{ inputs.modes }}
+          CONCORDE_REPS: ${{ inputs.reps }}
+          CONCORDE_WITH_SL: ${{ inputs.with_scalablelux }}
         run: python3 .github/bench.py
+
+      - name: Run vanilla vs safe .mca parity gate
+        if: ${{ inputs.run_parity }}
+        env:
+          CONCORDE_MAX_WORKING: ${{ inputs.max_working }}
+        run: python3 .github/parity.py
+
+      - name: Upload benchmark artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: concorde-bench-artifacts
+          path: /tmp/bench-out/
+          if-no-files-found: warn

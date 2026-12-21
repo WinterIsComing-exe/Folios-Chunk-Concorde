@@ -261,7 +261,7 @@ public final class FoliosChunkConcordeMixin {
                                         curPc = locked[sy];
                                         if (curPc == null) {
                                             curPc = curSec.getStates();
-                                            curPc.acquire();
+                                            
                                             locked[sy] = curPc;
                                         }
                                     }
@@ -298,7 +298,7 @@ public final class FoliosChunkConcordeMixin {
                 if (useDirect) {
                     for (int sy = 0; sy < numSecs; sy++) {
                         if (locked[sy] != null) {
-                            locked[sy].release();
+                            
                             if (dirty[sy]) chunk.getSection(sy).recalcBlockCounts();
                         }
                     }

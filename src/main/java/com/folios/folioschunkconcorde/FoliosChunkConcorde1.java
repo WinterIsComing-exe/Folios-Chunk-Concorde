@@ -866,14 +866,14 @@ public final class FoliosChunkConcorde1 {
                 return;
             }
             PalettedContainer<BlockState> states = section.getStates();
-            states.acquire();
+            
             try {
                 for (int y = 0; y < 16; y++)
                     for (int z = 0; z < 16; z++)
                         for (int x = 0; x < 16; x++)
                             states.getAndSetUnchecked(x, y, z, state);
             } finally {
-                states.release();
+                
             }
             section.recalcBlockCounts();
         }
@@ -898,7 +898,7 @@ public final class FoliosChunkConcorde1 {
                         }
                     } else {
                         PalettedContainer<BlockState> states = sec.getStates();
-                        states.acquire();
+                        
                         try {
                             for (int y = 0; y < 16; y++) {
                                 BlockState s = y == 0 ? bedrock : (secY + y < 0 ? deep : defaultBlock);
@@ -907,7 +907,7 @@ public final class FoliosChunkConcorde1 {
                                         states.getAndSetUnchecked(x, y, z, s);
                             }
                         } finally {
-                            states.release();
+                            
                         }
                         sec.recalcBlockCounts();
                     }

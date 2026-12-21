@@ -1,853 +1,713 @@
-package com.folios.folioschunkconcorde.mixin;
+package com.folios.folioschunkconcorde;
 
-import com.folios.folioschunkconcorde.FoliosChunkConcorde1;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde1.ConcordeConfig;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde1.ConcordeTelemetry;
-import com.folios.folioschunkconcorde.FoliosChunkConcorde1.NoiseBandEngine;
-import com.folios.folioschunkconcorde.FoliosChunkConcorde1.StageProfiler;
-import com.folios.folioschunkconcorde.FoliosChunkConcorde1.SurfaceCompiler;
-import com.folios.folioschunkconcorde.FoliosChunkConcorde2.FastChunkNbt;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde2.GeoSleepEngine;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde2.GeoWakeScheduler;
-import com.folios.folioschunkconcorde.FoliosChunkConcorde2.ParallelMailbox;
-import com.folios.folioschunkconcorde.FoliosChunkConcorde2.SlipstreamIO;
-import com.folios.folioschunkconcorde.FoliosChunkConcorde3.FeatureShield;
-import com.folios.folioschunkconcorde.FoliosChunkConcorde3.PlacementStreams;
-import com.folios.folioschunkconcorde.FoliosChunkConcorde4;
-import com.folios.folioschunkconcorde.FoliosChunkConcorde4.BaseHeightCache;
-import com.folios.folioschunkconcorde.FoliosChunkConcorde4.RouterProfile;
-import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
-import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
-import com.mojang.serialization.Codec;
-import com.mojang.serialization.DataResult;
-import com.mojang.serialization.DynamicOps;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
-import net.minecraft.core.Registry;
-import net.minecraft.nbt.CompoundTag;
-import net.minecraft.nbt.NbtOps;
-import net.minecraft.nbt.Tag;
-import net.minecraft.server.level.ChunkMap;
-import net.minecraft.server.level.GenerationChunkHolder;
-import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.WorldGenRegion;
+import net.minecraft.core.SectionPos;
 import net.minecraft.util.Mth;
 import net.minecraft.util.RandomSource;
-import net.minecraft.util.StaticCache2D;
-import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.level.Level;
-import net.minecraft.world.level.LevelHeightAccessor;
-import net.minecraft.world.level.StructureManager;
+import net.minecraft.util.valueproviders.IntProvider;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.biome.Biome;
-import net.minecraft.world.level.biome.BiomeManager;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.BulkSectionAccess;
 import net.minecraft.world.level.chunk.ChunkAccess;
-import net.minecraft.world.level.chunk.ChunkGenerator;
-import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
-import net.minecraft.world.level.chunk.PalettedContainer;
-import net.minecraft.world.level.chunk.ProtoChunk;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
-import net.minecraft.world.level.chunk.status.ChunkStep;
-import net.minecraft.world.level.chunk.storage.ChunkSerializer;
-import net.minecraft.world.level.chunk.storage.RegionFile;
-import net.minecraft.world.level.chunk.storage.RegionFileStorage;
-import net.minecraft.world.level.chunk.storage.RegionFileVersion;
-import net.minecraft.world.level.levelgen.Aquifer;
-import net.minecraft.world.level.levelgen.DensityFunction;
-import net.minecraft.world.level.levelgen.GenerationStep;
 import net.minecraft.world.level.levelgen.Heightmap;
-import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
-import net.minecraft.world.level.levelgen.NoiseChunk;
-import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
-import net.minecraft.world.level.levelgen.NoiseRouter;
-import net.minecraft.world.level.levelgen.NoiseSettings;
-import net.minecraft.world.level.levelgen.RandomState;
-import net.minecraft.world.level.levelgen.SurfaceRules;
-import net.minecraft.world.level.levelgen.SurfaceSystem;
-import net.minecraft.world.level.levelgen.WorldGenerationContext;
-import net.minecraft.world.level.levelgen.blending.Blender;
+import net.minecraft.world.level.levelgen.PositionalRandomFactory;
+import net.minecraft.world.level.levelgen.blockpredicates.BlockPredicate;
 import net.minecraft.world.level.levelgen.feature.ConfiguredFeature;
-import net.minecraft.world.level.levelgen.feature.DiskFeature;
 import net.minecraft.world.level.levelgen.feature.FeaturePlaceContext;
 import net.minecraft.world.level.levelgen.feature.OreFeature;
 import net.minecraft.world.level.levelgen.feature.configurations.DiskConfiguration;
 import net.minecraft.world.level.levelgen.feature.configurations.OreConfiguration;
+import net.minecraft.world.level.levelgen.heightproviders.HeightProvider;
+import net.minecraft.world.level.levelgen.placement.BiomeFilter;
+import net.minecraft.world.level.levelgen.placement.BlockPredicateFilter;
+import net.minecraft.world.level.levelgen.placement.CountPlacement;
+import net.minecraft.world.level.levelgen.placement.EnvironmentScanPlacement;
+import net.minecraft.world.level.levelgen.placement.HeightRangePlacement;
+import net.minecraft.world.level.levelgen.placement.HeightmapPlacement;
+import net.minecraft.world.level.levelgen.placement.InSquarePlacement;
+import net.minecraft.world.level.levelgen.placement.NoiseBasedCountPlacement;
+import net.minecraft.world.level.levelgen.placement.NoiseThresholdCountPlacement;
 import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 import net.minecraft.world.level.levelgen.placement.PlacementContext;
 import net.minecraft.world.level.levelgen.placement.PlacementModifier;
-import net.minecraft.world.level.levelgen.structure.Structure;
-import net.minecraft.world.level.levelgen.structure.StructureStart;
-import net.minecraft.world.level.levelgen.structure.pieces.StructurePiecesBuilder;
-import net.minecraft.world.level.levelgen.structure.structures.NetherFortressStructure;
-import net.minecraft.world.level.levelgen.structure.structures.StrongholdStructure;
+import net.minecraft.world.level.levelgen.placement.RandomOffsetPlacement;
+import net.minecraft.world.level.levelgen.placement.RarityFilter;
+import net.minecraft.world.level.levelgen.placement.SurfaceWaterDepthFilter;
+import net.minecraft.world.level.levelgen.structure.templatesystem.BlockMatchTest;
+import net.minecraft.world.level.levelgen.structure.templatesystem.BlockStateMatchTest;
+import net.minecraft.world.level.levelgen.structure.templatesystem.RandomBlockMatchTest;
+import net.minecraft.world.level.levelgen.structure.templatesystem.RandomBlockStateMatchTest;
+import net.minecraft.world.level.levelgen.structure.templatesystem.RuleTest;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate;
-import net.minecraft.world.level.material.Fluid;
-import org.spongepowered.asm.mixin.Final;
-import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Shadow;
-import org.spongepowered.asm.mixin.Unique;
-import org.spongepowered.asm.mixin.gen.Accessor;
-import org.spongepowered.asm.mixin.gen.Invoker;
-import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.Redirect;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+import net.minecraft.world.level.levelgen.structure.templatesystem.TagMatchTest;
+import net.minecraft.world.level.levelgen.synth.PerlinSimplexNoise;
 
-import java.io.IOException;
-import java.io.OutputStream;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.Arrays;
+import java.lang.reflect.Field;
+import java.util.ArrayList;
+import java.util.BitSet;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.locks.ReentrantLock;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicReferenceArray;
+import java.util.function.Predicate;
+import java.util.stream.Stream;
 
-public final class FoliosChunkConcordeMixin {
-    private FoliosChunkConcordeMixin() { }
+public final class FoliosChunkConcorde3 {
+    private FoliosChunkConcorde3() { }
 
-    /* =========================================================================
-     * 1. LOCK-FREE GEO-META DUCK + PROTOCHUNK -> LEVELCHUNK PROMOTION
-     * ========================================================================= */
-    @Mixin(ChunkAccess.class)
-    public abstract static class ChunkAccessGeoDuck implements GeoSleepEngine.GeoMetaHolder {
-        @Unique private volatile GeoSleepEngine.GeoMeta concorde$geoMeta;
-
-        @Override
-        public GeoSleepEngine.GeoMeta concorde$getGeoMeta() {
-            return concorde$geoMeta;
-        }
-
-        @Override
-        public void concorde$setGeoMeta(GeoSleepEngine.GeoMeta meta) {
-            this.concorde$geoMeta = meta;
-        }
-    }
-
-    @Mixin(LevelChunk.class)
-    public abstract static class LevelChunkPromoMixin {
-        @Inject(method = "<init>(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/chunk/ProtoChunk;Lnet/minecraft/world/level/chunk/LevelChunk$PostLoadProcessor;)V",
-                at = @At("RETURN"))
-        private void concorde$promoteGeoMeta(ServerLevel level, ProtoChunk proto,
-                                             LevelChunk.PostLoadProcessor postLoad, CallbackInfo ci) {
-            GeoSleepEngine.promoteFromProto(level, proto, (LevelChunk) (Object) this);
-        }
+    public static void clearAllCaches() {
+        PlacementStreams.clearCaches();
+        FeatureShield.clearCaches();
     }
 
     /* =========================================================================
-     * 2. NOISE CHUNK & RANDOM STATE (CSE + Exact prelimCache + Banding)
+     * 1. PLACEMENT STREAMS v4.1 (Lean zero-Stream DFS, no slow biomeGate check)
      * ========================================================================= */
-    @Mixin(NoiseChunk.class)
-    public interface NoiseChunkAccess {
-        @Invoker("getInterpolatedState")
-        BlockState concorde$getInterpolatedState();
+    public static final class PlacementStreams {
+        private static final class Plan {
+            final boolean allFast;
+            final PlacementModifier[] mods;
 
-        @Accessor("cellWidth")
-        int concorde$getCellWidth();
-
-        @Accessor("cellHeight")
-        int concorde$getCellHeight();
-
-        @Accessor("firstCellX")
-        int concorde$getFirstCellX();
-
-        @Accessor("firstCellZ")
-        int concorde$getFirstCellZ();
-    }
-
-    @Mixin(NoiseChunk.class)
-    public abstract static class NoiseChunkMixin {
-        @Shadow @Final private int cellCountY;
-        @Shadow @Final private int cellWidth;
-        @Shadow @Final private int firstCellX;
-        @Shadow @Final private int firstCellZ;
-        @Shadow private boolean fillingCell;
-        @Shadow abstract NoiseChunk forIndex(int arrayIndex);
-
-        @Unique private int[] concorde$prelimCache;
-
-        @Inject(method = "fillAllDirectly", at = @At("HEAD"), cancellable = true)
-        private void concorde$bandFillAllDirectly(double[] values, DensityFunction function, CallbackInfo ci) {
-            if (!NoiseBandEngine.hasActiveBand() || !this.fillingCell || values.length != this.cellCountY + 1) return;
-            int lo = Math.max(0, NoiseBandEngine.bandLo());
-            int hi = Math.min(values.length - 1, NoiseBandEngine.bandHi());
-            for (int i = lo; i <= hi; i++) {
-                values[i] = function.compute(this.forIndex(i));
-            }
-            ci.cancel();
-        }
-
-        @Inject(method = "preliminarySurfaceLevel", at = @At("HEAD"), cancellable = true)
-        private void concorde$getPrelim(int x, int z, CallbackInfoReturnable<Integer> cir) {
-            if (!ConcordeConfig.enabled || concorde$prelimCache == null) return;
-            int baseX = this.firstCellX * this.cellWidth;
-            int baseZ = this.firstCellZ * this.cellWidth;
-            int dx = x - baseX;
-            int dz = z - baseZ;
-            if (((dx | dz) & 3) != 0) return;
-            int lx = dx >> 2;
-            int lz = dz >> 2;
-            if (lx >= 0 && lx <= 4 && lz >= 0 && lz <= 4) {
-                int v = concorde$prelimCache[lz * 5 + lx];
-                if (v != Integer.MIN_VALUE) cir.setReturnValue(v);
+            Plan(boolean allFast, PlacementModifier[] mods) {
+                this.allFast = allFast;
+                this.mods = mods;
             }
         }
 
-        @Inject(method = "preliminarySurfaceLevel", at = @At("RETURN"))
-        private void concorde$setPrelim(int x, int z, CallbackInfoReturnable<Integer> cir) {
-            if (!ConcordeConfig.enabled) return;
-            int baseX = this.firstCellX * this.cellWidth;
-            int baseZ = this.firstCellZ * this.cellWidth;
-            int dx = x - baseX;
-            int dz = z - baseZ;
-            if (((dx | dz) & 3) != 0) return;
-            int lx = dx >> 2;
-            int lz = dz >> 2;
-            if (lx < 0 || lx > 4 || lz < 0 || lz > 4) return;
-            int[] cache = concorde$prelimCache;
-            if (cache == null) {
-                cache = new int[25];
-                Arrays.fill(cache, Integer.MIN_VALUE);
-                concorde$prelimCache = cache;
-            }
-            cache[lz * 5 + lx] = cir.getReturnValue();
+        private static final AtomicReference<IdentityHashMap<PlacedFeature, Plan>> PLAN_CACHE =
+                new AtomicReference<>(new IdentityHashMap<>(256));
+        private static volatile String lastFallbackModifier = "none";
+
+        private static final Field F_COUNT = FoliosChunkConcorde1.findField(CountPlacement.class, "count");
+        private static final Field F_RARITY = FoliosChunkConcorde1.findField(RarityFilter.class, "chance");
+        private static final Field F_HMAP = FoliosChunkConcorde1.findField(HeightmapPlacement.class, "heightmap");
+        private static final Field F_HRANGE = FoliosChunkConcorde1.findField(HeightRangePlacement.class, "height");
+        private static final Field F_SWDEPTH = FoliosChunkConcorde1.findField(SurfaceWaterDepthFilter.class, "maxWaterDepth");
+        private static final Field F_BPRED = FoliosChunkConcorde1.findField(BlockPredicateFilter.class, "predicate");
+        private static final Field F_ROFF_XZ = FoliosChunkConcorde1.findField(RandomOffsetPlacement.class, "xzSpread");
+        private static final Field F_ROFF_Y = FoliosChunkConcorde1.findField(RandomOffsetPlacement.class, "ySpread");
+        private static final Field F_NTHR_LVL = FoliosChunkConcorde1.findField(NoiseThresholdCountPlacement.class, "noiseLevel");
+        private static final Field F_NTHR_BELOW = FoliosChunkConcorde1.findField(NoiseThresholdCountPlacement.class, "belowNoise");
+        private static final Field F_NTHR_ABOVE = FoliosChunkConcorde1.findField(NoiseThresholdCountPlacement.class, "aboveNoise");
+        private static final Field F_NBAS_RATIO = FoliosChunkConcorde1.findField(NoiseBasedCountPlacement.class, "noiseToCountRatio");
+        private static final Field F_NBAS_FACTOR = FoliosChunkConcorde1.findField(NoiseBasedCountPlacement.class, "noiseFactor");
+        private static final Field F_NBAS_OFFSET = FoliosChunkConcorde1.findField(NoiseBasedCountPlacement.class, "noiseOffset");
+        private static final Field F_ESCAN_DIR = FoliosChunkConcorde1.findField(EnvironmentScanPlacement.class, "directionOfSearch");
+        private static final Field F_ESCAN_TGT = FoliosChunkConcorde1.findField(EnvironmentScanPlacement.class, "targetCondition");
+        private static final Field F_ESCAN_ALL = FoliosChunkConcorde1.findField(EnvironmentScanPlacement.class, "allowedSearchCondition");
+        private static final Field F_ESCAN_MAX = FoliosChunkConcorde1.findField(EnvironmentScanPlacement.class, "maxSteps");
+
+        private static final PerlinSimplexNoise BIOME_INFO_NOISE;
+        static {
+            PerlinSimplexNoise n = null;
+            try {
+                Field f = FoliosChunkConcorde1.findField(Biome.class, "BIOME_INFO_NOISE");
+                if (f != null) n = (PerlinSimplexNoise) f.get(null);
+            } catch (Throwable ignored) { }
+            BIOME_INFO_NOISE = n;
         }
-    }
 
-    @Mixin(RandomState.class)
-    public abstract static class RandomStateMixin {
-        @Unique private static final ThreadLocal<Boolean> CONCORDE$COMPILING =
-                ThreadLocal.withInitial(() -> Boolean.FALSE);
-        @Unique private volatile RouterProfile concorde$profile;
+        private static final ThreadLocal<BlockPos.MutableBlockPos> TL_POS =
+                ThreadLocal.withInitial(BlockPos.MutableBlockPos::new);
 
-        @Inject(method = "router", at = @At("RETURN"), cancellable = true)
-        private void concorde$optimizedRouter(CallbackInfoReturnable<NoiseRouter> cir) {
-            if (!ConcordeConfig.enabled || !ConcordeConfig.dfCse) return;
-            if (Boolean.TRUE.equals(CONCORDE$COMPILING.get())) return;
-            RouterProfile prof = concorde$profile;
-            if (prof == null || prof.configVersion != ConcordeConfig.configVersion) {
-                CONCORDE$COMPILING.set(Boolean.TRUE);
-                try {
-                    prof = FoliosChunkConcorde4.getOrCompile((RandomState) (Object) this);
-                    concorde$profile = prof;
-                } finally {
-                    CONCORDE$COMPILING.set(Boolean.FALSE);
+        public static void clearCaches() {
+            PLAN_CACHE.set(new IdentityHashMap<>(256));
+        }
+
+        public static String diag() {
+            return "PlacementStreams(biomeNoise=" + (BIOME_INFO_NOISE != null)
+                    + ", escan=" + (F_ESCAN_DIR != null && F_ESCAN_TGT != null)
+                    + ", lastFallback=" + lastFallbackModifier + ")";
+        }
+
+        private static boolean isModifierFast(PlacementModifier mod) {
+            if (mod instanceof InSquarePlacement || mod instanceof BiomeFilter) return true;
+            if (mod instanceof RarityFilter) return F_RARITY != null;
+            if (mod instanceof HeightmapPlacement) return F_HMAP != null;
+            if (mod instanceof CountPlacement) return F_COUNT != null;
+            if (mod instanceof HeightRangePlacement) return F_HRANGE != null;
+            if (mod instanceof SurfaceWaterDepthFilter) return F_SWDEPTH != null;
+            if (mod instanceof BlockPredicateFilter) return F_BPRED != null;
+            if (mod instanceof RandomOffsetPlacement) return F_ROFF_XZ != null && F_ROFF_Y != null;
+            if (mod instanceof NoiseThresholdCountPlacement) {
+                return BIOME_INFO_NOISE != null && F_NTHR_LVL != null && F_NTHR_BELOW != null && F_NTHR_ABOVE != null;
+            }
+            if (mod instanceof NoiseBasedCountPlacement) {
+                return BIOME_INFO_NOISE != null && F_NBAS_RATIO != null && F_NBAS_FACTOR != null && F_NBAS_OFFSET != null;
+            }
+            if (mod instanceof EnvironmentScanPlacement) {
+                return F_ESCAN_DIR != null && F_ESCAN_TGT != null && F_ESCAN_ALL != null && F_ESCAN_MAX != null;
+            }
+            return false;
+        }
+
+        private static Plan classify(PlacedFeature pf, List<PlacementModifier> mods) {
+            IdentityHashMap<PlacedFeature, Plan> map = PLAN_CACHE.get();
+            Plan p = map.get(pf);
+            if (p != null) return p;
+
+            boolean allFast = true;
+            int size = mods.size();
+            PlacementModifier[] arr = new PlacementModifier[size];
+            for (int i = 0; i < size; i++) {
+                PlacementModifier m = mods.get(i);
+                arr[i] = m;
+                if (!isModifierFast(m)) allFast = false;
+            }
+            Plan created = new Plan(allFast, arr);
+
+            for (int spin = 0; spin < 8; spin++) {
+                IdentityHashMap<PlacedFeature, Plan> cur = PLAN_CACHE.get();
+                if (cur.size() > 8192) return created;
+                IdentityHashMap<PlacedFeature, Plan> next = new IdentityHashMap<>(cur.size() + 16);
+                next.putAll(cur);
+                next.put(pf, created);
+                if (PLAN_CACHE.compareAndSet(cur, next)) break;
+            }
+            return created;
+        }
+
+        /**
+         * Returns null when custom feature needs no Geo-Sleep veto -> vanilla runs untouched.
+         */
+        public static Boolean tryPlaceFast(PlacedFeature self,
+                                           Holder<ConfiguredFeature<?, ?>> feature,
+                                           List<PlacementModifier> mods,
+                                           PlacementContext ctx,
+                                           RandomSource random,
+                                           BlockPos origin) {
+            Plan plan = classify(self, mods);
+            Integer wakeMax = GeoWakeScheduler.WAKE_REPLAY_MAX_Y.get();
+            int originCrustY = GeoSleepEngine.getSleepingCrustY(ctx.getLevel(), origin);
+
+            if (!plan.allFast) {
+                boolean needVeto = wakeMax != null || originCrustY != Integer.MIN_VALUE;
+                if (!needVeto) {
+                    ConcordeTelemetry.placementCustomBypassed.increment();
+                    return null;
                 }
             }
-            if (prof != null && prof.optimizedRouter != null) {
-                cir.setReturnValue(prof.optimizedRouter);
+
+            ConcordeTelemetry.placementFastRuns.increment();
+            BlockPos.MutableBlockPos mp = TL_POS.get();
+            mp.set(origin);
+            return evalDfs(feature, plan.mods, 0, ctx, random, mp, origin.getX(), origin.getY(), origin.getZ(),
+                    origin.getX() >> 4, origin.getZ() >> 4, originCrustY, wakeMax);
+        }
+
+        private static boolean evalDfs(Holder<ConfiguredFeature<?, ?>> feature,
+                                       PlacementModifier[] mods, int idx,
+                                       PlacementContext ctx, RandomSource random,
+                                       BlockPos.MutableBlockPos mp,
+                                       int px, int py, int pz,
+                                       int originCx, int originCz, int originCrustY,
+                                       Integer wakeMax) {
+            if (idx >= mods.length) {
+                if (wakeMax != null && py > wakeMax) {
+                    ConcordeTelemetry.placementYCutoffs.increment();
+                    return false;
+                }
+                int crustY = ((px >> 4) == originCx && (pz >> 4) == originCz)
+                        ? originCrustY
+                        : GeoSleepEngine.getSleepingCrustY(ctx.getLevel(), px, pz);
+                if (crustY != Integer.MIN_VALUE && py < crustY) {
+                    ConcordeTelemetry.placementYCutoffs.increment();
+                    return false;
+                }
+                return feature.value().place(ctx.getLevel(), ctx.generator(), random, new BlockPos(px, py, pz));
             }
+
+            PlacementModifier mod = mods[idx];
+            try {
+                if (mod instanceof InSquarePlacement) {
+                    int nx = random.nextInt(16) + px;
+                    int nz = random.nextInt(16) + pz;
+                    return evalDfs(feature, mods, idx + 1, ctx, random, mp, nx, py, nz,
+                            originCx, originCz, originCrustY, wakeMax);
+                }
+                if (mod instanceof BiomeFilter) {
+                    Optional<PlacedFeature> top = ctx.topFeature();
+                    if (top.isPresent()) {
+                        mp.set(px, py, pz);
+                        Holder<Biome> biome = ctx.getLevel().getBiome(mp);
+                        if (!ctx.generator().getBiomeGenerationSettings(biome).hasFeature(top.get())) {
+                            return false;
+                        }
+                        return evalDfs(feature, mods, idx + 1, ctx, random, mp, px, py, pz,
+                                originCx, originCz, originCrustY, wakeMax);
+                    }
+                } else if (mod instanceof RarityFilter && F_RARITY != null) {
+                    int chance = F_RARITY.getInt(mod);
+                    if (random.nextFloat() >= 1.0F / (float) chance) return false;
+                    return evalDfs(feature, mods, idx + 1, ctx, random, mp, px, py, pz,
+                            originCx, originCz, originCrustY, wakeMax);
+                } else if (mod instanceof BlockPredicateFilter && F_BPRED != null) {
+                    BlockPredicate bp = (BlockPredicate) F_BPRED.get(mod);
+                    mp.set(px, py, pz);
+                    if (!bp.test(ctx.getLevel(), mp)) return false;
+                    return evalDfs(feature, mods, idx + 1, ctx, random, mp, px, py, pz,
+                            originCx, originCz, originCrustY, wakeMax);
+                } else if (mod instanceof HeightmapPlacement && F_HMAP != null) {
+                    Heightmap.Types hm = (Heightmap.Types) F_HMAP.get(mod);
+                    int y = ctx.getHeight(hm, px, pz);
+                    if (y == ctx.getMinBuildHeight()) return false;
+                    return evalDfs(feature, mods, idx + 1, ctx, random, mp, px, y, pz,
+                            originCx, originCz, originCrustY, wakeMax);
+                } else if (mod instanceof CountPlacement && F_COUNT != null) {
+                    IntProvider ip = (IntProvider) F_COUNT.get(mod);
+                    int n = ip.sample(random);
+                    boolean placed = false;
+                    for (int i = 0; i < n; i++) {
+                        placed |= evalDfs(feature, mods, idx + 1, ctx, random, mp, px, py, pz,
+                                originCx, originCz, originCrustY, wakeMax);
+                    }
+                    return placed;
+                } else if (mod instanceof HeightRangePlacement && F_HRANGE != null) {
+                    HeightProvider hp = (HeightProvider) F_HRANGE.get(mod);
+                    int y = hp.sample(random, ctx);
+                    return evalDfs(feature, mods, idx + 1, ctx, random, mp, px, y, pz,
+                            originCx, originCz, originCrustY, wakeMax);
+                } else if (mod instanceof SurfaceWaterDepthFilter && F_SWDEPTH != null) {
+                    int maxDepth = F_SWDEPTH.getInt(mod);
+                    int oceanY = ctx.getHeight(Heightmap.Types.OCEAN_FLOOR, px, pz);
+                    int surfY = ctx.getHeight(Heightmap.Types.WORLD_SURFACE, px, pz);
+                    if (surfY - oceanY > maxDepth) return false;
+                    return evalDfs(feature, mods, idx + 1, ctx, random, mp, px, py, pz,
+                            originCx, originCz, originCrustY, wakeMax);
+                } else if (mod instanceof RandomOffsetPlacement && F_ROFF_XZ != null && F_ROFF_Y != null) {
+                    IntProvider xz = (IntProvider) F_ROFF_XZ.get(mod);
+                    IntProvider yp = (IntProvider) F_ROFF_Y.get(mod);
+                    int nx = px + xz.sample(random);
+                    int ny = py + yp.sample(random);
+                    int nz = pz + xz.sample(random);
+                    return evalDfs(feature, mods, idx + 1, ctx, random, mp, nx, ny, nz,
+                            originCx, originCz, originCrustY, wakeMax);
+                } else if (mod instanceof NoiseThresholdCountPlacement && BIOME_INFO_NOISE != null && F_NTHR_LVL != null) {
+                    double d = BIOME_INFO_NOISE.getValue((double) px / 200.0, (double) pz / 200.0, false);
+                    int n = d < F_NTHR_LVL.getDouble(mod) ? F_NTHR_BELOW.getInt(mod) : F_NTHR_ABOVE.getInt(mod);
+                    boolean placed = false;
+                    for (int i = 0; i < n; i++) {
+                        placed |= evalDfs(feature, mods, idx + 1, ctx, random, mp, px, py, pz,
+                                originCx, originCz, originCrustY, wakeMax);
+                    }
+                    return placed;
+                } else if (mod instanceof NoiseBasedCountPlacement && BIOME_INFO_NOISE != null && F_NBAS_RATIO != null) {
+                    double factor = F_NBAS_FACTOR.getDouble(mod);
+                    double d = BIOME_INFO_NOISE.getValue((double) px / factor, (double) pz / factor, false);
+                    int n = (int) Math.ceil((d + F_NBAS_OFFSET.getDouble(mod)) * F_NBAS_RATIO.getInt(mod));
+                    boolean placed = false;
+                    for (int i = 0; i < n; i++) {
+                        placed |= evalDfs(feature, mods, idx + 1, ctx, random, mp, px, py, pz,
+                                originCx, originCz, originCrustY, wakeMax);
+                    }
+                    return placed;
+                } else if (mod instanceof EnvironmentScanPlacement && F_ESCAN_DIR != null) {
+                    Direction dir = (Direction) F_ESCAN_DIR.get(mod);
+                    BlockPredicate tgt = (BlockPredicate) F_ESCAN_TGT.get(mod);
+                    BlockPredicate allow = (BlockPredicate) F_ESCAN_ALL.get(mod);
+                    int maxSteps = F_ESCAN_MAX.getInt(mod);
+                    WorldGenLevel lvl = ctx.getLevel();
+                    if (lvl.isOutsideBuildHeight(py)) return false;
+                    mp.set(px, py, pz);
+                    if (!allow.test(lvl, mp)) return false;
+                    for (int step = 0; step < maxSteps; step++) {
+                        if (tgt.test(lvl, mp)) {
+                            int fx = mp.getX(), fy = mp.getY(), fz = mp.getZ();
+                            return evalDfs(feature, mods, idx + 1, ctx, random, mp, fx, fy, fz,
+                                    originCx, originCz, originCrustY, wakeMax);
+                        }
+                        mp.move(dir);
+                        if (lvl.isOutsideBuildHeight(mp.getY())) return false;
+                        if (!allow.test(lvl, mp)) break;
+                    }
+                    if (tgt.test(lvl, mp)) {
+                        int fx = mp.getX(), fy = mp.getY(), fz = mp.getZ();
+                        return evalDfs(feature, mods, idx + 1, ctx, random, mp, fx, fy, fz,
+                                originCx, originCz, originCrustY, wakeMax);
+                    }
+                    return false;
+                }
+            } catch (Throwable ignored) {
+                ConcordeTelemetry.fallbackErrors.increment();
+            }
+
+            ConcordeTelemetry.placementFallbackRuns.increment();
+            lastFallbackModifier = mod.getClass().getSimpleName();
+            boolean placed = false;
+            try (Stream<BlockPos> stream = mod.getPositions(ctx, random, new BlockPos(px, py, pz))) {
+                Iterator<BlockPos> it = stream.iterator();
+                while (it.hasNext()) {
+                    BlockPos np = it.next();
+                    placed |= evalDfs(feature, mods, idx + 1, ctx, random, mp, np.getX(), np.getY(), np.getZ(),
+                            originCx, originCz, originCrustY, wakeMax);
+                }
+            }
+            return placed;
         }
     }
 
     /* =========================================================================
-     * 3. GRANULAR NOISE-GEN MIXINS (BaseHeight & Mobs survive C2ME/Noisium!)
+     * 2. FEATURE SHIELD (FastOreDoPlace, DiskColumns, FastJigsaw)
      * ========================================================================= */
-    @Mixin(NoiseBasedChunkGenerator.class)
-    public abstract static class NoiseGenBaseHeightMixin {
-        @Inject(method = "getBaseHeight", at = @At("HEAD"), cancellable = true)
-        private void concorde$getBaseHeightCache(int x, int z, Heightmap.Types type,
-                                                 LevelHeightAccessor level, RandomState random,
-                                                 CallbackInfoReturnable<Integer> cir) {
-            if (!ConcordeConfig.enabled || !ConcordeConfig.baseHeightCache) return;
-            int hit = BaseHeightCache.getOrNull(this, random, level, x, z, type);
-            if (hit != Integer.MIN_VALUE) cir.setReturnValue(hit);
+    public static final class FeatureShield {
+        public static final ThreadLocal<Boolean> JIGSAW_HIT_THIS_CALL =
+                ThreadLocal.withInitial(() -> Boolean.FALSE);
+
+        private static final AtomicReference<IdentityHashMap<OreConfiguration, Predicate<BlockState>>> ORE_PRED_CACHE =
+                new AtomicReference<>(new IdentityHashMap<>(64));
+        private static final Predicate<BlockState> UNCACHEABLE = s -> true;
+
+        private static final ConcurrentHashMap<StructureTemplate, AtomicReferenceArray<ObjectArrayList<StructureTemplate.StructureBlockInfo>>> JIGSAW_CACHE =
+                new ConcurrentHashMap<>(256);
+
+        public static void clearCaches() {
+            ORE_PRED_CACHE.set(new IdentityHashMap<>(64));
+            JIGSAW_CACHE.clear();
         }
 
-        @Inject(method = "getBaseHeight", at = @At("RETURN"))
-        private void concorde$putBaseHeightCache(int x, int z, Heightmap.Types type,
-                                                 LevelHeightAccessor level, RandomState random,
-                                                 CallbackInfoReturnable<Integer> cir) {
-            if (!ConcordeConfig.enabled || !ConcordeConfig.baseHeightCache) return;
-            BaseHeightCache.put(this, random, level, x, z, type, cir.getReturnValue());
+        public static Predicate<BlockState> buildOreTargetPredicate(OreConfiguration cfg) {
+            Predicate<BlockState> cached = ORE_PRED_CACHE.get().get(cfg);
+            if (cached != null) return cached == UNCACHEABLE ? null : cached;
+
+            List<OreConfiguration.TargetBlockState> targets = cfg.targetStates;
+            List<Predicate<BlockState>> preds = new ArrayList<>(targets.size());
+            for (OreConfiguration.TargetBlockState t : targets) {
+                RuleTest rt = t.target;
+                if (rt instanceof BlockMatchTest || rt instanceof BlockStateMatchTest
+                        || rt instanceof TagMatchTest || rt instanceof RandomBlockMatchTest
+                        || rt instanceof RandomBlockStateMatchTest) {
+                    preds.add(state -> rt.test(state, DummyRandom.INSTANCE));
+                } else {
+                    installOrePred(cfg, UNCACHEABLE);
+                    return null;
+                }
+            }
+            Predicate<BlockState> combined;
+            if (preds.isEmpty()) {
+                combined = s -> false;
+            } else if (preds.size() == 1) {
+                combined = preds.get(0);
+            } else {
+                @SuppressWarnings("unchecked")
+                Predicate<BlockState>[] arr = preds.toArray(new Predicate[0]);
+                combined = state -> {
+                    for (Predicate<BlockState> p : arr) {
+                        if (p.test(state)) return true;
+                    }
+                    return false;
+                };
+            }
+            installOrePred(cfg, combined);
+            return combined;
         }
-    }
 
-    @Mixin(NoiseBasedChunkGenerator.class)
-    public abstract static class NoiseGenBiomesMixin {
-        @Inject(method = "doCreateBiomes", at = @At("HEAD"), cancellable = true)
-        private void concorde$fastBiomes(Blender blender, RandomState random, StructureManager structureManager,
-                                         ChunkAccess chunk, CallbackInfo ci) {
-            if (!ConcordeConfig.enabled || !ConcordeConfig.biomeCache) return;
-            if (blender != null && blender != Blender.empty()) return;
-            NoiseBandEngine.fillBiomesFast(chunk, ((ChunkGenerator) (Object) this).getBiomeSource(), random.sampler());
-            ci.cancel();
+        private static void installOrePred(OreConfiguration cfg, Predicate<BlockState> pred) {
+            for (int spin = 0; spin < 8; spin++) {
+                IdentityHashMap<OreConfiguration, Predicate<BlockState>> cur = ORE_PRED_CACHE.get();
+                if (cur.size() > 2048) return;
+                IdentityHashMap<OreConfiguration, Predicate<BlockState>> next = new IdentityHashMap<>(cur.size() + 8);
+                next.putAll(cur);
+                next.put(cfg, pred);
+                if (ORE_PRED_CACHE.compareAndSet(cur, next)) break;
+            }
         }
-    }
 
-    @Mixin(NoiseBasedChunkGenerator.class)
-    public abstract static class NoiseGenDoFillMixin {
-        @Shadow @Final protected Holder<NoiseGeneratorSettings> settings;
-        @Shadow protected abstract NoiseChunk createNoiseChunk(ChunkAccess chunk, StructureManager sm,
-                                                               Blender blender, RandomState random);
+        public static Boolean tryFastOre(WorldGenLevel level, RandomSource random, OreConfiguration config,
+                                         double minX, double maxX, double minZ, double maxZ,
+                                         double minY, double maxY, int x, int y, int z,
+                                         int width, int height) {
+            if (width <= 0 || height <= 0 || (long) width * (long) height * (long) width > 262_144L) {
+                return null;
+            }
+            Predicate<BlockState> targetPred = buildOreTargetPredicate(config);
+            if (targetPred == null) return null;
 
-        @Inject(method = "doFill", at = @At("HEAD"), cancellable = true)
-        private void concorde$singleNoiseChunkDoFill(Blender blender, StructureManager structureManager,
-                                                     RandomState random, ChunkAccess chunk,
-                                                     int cellMinY, int cellCountY,
-                                                     CallbackInfoReturnable<ChunkAccess> cir) {
-            if (!ConcordeConfig.enabled || !ConcordeConfig.noiseBanding
-                    || FoliosChunkConcorde1.HAS_NOISIUM || FoliosChunkConcorde1.HAS_C2ME) return;
-            if (blender != null && blender != Blender.empty()) return;
+            int maxBx = x + width - 1;
+            int maxBy = y + height - 1;
+            int maxBz = z + width - 1;
+            int secMinX = SectionPos.blockToSectionCoord(x);
+            int secMaxX = SectionPos.blockToSectionCoord(maxBx);
+            int secMinY = SectionPos.blockToSectionCoord(y);
+            int secMaxY = SectionPos.blockToSectionCoord(maxBy);
+            int secMinZ = SectionPos.blockToSectionCoord(z);
+            int secMaxZ = SectionPos.blockToSectionCoord(maxBz);
 
-            NoiseGeneratorSettings cfg = settings.value();
-            BlockState defaultBlock = cfg.defaultBlock();
-            BlockState defaultFluid = cfg.defaultFluid();
-            if (defaultBlock.hasBlockEntity() || defaultFluid.hasBlockEntity()) return;
-
-            SlipstreamIO.notePregenActivity();
-            long t0 = System.nanoTime();
-            NoiseSettings ns = cfg.noiseSettings();
-            int cellW = ns.getCellWidth();
-            int cellH = ns.getCellHeight();
-            int worldMinY = cellMinY * cellH;
-            int worldMaxY = (cellMinY + cellCountY) * cellH;
-            int chunkMinX = chunk.getPos().getMinBlockX();
-            int chunkMinZ = chunk.getPos().getMinBlockZ();
-            int seaLevel = cfg.seaLevel();
-
-            // Pre-compute NoiseChunk + prelim + GeoSleep BEFORE mutating chunk (clean fail-open!).
-            NoiseChunk nc;
-            int[] prelim;
-            int minPrelim, maxPrelim;
-            int reqMaxY;
-            boolean sleeping = false;
-            int crustBottomY = worldMinY;
-            NoiseBandEngine.ChunkScratchSlab slab = NoiseBandEngine.SLAB.get();
-            try {
-                nc = chunk.getOrCreateNoiseChunk(c -> createNoiseChunk(c, structureManager, blender, random));
-                prelim = NoiseBandEngine.samplePrelimGrid(nc, chunkMinX, chunkMinZ, slab.prelim);
-                minPrelim = NoiseBandEngine.minOf(prelim);
-                maxPrelim = Math.max(seaLevel, NoiseBandEngine.maxOf(prelim));
-
-                if (ConcordeConfig.geoSleepEnabled && defaultBlock.is(Blocks.STONE) && chunk.getHeight() > 128) {
-                    int candY = GeoSleepEngine.computeCrustBottomY(chunk, minPrelim, seaLevel, defaultBlock);
-                    if (candY != Integer.MIN_VALUE) {
-                        if (GeoSleepEngine.hasDeepStructure(chunk, structureManager, candY)) {
-                            GeoSleepEngine.setChunkMeta(chunk, GeoSleepEngine.STATE_EAGER, candY);
-                            ConcordeTelemetry.geoEagerStructures.increment();
-                        } else if (ConcordeConfig.smartApertures && GeoSleepEngine.hasApertureAtCrust(
-                                random.router().finalDensity(), chunkMinX, chunkMinZ, candY)) {
-                            int deeper = candY - 16;
-                            if (deeper > worldMinY + 16
-                                    && !GeoSleepEngine.hasApertureAtCrust(random.router().finalDensity(), chunkMinX, chunkMinZ, deeper)) {
-                                crustBottomY = deeper;
-                                sleeping = true;
-                                GeoSleepEngine.setChunkMeta(chunk, GeoSleepEngine.STATE_SLEEPING, crustBottomY);
-                                ConcordeTelemetry.geoSleepChunks.increment();
-                            } else {
-                                GeoSleepEngine.setChunkMeta(chunk, GeoSleepEngine.STATE_EAGER, candY);
-                                ConcordeTelemetry.geoEagerApertures.increment();
+            int chunksX = secMaxX - secMinX + 1;
+            int chunksZ = secMaxZ - secMinZ + 1;
+            int[] chunkCrustY = new int[chunksX * chunksZ];
+            boolean anyMatch = false;
+            for (int cx = secMinX; cx <= secMaxX; cx++) {
+                for (int cz = secMinZ; cz <= secMaxZ; cz++) {
+                    if (!level.hasChunk(cx, cz)) return null;
+                    ChunkAccess chunk = level.getChunk(cx, cz);
+                    int cyVal = GeoSleepEngine.getSleepingCrustY(chunk);
+                    chunkCrustY[(cx - secMinX) * chunksZ + (cz - secMinZ)] = cyVal;
+                    if (!anyMatch) {
+                        for (int sy = secMinY; sy <= secMaxY; sy++) {
+                            if (cyVal != Integer.MIN_VALUE && ((sy << 4) + 15) < cyVal) continue;
+                            int idx = chunk.getSectionIndexFromSectionY(sy);
+                            if (idx < 0 || idx >= chunk.getSections().length) continue;
+                            LevelChunkSection sec = chunk.getSection(idx);
+                            if (sec == null || sec.hasOnlyAir()) continue;
+                            if (sec.maybeHas(targetPred)) {
+                                anyMatch = true;
+                                break;
                             }
-                        } else {
-                            crustBottomY = candY;
-                            sleeping = true;
-                            GeoSleepEngine.setChunkMeta(chunk, GeoSleepEngine.STATE_SLEEPING, crustBottomY);
-                            ConcordeTelemetry.geoSleepChunks.increment();
                         }
                     }
                 }
-                reqMaxY = FoliosChunkConcorde4.initialUpperY(random, maxPrelim, cellH, worldMaxY);
-            } catch (Throwable t) {
-                ConcordeTelemetry.fallbackErrors.increment();
-                return;
+            }
+            if (!anyMatch) {
+                ConcordeTelemetry.oreSectionsSkipped.increment();
+                return Boolean.FALSE;
+            }
+            ConcordeTelemetry.oreSectionsChecked.increment();
+
+            int placed = 0;
+            int size = config.size;
+            double[] spheres = new double[size * 4];
+            for (int i = 0; i < size; i++) {
+                float t = (float) i / (float) size;
+                double sx = Mth.lerp(t, minX, maxX);
+                double sy = Mth.lerp(t, minY, maxY);
+                double sz = Mth.lerp(t, minZ, maxZ);
+                double d9 = random.nextDouble() * (double) size / 16.0;
+                double rad = ((Mth.sin((float) Math.PI * t) + 1.0F) * d9 + 1.0) / 2.0;
+                spheres[i * 4] = sx;
+                spheres[i * 4 + 1] = sy;
+                spheres[i * 4 + 2] = sz;
+                spheres[i * 4 + 3] = rad;
             }
 
-            int reqMinY = sleeping ? Math.max(worldMinY, crustBottomY - cellH) : worldMinY;
-            int loIdx = Math.max(0, Mth.floorDiv(reqMinY, cellH) - cellMinY);
-            int hiIdx = Math.min(cellCountY, (int) Math.ceil((double) reqMaxY / cellH) - cellMinY);
-            int loopMinCy = Math.max(0, loIdx);
-            int loopMaxCy = Math.min(cellCountY - 1, hiIdx - 1);
-            int cellCountXZ = 16 / cellW;
-
-            int activeCells = Math.max(0, loopMaxCy - loopMinCy + 1);
-            ConcordeTelemetry.noiseBandCellsSkipped.add(
-                    (long) Math.max(0, cellCountY - activeCells) * cellCountXZ * cellCountXZ);
-
-            if (sleeping) {
-                NoiseBandEngine.fillSealedStrata(chunk, crustBottomY, defaultBlock);
+            for (int i = 0; i < size - 1; i++) {
+                double r1 = spheres[i * 4 + 3];
+                if (r1 <= 0.0) continue;
+                for (int j = i + 1; j < size; j++) {
+                    double r2 = spheres[j * 4 + 3];
+                    if (r2 <= 0.0) continue;
+                    double dx = spheres[i * 4] - spheres[j * 4];
+                    double dy = spheres[i * 4 + 1] - spheres[j * 4 + 1];
+                    double dz = spheres[i * 4 + 2] - spheres[j * 4 + 2];
+                    double dr = r1 - r2;
+                    if (dr * dr > dx * dx + dy * dy + dz * dz) {
+                        if (dr > 0.0) spheres[j * 4 + 3] = -1.0;
+                        else spheres[i * 4 + 3] = -1.0;
+                    }
+                }
             }
 
-            short[] topWorld = slab.topWorld;
-            short[] topOcean = slab.topOcean;
-            short initH = (short) (sleeping ? (crustBottomY - 1) : (worldMinY - 1));
-            Arrays.fill(topWorld, initH);
-            Arrays.fill(topOcean, initH);
+            Integer wakeMax = GeoWakeScheduler.WAKE_REPLAY_MAX_Y.get();
+            BlockPos.MutableBlockPos mpos = new BlockPos.MutableBlockPos();
+            BitSet done = new BitSet(width * height * width);
+            try (BulkSectionAccess access = new BulkSectionAccess(level)) {
+                for (int i = 0; i < size; i++) {
+                    double rad = spheres[i * 4 + 3];
+                    if (rad <= 0.0) continue;
+                    double cx = spheres[i * 4];
+                    double cy = spheres[i * 4 + 1];
+                    double cz = spheres[i * 4 + 2];
+                    int x0 = Math.max(Mth.floor(cx - rad), x);
+                    int x1 = Math.min(Math.max(Mth.floor(cx + rad), x0), maxBx);
+                    int y0 = Math.max(Mth.floor(cy - rad), y);
+                    int y1 = Math.min(Math.max(Mth.floor(cy + rad), y0), maxBy);
+                    int z0 = Math.max(Mth.floor(cz - rad), z);
+                    int z1 = Math.min(Math.max(Mth.floor(cz + rad), z0), maxBz);
 
-            int numSecs = chunk.getSections().length;
-            boolean useDirect = !FoliosChunkConcorde1.HAS_LITHIUM;
-            boolean[] dirty = slab.ensureDirty(numSecs);
-            Arrays.fill(dirty, 0, numSecs, false);
-            BlockState air = Blocks.AIR.defaultBlockState();
+                    for (int bx = x0; bx <= x1; bx++) {
+                        double dx = ((double) bx + 0.5 - cx) / rad;
+                        double dxSq = dx * dx;
+                        if (dxSq >= 1.0) {
+                            ConcordeTelemetry.oreCornersSkipped.add((long) (y1 - y0 + 1) * (z1 - z0 + 1));
+                            continue;
+                        }
+                        double remY = 1.0 - dxSq;
+                        double ySpan = Math.sqrt(remY) * rad;
+                        int sy0 = Math.max(y0, Mth.floor(cy - ySpan));
+                        int sy1 = Math.min(y1, Mth.floor(cy + ySpan));
+                        if (sy0 > y0) ConcordeTelemetry.oreCornersSkipped.add((long) (sy0 - y0) * (z1 - z0 + 1));
+                        if (y1 > sy1) ConcordeTelemetry.oreCornersSkipped.add((long) (y1 - sy1) * (z1 - z0 + 1));
+                        int cRow = (SectionPos.blockToSectionCoord(bx) - secMinX) * chunksZ;
 
-            NoiseBandEngine.setActiveBand(loIdx, hiIdx);
-            try {
-                nc.initializeForFirstCellX();
-                NoiseChunkAccess acc = (NoiseChunkAccess) (Object) nc;
-                for (int cx = 0; cx < cellCountXZ; cx++) {
-                    nc.advanceCellX(cx);
-                    for (int cz = 0; cz < cellCountXZ; cz++) {
-                        int lastSy = -1;
-                        LevelChunkSection curSec = null;
-                        PalettedContainer<BlockState> curPc = null;
-                        for (int cy = loopMaxCy; cy >= loopMinCy; cy--) {
-                            nc.selectCellYZ(cy, cz);
-                            int cellBaseY = (cellMinY + cy) * cellH;
-                            for (int dy = cellH - 1; dy >= 0; dy--) {
-                                int wy = cellBaseY + dy;
-                                if (sleeping && wy < crustBottomY) continue;
-                                if (wy < worldMinY || wy >= worldMaxY) continue;
-                                int sy = chunk.getSectionIndex(wy);
-                                if (sy != lastSy) {
-                                    lastSy = sy;
-                                    curSec = chunk.getSection(sy);
-                                    if (useDirect) curPc = curSec.getStates();
-                                }
-                                int ly = wy & 15;
-                                nc.updateForY(wy, (double) dy / (double) cellH);
-                                for (int dx = 0; dx < cellW; dx++) {
-                                    int lx = cx * cellW + dx;
-                                    nc.updateForX(chunkMinX + lx, (double) dx / (double) cellW);
-                                    for (int dz = 0; dz < cellW; dz++) {
-                                        int lz = cz * cellW + dz;
-                                        nc.updateForZ(chunkMinZ + lz, (double) dz / (double) cellW);
-                                        BlockState st = acc.concorde$getInterpolatedState();
-                                        if (st == null) st = defaultBlock;
-                                        if (st == air || st.isAir()) continue;
-                                        if (useDirect) {
-                                            curPc.getAndSetUnchecked(lx, ly, lz, st);
-                                        } else {
-                                            curSec.setBlockState(lx, ly, lz, st, false);
-                                        }
-                                        dirty[sy] = true;
-                                        int col = (lz << 4) | lx;
-                                        if (wy > topWorld[col]) topWorld[col] = (short) wy;
-                                        if ((st == defaultBlock || st.blocksMotion()) && wy > topOcean[col]) {
-                                            topOcean[col] = (short) wy;
-                                        }
+                        for (int by = sy0; by <= sy1; by++) {
+                            if (wakeMax != null && by > wakeMax) continue;
+                            if (level.isOutsideBuildHeight(by)) continue;
+                            double dy = ((double) by + 0.5 - cy) / rad;
+                            double remZ = remY - dy * dy;
+                            if (remZ <= 0.0) continue;
+                            double zSpan = Math.sqrt(remZ) * rad;
+                            int sz0 = Math.max(z0, Mth.floor(cz - zSpan));
+                            int sz1 = Math.min(z1, Mth.floor(cz + zSpan));
+                            if (sz0 > z0) ConcordeTelemetry.oreCornersSkipped.add(sz0 - z0);
+                            if (z1 > sz1) ConcordeTelemetry.oreCornersSkipped.add(z1 - sz1);
+                            int yStride = (by - y) * width * width + (bx - x);
+
+                            for (int bz = sz0; bz <= sz1; bz++) {
+                                double dz = ((double) bz + 0.5 - cz) / rad;
+                                if (dz * dz >= remZ) continue;
+                                int bit = yStride + (bz - z) * width;
+                                if (done.get(bit)) continue;
+                                done.set(bit);
+
+                                int crustY = chunkCrustY[cRow + (SectionPos.blockToSectionCoord(bz) - secMinZ)];
+                                if (crustY != Integer.MIN_VALUE && by < crustY) continue;
+
+                                mpos.set(bx, by, bz);
+                                if (!level.ensureCanWrite(mpos)) continue;
+                                LevelChunkSection sec = access.getSection(mpos);
+                                if (sec == null) continue;
+                                int lx = SectionPos.sectionRelative(bx);
+                                int ly = SectionPos.sectionRelative(by);
+                                int lz = SectionPos.sectionRelative(bz);
+                                BlockState cur = sec.getBlockState(lx, ly, lz);
+                                for (OreConfiguration.TargetBlockState target : config.targetStates) {
+                                    if (OreFeature.canPlaceOre(cur, access::getBlockState, random, config, target, mpos)) {
+                                        sec.setBlockState(lx, ly, lz, target.state, false);
+                                        placed++;
+                                        break;
                                     }
                                 }
                             }
                         }
                     }
-                    nc.swapSlices();
                 }
-            } finally {
-                NoiseBandEngine.clearActiveBand();
-                nc.stopInterpolation();
-                if (useDirect) {
-                    for (int sy = 0; sy < numSecs; sy++) {
-                        if (dirty[sy]) chunk.getSection(sy).recalcBlockCounts();
+            }
+            return placed > 0;
+        }
+
+        public static boolean placeDiskFast(FeaturePlaceContext<DiskConfiguration> ctx) {
+            WorldGenLevel level = ctx.level();
+            BlockPos origin = ctx.origin();
+            DiskConfiguration cfg = ctx.config();
+            RandomSource random = ctx.random();
+            int radius = cfg.radius().sample(random);
+            int halfH = cfg.halfHeight();
+            int yMin = origin.getY() - halfH;
+            int yMax = origin.getY() + halfH;
+            int rSq = radius * radius;
+            boolean placed = false;
+            BlockPos.MutableBlockPos mp = new BlockPos.MutableBlockPos();
+
+            int lastCx = Integer.MIN_VALUE, lastCz = Integer.MIN_VALUE;
+            int lastCrustY = Integer.MIN_VALUE;
+            boolean lastHasChunk = false;
+
+            for (int bx = origin.getX() - radius; bx <= origin.getX() + radius; bx++) {
+                int dx = bx - origin.getX();
+                int dxSq = dx * dx;
+                int cx = bx >> 4;
+                for (int bz = origin.getZ() - radius; bz <= origin.getZ() + radius; bz++) {
+                    int dz = bz - origin.getZ();
+                    if (dxSq + dz * dz > rSq) {
+                        ConcordeTelemetry.diskColumnsSkipped.increment();
+                        continue;
                     }
+                    int cz = bz >> 4;
+                    if (cx != lastCx || cz != lastCz) {
+                        lastCx = cx;
+                        lastCz = cz;
+                        lastHasChunk = level.hasChunk(cx, cz);
+                        lastCrustY = lastHasChunk
+                                ? GeoSleepEngine.getSleepingCrustY(level.getChunk(cx, cz))
+                                : Integer.MIN_VALUE;
+                    }
+                    if (!lastHasChunk) continue;
+                    int floorY = lastCrustY != Integer.MIN_VALUE ? Math.max(yMin, lastCrustY) : yMin;
+                    boolean colHit = false;
+                    for (int by = yMax; by >= floorY; by--) {
+                        if (level.isOutsideBuildHeight(by)) continue;
+                        mp.set(bx, by, bz);
+                        if (cfg.target().test(level, mp)) {
+                            level.setBlock(mp, cfg.stateProvider().getState(level, random, mp), 2);
+                            colHit = true;
+                            placed = true;
+                        }
+                    }
+                    if (colHit) ConcordeTelemetry.diskColumnsPlaced.increment();
+                    else ConcordeTelemetry.diskColumnsSkipped.increment();
                 }
             }
-
-            NoiseBandEngine.commitHeightmaps(chunk, topWorld, topOcean, worldMinY);
-            ConcordeTelemetry.noiseChunksBanded.increment();
-            ConcordeTelemetry.noiseNanos.add(System.nanoTime() - t0);
-            cir.setReturnValue(chunk);
+            return placed;
         }
-    }
 
-    @Mixin(NoiseBasedChunkGenerator.class)
-    public abstract static class NoiseGenMobsMixin {
-        @Inject(method = "applyCarvers", at = @At("HEAD"), cancellable = true)
-        private void concorde$skipCarvers(WorldGenRegion level, long seed, RandomState random,
-                                          BiomeManager biomeManager, StructureManager structureManager,
-                                          ChunkAccess chunk, GenerationStep.Carving step, CallbackInfo ci) {
-            // Only skip carvers when explicitly requested in turbo mode (geosleep preserves caves!).
-            if (ConcordeConfig.enabled && ConcordeConfig.turboZeroCarvers) {
-                ConcordeTelemetry.carverChunksSkipped.increment();
-                ci.cancel();
+        public static ObjectArrayList<StructureTemplate.StructureBlockInfo> getCachedJigsaw(
+                StructureTemplate tpl, BlockPos offset, StructurePlaceSettings settings, Block block, boolean absolute) {
+            if (!ConcordeConfig.enabled || !ConcordeConfig.fastJigsaw) return null;
+            if (block != Blocks.JIGSAW || settings.getBoundingBox() != null
+                    || !settings.getRotationPivot().equals(BlockPos.ZERO)) return null;
+            int slot = settings.getRotation().ordinal() * 3 + settings.getMirror().ordinal();
+            if (slot < 0 || slot >= 12) return null;
+            AtomicReferenceArray<ObjectArrayList<StructureTemplate.StructureBlockInfo>> table = JIGSAW_CACHE.get(tpl);
+            if (table == null) {
+                ConcordeTelemetry.jigsawCacheMisses.increment();
+                return null;
             }
-        }
-
-        @Inject(method = "spawnOriginalMobs", at = @At("HEAD"), cancellable = true)
-        private void concorde$skipPregenMobSpawns(WorldGenRegion level, CallbackInfo ci) {
-            if (!ConcordeConfig.enabled || !ConcordeConfig.skipPreGenMobSpawns) return;
-            if (SlipstreamIO.isCruiseActive(level.getLevel())) {
-                ConcordeTelemetry.spawnMobsSkipped.increment();
-                ci.cancel();
+            ObjectArrayList<StructureTemplate.StructureBlockInfo> rel = table.get(slot);
+            if (rel == null) {
+                ConcordeTelemetry.jigsawCacheMisses.increment();
+                return null;
             }
-        }
-    }
-
-    /* =========================================================================
-     * 4. AQUIFER BOUNDS GUARD (Exact 1.21.1 long packedPos)
-     * ========================================================================= */
-    @Mixin(Aquifer.NoiseBasedAquifer.class)
-    public abstract static class AquiferMixin {
-        @Shadow @Final private Aquifer.FluidStatus[] aquiferCache;
-        @Shadow @Final private Aquifer.FluidPicker globalFluidPicker;
-        @Shadow abstract int getIndex(int x, int y, int z);
-
-        @Inject(method = "getAquiferStatus", at = @At("HEAD"), cancellable = true)
-        private void concorde$boundsGuardAquifer(long packedPos,
-                                                 CallbackInfoReturnable<Aquifer.FluidStatus> cir) {
-            if (!ConcordeConfig.enabled) return;
-            int gx = BlockPos.getX(packedPos);
-            int gy = BlockPos.getY(packedPos);
-            int gz = BlockPos.getZ(packedPos);
-            int idx = this.getIndex(gx, gy, gz);
-            if (idx < 0 || idx >= this.aquiferCache.length) {
-                cir.setReturnValue(this.globalFluidPicker.computeFluid(gx << 4, gy * 12, gz << 4));
-            }
-        }
-    }
-
-    /* =========================================================================
-     * 5. SURFACE & FEATURES
-     * ========================================================================= */
-    @Mixin(ChunkGenerator.class)
-    public static class ChunkGenDecorMixin {
-        @Inject(method = "applyBiomeDecoration", at = @At("HEAD"))
-        private void concorde$enterDecor(WorldGenLevel level, ChunkAccess chunk, StructureManager sm, CallbackInfo ci) {
-            if (ConcordeConfig.enabled) SlipstreamIO.notePregenActivity();
-        }
-    }
-
-    @Mixin(SurfaceSystem.class)
-    public abstract static class SurfaceSystemMixin {
-        @Shadow public abstract void buildSurface(RandomState randomState, BiomeManager biomeManager,
-                                                  Registry<Biome> biomes, boolean useLegacyRandom,
-                                                  WorldGenerationContext ctx, ChunkAccess chunk,
-                                                  NoiseChunk noiseChunk, SurfaceRules.RuleSource ruleSource);
-
-        @Inject(method = "buildSurface", at = @At("HEAD"), cancellable = true)
-        private void concorde$sliceSurface(RandomState randomState, BiomeManager biomeManager,
-                                           Registry<Biome> biomes, boolean useLegacyRandom,
-                                           WorldGenerationContext ctx, ChunkAccess chunk,
-                                           NoiseChunk noiseChunk, SurfaceRules.RuleSource ruleSource,
-                                           CallbackInfo ci) {
-            if (!ConcordeConfig.enabled || !ConcordeConfig.surfaceCompiler) return;
-            if (Boolean.TRUE.equals(SurfaceCompiler.IN_CONCORDE.get())) return;
-            long t0 = System.nanoTime();
-            GeoSleepEngine.GeoMeta meta = GeoSleepEngine.getChunkMeta(chunk);
-            boolean sleeping = ConcordeConfig.geoSleepEnabled && meta != null
-                    && meta.state == GeoSleepEngine.STATE_SLEEPING;
-            int crustY = sleeping ? meta.crustBottomY : chunk.getMinBuildHeight();
-
-            SurfaceRules.RuleSource sliced = SurfaceCompiler.sliceForChunk(
-                    ruleSource, chunk, biomeManager, biomes, sleeping, crustY, chunk.getMinBuildHeight());
-            if (sliced == ruleSource) return;
-
-            SurfaceCompiler.IN_CONCORDE.set(Boolean.TRUE);
-            try {
-                buildSurface(randomState, biomeManager, biomes, useLegacyRandom, ctx, chunk, noiseChunk, sliced);
-            } finally {
-                SurfaceCompiler.IN_CONCORDE.set(Boolean.FALSE);
-            }
-            ConcordeTelemetry.surfaceChunksSliced.increment();
-            ConcordeTelemetry.surfaceNanos.add(System.nanoTime() - t0);
-            ci.cancel();
-        }
-    }
-
-    @Mixin(PlacedFeature.class)
-    public static class PlacedFeatureMixin {
-        @Shadow @Final private Holder<ConfiguredFeature<?, ?>> feature;
-        @Shadow @Final private List<PlacementModifier> placement;
-
-        @Inject(method = "placeWithContext", at = @At("HEAD"), cancellable = true)
-        private void concorde$zeroStreamPlace(PlacementContext context, RandomSource random, BlockPos pos,
-                                              CallbackInfoReturnable<Boolean> cir) {
-            if (!ConcordeConfig.enabled || !ConcordeConfig.placementStreams) return;
-            Boolean res = PlacementStreams.tryPlaceFast((PlacedFeature) (Object) this,
-                    feature, placement, context, random, pos);
-            if (res != null) cir.setReturnValue(res);
-        }
-    }
-
-    @Mixin(OreFeature.class)
-    public static class OreFeatureMixin {
-        @Inject(method = "doPlace", at = @At("HEAD"), cancellable = true)
-        private void concorde$fastOre(WorldGenLevel level, RandomSource random, OreConfiguration config,
-                                      double minX, double maxX, double minZ, double maxZ,
-                                      double minY, double maxY, int x, int y, int z,
-                                      int width, int height, CallbackInfoReturnable<Boolean> cir) {
-            if (!ConcordeConfig.enabled || !ConcordeConfig.fastOre) return;
-            Boolean res = FeatureShield.tryFastOre(level, random, config, minX, maxX, minZ, maxZ,
-                    minY, maxY, x, y, z, width, height);
-            if (res != null) cir.setReturnValue(res);
-        }
-    }
-
-    @Mixin(DiskFeature.class)
-    public static class DiskFeatureMixin {
-        @Inject(method = "place", at = @At("HEAD"), cancellable = true)
-        private void concorde$fastDisk(FeaturePlaceContext<DiskConfiguration> context,
-                                       CallbackInfoReturnable<Boolean> cir) {
-            if (!ConcordeConfig.enabled || !ConcordeConfig.diskColumns) return;
-            cir.setReturnValue(FeatureShield.placeDiskFast(context));
-        }
-    }
-
-    /* =========================================================================
-     * 6. STRUCTURES (FastJigsaw, Atomic StructureStart, @WrapMethod Locks)
-     * ========================================================================= */
-    @Mixin(StructureTemplate.class)
-    public static class StructureTemplateMixin {
-        @Inject(method = "filterBlocks(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/levelgen/structure/templatesystem/StructurePlaceSettings;Lnet/minecraft/world/level/block/Block;Z)Lit/unimi/dsi/fastutil/objects/ObjectArrayList;",
-                at = @At("HEAD"), cancellable = true)
-        private void concorde$getJigsaw(BlockPos offset, StructurePlaceSettings settings, Block block, boolean absolute,
-                                        CallbackInfoReturnable<ObjectArrayList<StructureTemplate.StructureBlockInfo>> cir) {
-            if (!ConcordeConfig.enabled || !ConcordeConfig.fastJigsaw) return;
-            ObjectArrayList<StructureTemplate.StructureBlockInfo> hit =
-                    FeatureShield.getCachedJigsaw((StructureTemplate) (Object) this, offset, settings, block, absolute);
-            if (hit != null) {
-                FeatureShield.JIGSAW_HIT_THIS_CALL.set(Boolean.TRUE);
-                cir.setReturnValue(hit);
+            ConcordeTelemetry.jigsawCacheHits.increment();
+            ObjectArrayList<StructureTemplate.StructureBlockInfo> out = new ObjectArrayList<>(rel.size());
+            if (!absolute || offset.equals(BlockPos.ZERO)) {
+                out.addAll(rel);
             } else {
-                FeatureShield.JIGSAW_HIT_THIS_CALL.set(Boolean.FALSE);
-            }
-        }
-
-        @Inject(method = "filterBlocks(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/levelgen/structure/templatesystem/StructurePlaceSettings;Lnet/minecraft/world/level/block/Block;Z)Lit/unimi/dsi/fastutil/objects/ObjectArrayList;",
-                at = @At("RETURN"))
-        private void concorde$putJigsaw(BlockPos offset, StructurePlaceSettings settings, Block block, boolean absolute,
-                                        CallbackInfoReturnable<ObjectArrayList<StructureTemplate.StructureBlockInfo>> cir) {
-            if (!ConcordeConfig.enabled || !ConcordeConfig.fastJigsaw || block != Blocks.JIGSAW) return;
-            if (Boolean.TRUE.equals(FeatureShield.JIGSAW_HIT_THIS_CALL.get())) {
-                FeatureShield.JIGSAW_HIT_THIS_CALL.set(Boolean.FALSE);
-                return;
-            }
-            FeatureShield.storeCachedJigsaw((StructureTemplate) (Object) this, settings, offset, absolute, cir.getReturnValue());
-        }
-    }
-
-    @Mixin(StructureStart.class)
-    public abstract static class StructureStartRefMixin {
-        @Shadow private int references;
-        @Shadow protected abstract int getMaxReferences();
-
-        @Unique private final AtomicInteger concorde$refs = new AtomicInteger(0);
-        @Unique private volatile boolean concorde$refsSynced;
-
-        @Unique
-        private AtomicInteger concorde$syncRef() {
-            if (!concorde$refsSynced) {
-                concorde$refs.compareAndSet(0, this.references);
-                concorde$refsSynced = true;
-            }
-            return concorde$refs;
-        }
-
-        @Inject(method = "addReference", at = @At("HEAD"), cancellable = true)
-        private void concorde$atomicAddRef(CallbackInfo ci) {
-            this.references = concorde$syncRef().incrementAndGet();
-            ci.cancel();
-        }
-
-        @Inject(method = "getReferences", at = @At("HEAD"), cancellable = true)
-        private void concorde$atomicGetRef(CallbackInfoReturnable<Integer> cir) {
-            cir.setReturnValue(concorde$syncRef().get());
-        }
-
-        @Inject(method = "canBeReferenced", at = @At("HEAD"), cancellable = true)
-        private void concorde$atomicCanRef(CallbackInfoReturnable<Boolean> cir) {
-            cir.setReturnValue(concorde$syncRef().get() < this.getMaxReferences());
-        }
-    }
-
-    @Mixin(StrongholdStructure.class)
-    public static class StrongholdSyncMixin {
-        @Unique private static final ReentrantLock CONCORDE$STRONGHOLD_LOCK = new ReentrantLock();
-
-        @WrapMethod(method = "generatePieces")
-        private static void concorde$lockPieces(StructurePiecesBuilder builder,
-                                                Structure.GenerationContext ctx,
-                                                Operation<Void> original) {
-            CONCORDE$STRONGHOLD_LOCK.lock();
-            try {
-                original.call(builder, ctx);
-            } finally {
-                CONCORDE$STRONGHOLD_LOCK.unlock();
-            }
-        }
-    }
-
-    @Mixin(NetherFortressStructure.class)
-    public static class NetherFortressSyncMixin {
-        @Unique private static final ReentrantLock CONCORDE$FORTRESS_LOCK = new ReentrantLock();
-
-        @WrapMethod(method = "generatePieces")
-        private static void concorde$lockPieces(StructurePiecesBuilder builder,
-                                                Structure.GenerationContext ctx,
-                                                Operation<Void> original) {
-            CONCORDE$FORTRESS_LOCK.lock();
-            try {
-                original.call(builder, ctx);
-            } finally {
-                CONCORDE$FORTRESS_LOCK.unlock();
-            }
-        }
-    }
-
-    /* =========================================================================
-     * 7. DIRECT NBT + POOLED DEFLATE + REGION IO + CRUISE + BREACH
-     * ========================================================================= */
-    @Mixin(ChunkSerializer.class)
-    public static class ChunkSerializerMixin {
-        @Redirect(method = "write",
-                at = @At(value = "INVOKE",
-                        target = "Lcom/mojang/serialization/Codec;encodeStart(Lcom/mojang/serialization/DynamicOps;Ljava/lang/Object;)Lcom/mojang/serialization/DataResult;"),
-                require = 0)
-        private static <A> DataResult<Tag> concorde$directEncodeContainer(Codec<A> codec,
-                                                                          DynamicOps<Tag> ops,
-                                                                          A value) {
-            if (ConcordeConfig.enabled && ConcordeConfig.directNbtSerialize
-                    && ops == NbtOps.INSTANCE && value != null) {
-                DataResult<Tag> fast = FastChunkNbt.tryEncodePalettedContainer(codec, value);
-                if (fast != null) return fast;
-            }
-            return codec.encodeStart(ops, value);
-        }
-    }
-
-    @Mixin(RegionFileVersion.class)
-    public static class RegionVersionMixin {
-        @Inject(method = "wrap(Ljava/io/OutputStream;)Ljava/io/OutputStream;", at = @At("HEAD"), cancellable = true)
-        private void concorde$pooledDeflate(OutputStream out, CallbackInfoReturnable<OutputStream> cir) {
-            if (!ConcordeConfig.enabled || !ConcordeConfig.pooledDeflate) return;
-            if ((Object) this == RegionFileVersion.VERSION_DEFLATE) {
-                cir.setReturnValue(SlipstreamIO.wrapFastDeflate(out));
-            }
-        }
-    }
-
-    @Mixin(RegionFileStorage.class)
-    public abstract static class RegionStorageMixin {
-        @Shadow @Final private Path folder;
-        @Shadow protected abstract RegionFile getRegionFile(ChunkPos pos) throws IOException;
-
-        @Inject(method = "write", at = @At("HEAD"), cancellable = true)
-        private void concorde$skipEmptyPoiEntities(ChunkPos pos, CompoundTag tag, CallbackInfo ci) {
-            if (SlipstreamIO.shouldSkipEmptyStorageWrite(folder, pos, tag,
-                    p -> Files.exists(folder.resolve("r." + p.getRegionX() + "." + p.getRegionZ() + ".mca"))
-                            ? getRegionFile(p) : null)) {
-                ci.cancel();
-            } else {
-                SlipstreamIO.invalidateNegativeRead(folder, pos);
-            }
-        }
-
-        @Inject(method = "read", at = @At("HEAD"), cancellable = true)
-        private void concorde$negativeReadHit(ChunkPos pos, CallbackInfoReturnable<CompoundTag> cir) {
-            if (SlipstreamIO.isKnownMissing(folder, pos)) {
-                cir.setReturnValue(null);
-            }
-        }
-
-        @Inject(method = "read", at = @At("RETURN"))
-        private void concorde$negativeReadPut(ChunkPos pos, CallbackInfoReturnable<CompoundTag> cir) {
-            if (cir.getReturnValue() == null) {
-                SlipstreamIO.markMissing(folder, pos);
-            }
-        }
-    }
-
-    @Mixin(ServerLevel.class)
-    public static class ServerLevelMixin {
-        @Inject(method = "tickChunk", at = @At("HEAD"), cancellable = true)
-        private void concorde$cruiseSkipRandomTicks(LevelChunk chunk, int randomTickSpeed, CallbackInfo ci) {
-            if (SlipstreamIO.isCruiseActive((ServerLevel) (Object) this)) {
-                ConcordeTelemetry.cruiseTicksSkipped.increment();
-                ci.cancel();
-            }
-        }
-
-        @Inject(method = "tickCustomSpawners", at = @At("HEAD"), cancellable = true)
-        private void concorde$cruiseSkipSpawners(boolean spawnEnemies, boolean spawnFriendlies, CallbackInfo ci) {
-            if (SlipstreamIO.isCruiseActive((ServerLevel) (Object) this)) {
-                ConcordeTelemetry.cruiseTicksSkipped.increment();
-                ci.cancel();
-            }
-        }
-
-        @Inject(method = "tickFluid", at = @At("HEAD"), cancellable = true)
-        private void concorde$fluidEquilibriumSkip(BlockPos pos, Fluid fluid, CallbackInfo ci) {
-            if (SlipstreamIO.shouldSkipEquilibriumFluid((ServerLevel) (Object) this, pos, fluid)) {
-                ci.cancel();
-            }
-        }
-    }
-
-    @Mixin(Level.class)
-    public static class LevelBreachMixin {
-        @Inject(method = "setBlock(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;II)Z",
-                at = @At("HEAD"))
-        private void concorde$crustBreachGuard(BlockPos pos, BlockState newState, int flags, int recursionLeft,
-                                               CallbackInfoReturnable<Boolean> cir) {
-            if (!ConcordeConfig.enabled || !ConcordeConfig.geoSleepEnabled) return;
-            if (GeoWakeScheduler.WAKE_REPLAY_MAX_Y.get() != null) return;
-            if (!GeoSleepEngine.anySleepingFast()) return;
-            int y = pos.getY();
-            if (y > GeoSleepEngine.maxTriggerY()) return;
-            if (((Object) this) instanceof ServerLevel sl) {
-                // Suppress non-player setBlock wakes (fluid/falling/tick settling) during 0-player CRUISE pregen.
-                if (SlipstreamIO.isCruiseActive(sl)) return;
-                if (GeoSleepEngine.hasSleepingChunkFast(sl.dimension(), pos.getX() >> 4, pos.getZ() >> 4)) {
-                    boolean record = newState.isAir() || !GeoSleepEngine.isUntouchedStratum(newState);
-                    GeoWakeScheduler.maybeTriggerNear(sl, pos.getX(), y, pos.getZ(), record);
+                for (int i = 0; i < rel.size(); i++) {
+                    StructureTemplate.StructureBlockInfo bi = rel.get(i);
+                    out.add(new StructureTemplate.StructureBlockInfo(offset.offset(bi.pos()), bi.state(), bi.nbt()));
                 }
             }
+            return out;
         }
-    }
 
-    /* =========================================================================
-     * 8. CHUNK MAP: STAGE MICRO-PROFILER + OPTIONAL PARALLEL MAILBOX + CPS METER
-     * ========================================================================= */
-    @Mixin(ChunkMap.class)
-    public abstract static class ChunkMapStageMixin {
-        @Shadow @Final ServerLevel level;
-
-        @Inject(method = "applyStep", at = @At("HEAD"), cancellable = true)
-        private void concorde$profileAndParallelStep(GenerationChunkHolder holder, ChunkStep step,
-                                                     StaticCache2D<GenerationChunkHolder> cache,
-                                                     CallbackInfoReturnable<CompletableFuture<ChunkAccess>> cir) {
-            if (!ConcordeConfig.enabled) return;
-            if (ParallelMailbox.shouldDispatch(step)) {
-                CompletableFuture<ChunkAccess> f =
-                        ParallelMailbox.tryDispatch((ChunkMap) (Object) this, this.level, holder, step, cache);
-                if (f != null) {
-                    cir.setReturnValue(f);
-                    return;
+        public static void storeCachedJigsaw(StructureTemplate tpl, StructurePlaceSettings settings,
+                                             BlockPos offset, boolean absolute,
+                                             ObjectArrayList<StructureTemplate.StructureBlockInfo> list) {
+            if (list == null || settings.getBoundingBox() != null
+                    || !settings.getRotationPivot().equals(BlockPos.ZERO)) return;
+            if (JIGSAW_CACHE.size() > 4096 && !JIGSAW_CACHE.containsKey(tpl)) return;
+            int slot = settings.getRotation().ordinal() * 3 + settings.getMirror().ordinal();
+            if (slot < 0 || slot >= 12) return;
+            ObjectArrayList<StructureTemplate.StructureBlockInfo> rel = new ObjectArrayList<>(list.size());
+            if (!absolute || offset.equals(BlockPos.ZERO)) {
+                rel.addAll(list);
+            } else {
+                for (int i = 0; i < list.size(); i++) {
+                    StructureTemplate.StructureBlockInfo bi = list.get(i);
+                    rel.add(new StructureTemplate.StructureBlockInfo(bi.pos().subtract(offset), bi.state(), bi.nbt()));
                 }
             }
-            if (StageProfiler.enabled()) {
-                StageProfiler.enterStep(step.targetStatus());
-            }
+            AtomicReferenceArray<ObjectArrayList<StructureTemplate.StructureBlockInfo>> table =
+                    JIGSAW_CACHE.computeIfAbsent(tpl, k -> new AtomicReferenceArray<>(12));
+            table.set(slot, rel);
         }
 
-        @Inject(method = "applyStep", at = @At("RETURN"))
-        private void concorde$recordStageTiming(GenerationChunkHolder holder, ChunkStep step,
-                                                StaticCache2D<GenerationChunkHolder> cache,
-                                                CallbackInfoReturnable<CompletableFuture<ChunkAccess>> cir) {
-            if (!ConcordeConfig.enabled) return;
-            ChunkStatus status = step.targetStatus();
-            boolean profile = StageProfiler.enabled();
-            long t0 = profile ? StageProfiler.popEnterNanos() : 0L;
-            boolean isFull = (status == ChunkStatus.FULL);
-            if (!profile && !isFull) return;
-
-            CompletableFuture<ChunkAccess> fut = cir.getReturnValue();
-            if (fut == null) return;
-            if (fut.isDone()) {
-                if (profile && t0 != 0L) StageProfiler.record(status, System.nanoTime() - t0);
-                if (isFull) ConcordeTelemetry.recordFullChunk();
-            } else {
-                fut.whenComplete((c, err) -> {
-                    if (profile && t0 != 0L) StageProfiler.record(status, System.nanoTime() - t0);
-                    if (isFull && err == null) ConcordeTelemetry.recordFullChunk();
-                });
-            }
+        static final class DummyRandom implements RandomSource {
+            static final DummyRandom INSTANCE = new DummyRandom();
+            @Override public RandomSource fork() { return this; }
+            @Override public PositionalRandomFactory forkPositional() { throw new UnsupportedOperationException(); }
+            @Override public void setSeed(long seed) { }
+            @Override public int nextInt() { return 0; }
+            @Override public int nextInt(int bound) { return 0; }
+            @Override public long nextLong() { return 0L; }
+            @Override public boolean nextBoolean() { return false; }
+            @Override public float nextFloat() { return 0.0F; }
+            @Override public double nextDouble() { return 0.0D; }
+            @Override public double nextGaussian() { return 0.0D; }
         }
     }
 }

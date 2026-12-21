@@ -25,7 +25,6 @@ import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeManager;
-import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -136,47 +135,10 @@ public final class FoliosChunkConcordeMixin {
         @Inject(method = "doCreateBiomes", at = @At("HEAD"), cancellable = true)
         private void concorde$fastBiomes(Blender blender, RandomState random, StructureManager structureManager,
                                          ChunkAccess chunk, CallbackInfo ci) {
-            if (!ConcordeConfig.enabled || (!ConcordeConfig.biomeCache && !ConcordeConfig.geoSleepEnabled)) return;
+            if (!ConcordeConfig.enabled || !ConcordeConfig.biomeCache) return;
             if (blender != null && blender != Blender.empty()) return;
-
-            NoiseGeneratorSettings cfg = settings.value();
-            boolean sleeping = false;
-            int crustBottomY = Integer.MIN_VALUE;
-
-            if (ConcordeConfig.geoSleepEnabled && cfg.defaultBlock().is(Blocks.STONE) && chunk.getHeight() > 128) {
-                NoiseChunk fullNc = chunk.getOrCreateNoiseChunk(c -> createNoiseChunk(c, structureManager, blender, random));
-                int minX = chunk.getPos().getMinBlockX();
-                int minZ = chunk.getPos().getMinBlockZ();
-                int[] prelim = NoiseBandEngine.samplePrelimGrid(fullNc, minX, minZ);
-                crustBottomY = GeoSleepEngine.computeCrustBottomY(chunk, NoiseBandEngine.minOf(prelim),
-                        cfg.seaLevel(), cfg.defaultBlock());
-                if (crustBottomY != Integer.MIN_VALUE) {
-                    if (GeoSleepEngine.hasDeepStructure(chunk, structureManager, crustBottomY)) {
-                        GeoSleepEngine.setProtoMeta(chunk, GeoSleepEngine.STATE_EAGER, crustBottomY);
-                        ConcordeTelemetry.geoEagerStructures.increment();
-                    } else if (ConcordeConfig.smartApertures && GeoSleepEngine.hasApertureAtCrust(
-                            cfg.noiseRouter().finalDensity(), minX, minZ, crustBottomY)) {
-                        int deeper = crustBottomY - 16;
-                        if (deeper > chunk.getMinBuildHeight() + 16
-                                && !GeoSleepEngine.hasApertureAtCrust(cfg.noiseRouter().finalDensity(), minX, minZ, deeper)) {
-                            crustBottomY = deeper;
-                            sleeping = true;
-                            GeoSleepEngine.setProtoMeta(chunk, GeoSleepEngine.STATE_SLEEPING, crustBottomY);
-                            ConcordeTelemetry.geoSleepChunks.increment();
-                        } else {
-                            GeoSleepEngine.setProtoMeta(chunk, GeoSleepEngine.STATE_EAGER, crustBottomY);
-                            ConcordeTelemetry.geoEagerApertures.increment();
-                        }
-                    } else {
-                        sleeping = true;
-                        GeoSleepEngine.setProtoMeta(chunk, GeoSleepEngine.STATE_SLEEPING, crustBottomY);
-                        ConcordeTelemetry.geoSleepChunks.increment();
-                    }
-                }
-            }
-
-            ChunkGenerator gen = (ChunkGenerator) (Object) this;
-            NoiseBandEngine.fillBiomesFast(chunk, gen.getBiomeSource(), random.sampler(), sleeping, crustBottomY);
+            NoiseBandEngine.fillBiomesFast(chunk, ((ChunkGenerator) (Object) this).getBiomeSource(),
+                    random.sampler(), false, Integer.MIN_VALUE);
             ci.cancel();
         }
 
@@ -204,17 +166,41 @@ public final class FoliosChunkConcordeMixin {
             int chunkMinZ = chunk.getPos().getMinBlockZ();
             int seaLevel = cfg.seaLevel();
 
-            // Keep full-height NoiseChunk on chunk (never poison SurfaceSystem!)
             NoiseChunk fullNc = chunk.getOrCreateNoiseChunk(c -> createNoiseChunk(c, structureManager, blender, random));
             int[] prelim = NoiseBandEngine.samplePrelimGrid(fullNc, chunkMinX, chunkMinZ);
             int maxPrelim = Math.max(seaLevel, NoiseBandEngine.maxOf(prelim));
 
-            GeoSleepEngine.GeoMeta meta = GeoSleepEngine.getProtoMeta(chunk);
-            boolean sleeping = ConcordeConfig.geoSleepEnabled && meta != null
-                    && meta.state == GeoSleepEngine.STATE_SLEEPING;
-            int crustBottomY = sleeping ? meta.crustBottomY : worldMinY;
+            boolean sleeping = false;
+            int crustBottomY = worldMinY;
+            if (ConcordeConfig.geoSleepEnabled && defaultBlock.is(Blocks.STONE) && chunk.getHeight() > 128) {
+                int candY = GeoSleepEngine.computeCrustBottomY(chunk, NoiseBandEngine.minOf(prelim), seaLevel, defaultBlock);
+                if (candY != Integer.MIN_VALUE) {
+                    if (GeoSleepEngine.hasDeepStructure(chunk, structureManager, candY)) {
+                        GeoSleepEngine.setProtoMeta(chunk, GeoSleepEngine.STATE_EAGER, candY);
+                        ConcordeTelemetry.geoEagerStructures.increment();
+                    } else if (ConcordeConfig.smartApertures && GeoSleepEngine.hasApertureAtCrust(
+                            cfg.noiseRouter().finalDensity(), chunkMinX, chunkMinZ, candY)) {
+                        int deeper = candY - 16;
+                        if (deeper > worldMinY + 16
+                                && !GeoSleepEngine.hasApertureAtCrust(cfg.noiseRouter().finalDensity(), chunkMinX, chunkMinZ, deeper)) {
+                            crustBottomY = deeper;
+                            sleeping = true;
+                            GeoSleepEngine.setProtoMeta(chunk, GeoSleepEngine.STATE_SLEEPING, crustBottomY);
+                            ConcordeTelemetry.geoSleepChunks.increment();
+                        } else {
+                            GeoSleepEngine.setProtoMeta(chunk, GeoSleepEngine.STATE_EAGER, candY);
+                            ConcordeTelemetry.geoEagerApertures.increment();
+                        }
+                    } else {
+                        crustBottomY = candY;
+                        sleeping = true;
+                        GeoSleepEngine.setProtoMeta(chunk, GeoSleepEngine.STATE_SLEEPING, crustBottomY);
+                        ConcordeTelemetry.geoSleepChunks.increment();
+                    }
+                }
+            }
 
-            // Rule #6: strictly pad active noise window by +-1 full cell around crust seam & sky ceiling!
+            // Strictly pad active noise window by +-1 full cell around crust seam & sky ceiling
             int reqMinY = sleeping ? Math.max(worldMinY, crustBottomY - cellH) : worldMinY;
             int reqMaxY = Math.min(worldMaxY, maxPrelim + 16 + cellH);
             NoiseGeneratorSettings bandedCfg = NoiseBandEngine.makeBandedSettings(cfg, reqMinY, reqMaxY);

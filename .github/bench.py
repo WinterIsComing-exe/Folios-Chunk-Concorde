@@ -529,20 +529,32 @@ class ServerSession:
         self.p.stdin.write(cmd + "\n")
         self.p.stdin.flush()
 
-    def wait_for(self, needle, timeout=360):
+    def _dump_and_kill(self,lines):
+        try:
+            os.killpg(os.getpgid(self.p.pid),signal.SIGQUIT)
+            t=time.monotonic()+1.5
+            while time.monotonic()<t:
+                try:
+                    l=self.q.get(timeout=0.2)
+                    if l is None:break
+                    lines.append(l)
+                except queue.Empty:pass
+        except Exception:pass
+        self.kill()
+    def wait_for(self, needle, timeout=150):
         lines = []
         t0 = time.monotonic()
         nl = needle.lower()
         while True:
             rem = timeout - (time.monotonic() - t0)
             if rem <= 0:
-                self.kill()
-                raise TimeoutError(f"Timeout waiting for '{needle}' after {timeout}s\n--- TAIL ---\n"+"".join(lines[-25:]))
+                self._dump_and_kill(lines)
+                raise TimeoutError(f"Timeout waiting for '{needle}' after {timeout}s\n--- TAIL ---\n"+"".join(lines[-120:]))
             try:
                 ln = self.q.get(timeout=rem)
             except queue.Empty:
-                self.kill()
-                raise TimeoutError(f"Timeout waiting for '{needle}' after {timeout}s\n--- TAIL ---\n"+"".join(lines[-25:]))
+                self._dump_and_kill(lines)
+                raise TimeoutError(f"Timeout waiting for '{needle}' after {timeout}s\n--- TAIL ---\n"+"".join(lines[-120:]))
             if ln is None:
                 raise RuntimeError(f"Server exited (EOF) before '{needle}'")
             lines.append(ln)
@@ -612,7 +624,7 @@ def run_one(suite_name, resolved_mods, gc_mode, rep, mode, radius=RADIUS,
     sess = ServerSession(run_dir, log_path)
     try:
         t_boot_0 = time.monotonic()
-        sess.wait_for("Done (", timeout=360)
+        sess.wait_for("Done (", timeout=150)
         boot_s = time.monotonic() - t_boot_0
 
         sess.send("save-all flush")

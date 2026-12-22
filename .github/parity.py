@@ -4,6 +4,7 @@ import os
 import queue
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import threading
@@ -20,6 +21,12 @@ MAX_WORKING = int(os.environ.get("CONCORDE_MAX_WORKING", "50"))
 
 os.makedirs(OUT_DIR, exist_ok=True)
 os.makedirs(WORK_ROOT, exist_ok=True)
+
+DIM_SUBDIR = {
+    "minecraft:overworld": "",
+    "minecraft:the_nether": "DIM-1",
+    "minecraft:the_end": "DIM1",
+}
 
 
 class NbtReader:
@@ -92,6 +99,39 @@ def parse_nbt(buf):
     return r.read_payload(10)
 
 
+def hash_obj(obj):
+    h = hashlib.sha256()
+
+    def feed(v):
+        if v is None:
+            h.update(b"N")
+        elif isinstance(v, bool):
+            h.update(b"T" if v else b"F")
+        elif isinstance(v, int):
+            h.update(b"I" + str(v).encode("ascii") + b";")
+        elif isinstance(v, float):
+            h.update(b"D" + struct.pack(">d", v))
+        elif isinstance(v, str):
+            b = v.encode("utf-8", errors="replace")
+            h.update(b"S" + struct.pack(">I", len(b)) + b)
+        elif isinstance(v, tuple) and len(v) == 2:
+            h.update(v[0].encode("ascii") + struct.pack(">I", len(v[1])) + v[1])
+        elif isinstance(v, list):
+            h.update(b"L" + struct.pack(">I", len(v)))
+            for item in v:
+                feed(item)
+        elif isinstance(v, dict):
+            h.update(b"M" + struct.pack(">I", len(v)))
+            for k in sorted(v.keys()):
+                feed(k)
+                feed(v[k])
+        else:
+            feed(str(v))
+
+    feed(obj)
+    return h.digest()
+
+
 def canon_state(st):
     if isinstance(st, str):
         return st
@@ -135,34 +175,69 @@ def hash_container(container):
     return h.digest()
 
 
+def decompress_payload(comp, payload, region_dir, cx, cz):
+    if comp & 0x80:
+        ext_path = os.path.join(region_dir, f"c.{cx}.{cz}.mcc")
+        if not os.path.isfile(ext_path):
+            raise RuntimeError(f"Missing external chunk file {ext_path}")
+        with open(ext_path, "rb") as ef:
+            payload = ef.read()
+        comp = comp & 0x7F
+    if comp == 2:
+        return zlib.decompress(payload)
+    if comp == 1:
+        return gzip.decompress(payload)
+    if comp == 3:
+        return payload
+    if comp == 4:
+        try:
+            import lz4.block  # type: ignore
+            return lz4.block.decompress(payload)
+        except Exception as e:
+            raise RuntimeError(f"LZ4 compression (id=4) requires python lz4 package: {e}")
+    raise RuntimeError(f"Unsupported compression {comp}")
+
+
 def summarize_chunk(nbt):
     secs = {}
     for sec in nbt.get("sections", []):
         sy = sec.get("Y")
         bs = sec.get("block_states")
         bm = sec.get("biomes")
+        bl = sec.get("BlockLight")
+        sl = sec.get("SkyLight")
         secs[sy] = {
             "bs_hash": hash_container(bs) if bs else b"",
             "bm_hash": hash_container(bm) if bm else b"",
             "bs_raw": bs,
             "bm_raw": bm,
+            "bl_hash": hashlib.sha256(bl[1]).digest() if isinstance(bl, tuple) else b"",
+            "sl_hash": hashlib.sha256(sl[1]).digest() if isinstance(sl, tuple) else b"",
         }
     hms = {}
     for k, v in nbt.get("Heightmaps", {}).items():
         if isinstance(v, tuple) and v[0] == "LA":
             hms[k] = hashlib.sha256(v[1]).digest()
-    return {"sections": secs, "heightmaps": hms}
+    return {
+        "sections": secs,
+        "heightmaps": hms,
+        "is_light_on": nbt.get("isLightOn", 0),
+        "structures_hash": hash_obj(nbt.get("structures")),
+        "be_hash": hash_obj(nbt.get("block_entities")),
+        "tick_hash": hash_obj((nbt.get("block_ticks"), nbt.get("fluid_ticks"), nbt.get("PostProcessing"))),
+    }
 
 
-def read_region_chunks(world_dir, max_chunk_radius):
-    region_dir = os.path.join(world_dir, "region")
+def read_mca_folder(folder_dir, center_cx, center_cz, max_chunk_radius, is_region=True):
     chunks = {}
-    if not os.path.isdir(region_dir):
+    if not os.path.isdir(folder_dir):
         return chunks
-    for fn in sorted(os.listdir(region_dir)):
-        if not re.fullmatch(r"r\.-?\d+\.-?\d+\.mca", fn):
+    for fn in sorted(os.listdir(folder_dir)):
+        m = re.fullmatch(r"r\.(-?\d+)\.(-?\d+)\.mca", fn)
+        if not m:
             continue
-        with open(os.path.join(region_dir, fn), "rb") as f:
+        rx, rz = int(m.group(1)), int(m.group(2))
+        with open(os.path.join(folder_dir, fn), "rb") as f:
             blob = f.read()
         if len(blob) < 8192:
             continue
@@ -176,19 +251,25 @@ def read_region_chunks(world_dir, max_chunk_radius):
             length = struct.unpack_from(">I", blob, off)[0]
             comp = blob[off + 4]
             payload = blob[off + 5:off + 4 + length]
-            if comp == 2:
-                raw = zlib.decompress(payload)
-            elif comp == 1:
-                raw = gzip.decompress(payload)
-            elif comp == 3:
-                raw = payload
-            else:
-                raise RuntimeError(f"Unsupported compression {comp}")
+            lx, lz = idx & 31, idx >> 5
+            cx_est, cz_est = rx * 32 + lx, rz * 32 + lz
+            raw = decompress_payload(comp, payload, folder_dir, cx_est, cz_est)
             nbt = parse_nbt(raw)
-            cx, cz = nbt.get("xPos"), nbt.get("zPos")
-            if cx is not None and cz is not None and abs(cx) <= max_chunk_radius and abs(cz) <= max_chunk_radius:
-                if nbt.get("Status") in ("minecraft:full", "full"):
-                    chunks[(cx, cz)] = summarize_chunk(nbt)
+            if is_region:
+                cx, cz = nbt.get("xPos"), nbt.get("zPos")
+                if cx is None or cz is None:
+                    continue
+                if abs(cx - center_cx) <= max_chunk_radius and abs(cz - center_cz) <= max_chunk_radius:
+                    if nbt.get("Status") in ("minecraft:full", "full"):
+                        chunks[(cx, cz)] = summarize_chunk(nbt)
+            else:
+                pos = nbt.get("Position")
+                if isinstance(pos, tuple) and pos[0] == "IA" and len(pos[1]) == 8:
+                    cx, cz = struct.unpack(">ii", pos[1])
+                else:
+                    cx, cz = cx_est, cz_est
+                if abs(cx - center_cx) <= max_chunk_radius and abs(cz - center_cz) <= max_chunk_radius:
+                    chunks[(cx, cz)] = hash_obj(nbt)
     return chunks
 
 
@@ -198,10 +279,11 @@ def base_props(overrides):
         "profile": "exact",
         "geoSleepEnabled": "false",
         "smartApertures": "false",
-        "protectCaveBiomes": "false",
+        "protectCaveBiomes": "true",
         "turboZeroCarvers": "false",
         "skipPreGenMobSpawns": "false",
         "noiseBanding": "false",
+        "strictIntervalBanding": "false",
         "jaggedGuard": "true",
         "dfCse": "false",
         "wrapShortCircuit": "false",
@@ -211,7 +293,11 @@ def base_props(overrides):
         "fastOre": "false",
         "diskColumns": "false",
         "fastJigsaw": "false",
+        "jigsawLayout": "false",
+        "fastLightSources": "false",
+        "skipDynamicLightBlocks": "true",
         "parallelStages": "false",
+        "parallelSpawn": "false",
         "directNbtSerialize": "false",
         "negativeReadCache": "false",
         "fluidSkip": "false",
@@ -224,11 +310,24 @@ def base_props(overrides):
         "compressionMode": "deflate",
         "deflateLevel": "1",
     }
-    p.update(overrides)
+    if overrides:
+        p.update(overrides)
     return p
 
 
-def run_world(label, with_jar, overrides=None):
+def _kill_proc_group(p):
+    try:
+        os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+    except Exception:
+        try:
+            p.kill()
+        except Exception:
+            pass
+
+
+def run_world(label, with_jar, overrides=None, dimension="minecraft:overworld",
+              center_x=0, center_z=0, radius=None, wakeall=False):
+    rad = RADIUS if radius is None else radius
     run_dir = os.path.join(WORK_ROOT, label)
     if os.path.exists(run_dir):
         shutil.rmtree(run_dir)
@@ -242,7 +341,7 @@ def run_world(label, with_jar, overrides=None):
         cfg_dir = os.path.join(run_dir, "config")
         os.makedirs(cfg_dir, exist_ok=True)
         with open(os.path.join(cfg_dir, "folioschunkconcorde.properties"), "w") as f:
-            for k, v in base_props(overrides or {}).items():
+            for k, v in base_props(overrides).items():
                 f.write(f"{k}={v}\n")
     with open(os.path.join(run_dir, "user_jvm_args.txt"), "w") as f:
         f.write(f"-Xms4G\n-Xmx6G\n-XX:+UseG1GC\n-Dchunky.maxWorkingCount={MAX_WORKING}\n")
@@ -256,6 +355,7 @@ def run_world(label, with_jar, overrides=None):
         stderr=subprocess.STDOUT,
         text=True,
         bufsize=1,
+        start_new_session=True,
     )
     q = queue.Queue()
     threading.Thread(target=lambda: ([q.put(l) for l in p.stdout], q.put(None)), daemon=True).start()
@@ -270,7 +370,7 @@ def run_world(label, with_jar, overrides=None):
         while True:
             rem = lim - (time.monotonic() - t0)
             if rem <= 0:
-                p.kill()
+                _kill_proc_group(p)
                 raise TimeoutError(f"parity[{label}] timeout before '{needle}'")
             ln = q.get(timeout=rem)
             if ln is None:
@@ -278,69 +378,136 @@ def run_world(label, with_jar, overrides=None):
             log_f.write(ln)
             if "preparing crash report" in ln.lower():
                 time.sleep(1)
-                p.kill()
+                _kill_proc_group(p)
                 raise RuntimeError(ln.strip())
             if nl in ln.lower():
                 return
 
     try:
-        print(f"[parity] {label} r={RADIUS}...", flush=True)
+        print(f"[parity] {label} dim={dimension} c=({center_x},{center_z}) r={rad}...", flush=True)
         wait_for("Done (", 300)
-        send("chunky world minecraft:overworld")
+        send(f"chunky world {dimension}")
+        send("chunky pattern region")
         send("chunky shape square")
-        send("chunky center 0 0")
-        send(f"chunky radius {RADIUS}")
+        send(f"chunky center {center_x} {center_z}")
+        send(f"chunky radius {rad}")
         send("chunky start")
         wait_for("task finished", 600)
+        if wakeall and with_jar:
+            send("concorde wakeall")
+            time.sleep(5)
         send("save-all flush")
         wait_for("Saved the game", 120)
         send("stop")
         p.wait(timeout=60)
-        return read_region_chunks(os.path.join(run_dir, "world"), (RADIUS + 15) // 16)
+
+        sub = DIM_SUBDIR.get(dimension, "")
+        world_root = os.path.join(run_dir, "world", sub) if sub else os.path.join(run_dir, "world")
+        ccx, ccz = center_x >> 4, center_z >> 4
+        crad = (rad + 15) // 16
+        return {
+            "region": read_mca_folder(os.path.join(world_root, "region"), ccx, ccz, crad, True),
+            "entities": read_mca_folder(os.path.join(world_root, "entities"), ccx, ccz, crad, False),
+            "poi": read_mca_folder(os.path.join(world_root, "poi"), ccx, ccz, crad, False),
+        }
     finally:
         if p.poll() is None:
-            p.kill()
+            _kill_proc_group(p)
         log_f.close()
         shutil.rmtree(run_dir, ignore_errors=True)
 
 
-def compare(ref, test):
+def compare(ref_bundle, test_bundle):
+    ref = ref_bundle["region"] if "region" in ref_bundle else ref_bundle
+    test = test_bundle["region"] if "region" in test_bundle else test_bundle
     common = sorted(set(ref) & set(test))
     missing = len(set(ref) ^ set(test))
     blk_chunks = blk_total = bio_chunks = bio_total = hm_chunks = 0
+    light_chunks = struct_chunks = be_chunks = tick_chunks = 0
     first = "—"
     for pos in common:
         ca, cb = ref[pos], test[pos]
         if ca["heightmaps"] != cb["heightmaps"]:
             hm_chunks += 1
-        cb_d = cbm_d = False
+        if ca["is_light_on"] != cb["is_light_on"]:
+            light_chunks += 1
+        if ca["structures_hash"] != cb["structures_hash"]:
+            struct_chunks += 1
+        if ca["be_hash"] != cb["be_hash"]:
+            be_chunks += 1
+        if ca["tick_hash"] != cb["tick_hash"]:
+            tick_chunks += 1
+
+        cb_d = cbm_d = cl_d = False
         for sy in sorted(set(ca["sections"]) | set(cb["sections"])):
             sa, sb = ca["sections"].get(sy), cb["sections"].get(sy)
             if not sa or not sb:
                 cb_d = True
+                blk_total += 1
+                if first == "—":
+                    first = f"`{pos} sec={sy} missing_section`"
                 continue
-            if sa["bs_hash"] != sb["bs_hash"] and sa["bs_raw"] and sb["bs_raw"]:
-                da = decode_palette(sa["bs_raw"], 4, 4096)
-                db = decode_palette(sb["bs_raw"], 4, 4096)
-                for i in range(4096):
-                    if da[i] != db[i]:
-                        cb_d = True
-                        blk_total += 1
-                        if first == "—":
-                            x, z, y = i & 15, (i >> 4) & 15, (sy << 4) + (i >> 8)
-                            first = f"`{pos} ({x},{y},{z}) {da[i]}→{db[i]}`"
-            if sa["bm_hash"] != sb["bm_hash"] and sa["bm_raw"] and sb["bm_raw"]:
-                da = decode_palette(sa["bm_raw"], 1, 64)
-                db = decode_palette(sb["bm_raw"], 1, 64)
-                for i in range(64):
-                    if da[i] != db[i]:
-                        cbm_d = True
-                        bio_total += 1
+            if sa["bl_hash"] != sb["bl_hash"] or sa["sl_hash"] != sb["sl_hash"]:
+                cl_d = True
+            if sa["bs_hash"] != sb["bs_hash"]:
+                if not sa["bs_raw"] or not sb["bs_raw"]:
+                    cb_d = True
+                    blk_total += 1
+                    if first == "—":
+                        first = f"`{pos} sec={sy} one_sided_bs`"
+                else:
+                    da = decode_palette(sa["bs_raw"], 4, 4096)
+                    db = decode_palette(sb["bs_raw"], 4, 4096)
+                    for i in range(4096):
+                        if da[i] != db[i]:
+                            cb_d = True
+                            blk_total += 1
+                            if first == "—":
+                                x, z, y = i & 15, (i >> 4) & 15, (sy << 4) + (i >> 8)
+                                first = f"`{pos} ({x},{y},{z}) {da[i]}→{db[i]}`"
+            if sa["bm_hash"] != sb["bm_hash"]:
+                if not sa["bm_raw"] or not sb["bm_raw"]:
+                    cbm_d = True
+                    bio_total += 1
+                else:
+                    da = decode_palette(sa["bm_raw"], 1, 64)
+                    db = decode_palette(sb["bm_raw"], 1, 64)
+                    for i in range(64):
+                        if da[i] != db[i]:
+                            cbm_d = True
+                            bio_total += 1
         if cb_d:
             blk_chunks += 1
         if cbm_d:
             bio_chunks += 1
-    return len(common), missing, blk_total, blk_chunks, bio_total, bio_chunks, hm_chunks, first
+        if cl_d:
+            light_chunks += 1
+
+    ent_diffs = 0
+    poi_diffs = 0
+    if "entities" in ref_bundle and "entities" in test_bundle:
+        ra, ta = ref_bundle["entities"], test_bundle["entities"]
+        ent_diffs = sum(1 for k in (set(ra) | set(ta)) if ra.get(k) != ta.get(k))
+    if "poi" in ref_bundle and "poi" in test_bundle:
+        ra, ta = ref_bundle["poi"], test_bundle["poi"]
+        poi_diffs = sum(1 for k in (set(ra) | set(ta)) if ra.get(k) != ta.get(k))
+
+    return {
+        "chunks": len(common),
+        "miss": missing,
+        "blk_total": blk_total,
+        "blk_chunks": blk_chunks,
+        "bio_total": bio_total,
+        "bio_chunks": bio_chunks,
+        "hm_chunks": hm_chunks,
+        "light_chunks": light_chunks,
+        "struct_chunks": struct_chunks,
+        "be_chunks": be_chunks,
+        "tick_chunks": tick_chunks,
+        "ent_diffs": ent_diffs,
+        "poi_diffs": poi_diffs,
+        "first": first,
+    }
 
 
 def main():
@@ -353,18 +520,23 @@ def main():
         ("only_surface", True, {"surfaceCompiler": "true"}),
         ("only_placement", True, {"placementStreams": "true"}),
         ("only_fastOre", True, {"fastOre": "true"}),
-        ("only_io_nbt_jig", True, {"directNbtSerialize": "true", "fastJigsaw": "true", "baseHeightCache": "true"}),
+        ("only_fastLight", True, {"fastLightSources": "true"}),
+        ("only_io_nbt_jig", True, {"directNbtSerialize": "true", "fastJigsaw": "true", "jigsawLayout": "true", "baseHeightCache": "true"}),
     ]
-
+    exp_chunks = (2 * ((RADIUS + 15) // 16) + 1) ** 2
     lines = [
-        f"## Parity Bisect vs `vanilla_ref` (`r={RADIUS}`, `81` chunks)\n",
-        "| Case | Chunks (miss) | Block Diffs (chunks) | Biome Diffs | HM Diffs | First Diff |\n",
-        "|---|---:|---:|---:|---:|---|\n",
+        f"## Parity Bisect vs `vanilla_ref` (`r={RADIUS}`, ~`{exp_chunks}` chunks)\n",
+        "| Case | Chunks (miss) | Blk (c) | Bio (c) | HM | Light | Struct | BE | Tick | Ent | POI | First Diff |\n",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|\n",
     ]
     for label, with_jar, ov in cases:
         got = run_world(label, with_jar, ov)
-        n, miss, bt, bc, bmt, bmc, hmc, first = compare(ref, got)
-        lines.append(f"| **{label}** | {n} ({miss}) | {bt} ({bc}) | {bmt} ({bmc}) | {hmc} | {first} |\n")
+        d = compare(ref, got)
+        lines.append(
+            f"| **{label}** | {d['chunks']} ({d['miss']}) | {d['blk_total']} ({d['blk_chunks']}) | "
+            f"{d['bio_total']} ({d['bio_chunks']}) | {d['hm_chunks']} | {d['light_chunks']} | "
+            f"{d['struct_chunks']} | {d['be_chunks']} | {d['tick_chunks']} | {d['ent_diffs']} | {d['poi_diffs']} | {d['first']} |\n"
+        )
 
     md = "".join(lines)
     with open(os.path.join(OUT_DIR, "parity_report.txt"), "w") as f:

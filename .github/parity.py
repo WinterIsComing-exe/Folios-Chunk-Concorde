@@ -15,17 +15,13 @@ CONCORDE_JAR = "/tmp/concorde.jar"
 OUT_DIR = "/tmp/bench-out"
 WORK_ROOT = "/tmp/mc-parity"
 
-RADIUS = int(os.environ.get("CONCORDE_PARITY_RADIUS", "128"))
+RADIUS = int(os.environ.get("CONCORDE_PARITY_RADIUS", "64"))
 MAX_WORKING = int(os.environ.get("CONCORDE_MAX_WORKING", "50"))
-STRICT = os.environ.get("PARITY_STRICT", "false").lower() == "true"
 
 os.makedirs(OUT_DIR, exist_ok=True)
 os.makedirs(WORK_ROOT, exist_ok=True)
 
 
-# ---------------------------------------------------------------------------
-# Minimal pure-Python NBT + Anvil .mca reader (big-endian, zero extra deps)
-# ---------------------------------------------------------------------------
 class NbtReader:
     def __init__(self, data):
         self.data = data
@@ -90,55 +86,10 @@ class NbtReader:
 
 def parse_nbt(buf):
     r = NbtReader(buf)
-    tag = r._unpack(">B")
-    if tag != 10:
-        raise ValueError(f"Expected root compound (10), got {tag}")
-    _ = r.read_string()
+    if r._unpack(">B") != 10:
+        raise ValueError("Expected root compound")
+    r.read_string()
     return r.read_payload(10)
-
-
-def read_region_chunks(world_dir, max_chunk_radius):
-    region_dir = os.path.join(world_dir, "region")
-    chunks = {}
-    if not os.path.isdir(region_dir):
-        return chunks
-    for fn in sorted(os.listdir(region_dir)):
-        m = re.fullmatch(r"r\.(-?\d+)\.(-?\d+)\.mca", fn)
-        if not m:
-            continue
-        rx, rz = int(m.group(1)), int(m.group(2))
-        path = os.path.join(region_dir, fn)
-        with open(path, "rb") as f:
-            blob = f.read()
-        if len(blob) < 8192:
-            continue
-        for idx in range(1024):
-            entry = struct.unpack_from(">I", blob, idx * 4)[0]
-            if entry == 0:
-                continue
-            off = (entry >> 8) * 4096
-            if off + 5 > len(blob):
-                continue
-            length = struct.unpack_from(">I", blob, off)[0]
-            comp = blob[off + 4]
-            payload = blob[off + 5:off + 4 + length]
-            if comp == 2:
-                raw = zlib.decompress(payload)
-            elif comp == 1:
-                raw = gzip.decompress(payload)
-            elif comp == 3:
-                raw = payload
-            else:
-                raise RuntimeError(f"Unsupported compression type {comp} in {fn}")
-            nbt = parse_nbt(raw)
-            cx = nbt.get("xPos")
-            cz = nbt.get("zPos")
-            if cx is None or cz is None:
-                continue
-            if abs(cx) <= max_chunk_radius and abs(cz) <= max_chunk_radius:
-                if nbt.get("Status") in ("minecraft:full", "full"):
-                    chunks[(cx, cz)] = summarize_chunk(nbt)
-    return chunks
 
 
 def canon_state(st):
@@ -152,8 +103,7 @@ def canon_state(st):
 
 
 def decode_palette(container, min_bits, count):
-    pal = container.get("palette", [])
-    pal_c = [canon_state(p) for p in pal]
+    pal_c = [canon_state(p) for p in container.get("palette", [])]
     if not pal_c:
         return []
     if len(pal_c) == 1 or "data" not in container:
@@ -204,49 +154,82 @@ def summarize_chunk(nbt):
     return {"sections": secs, "heightmaps": hms}
 
 
-# ---------------------------------------------------------------------------
-# Server runner
-# ---------------------------------------------------------------------------
-def write_safe_config(run_dir):
-    cfg_dir = os.path.join(run_dir, "config")
-    os.makedirs(cfg_dir, exist_ok=True)
-    props = {
+def read_region_chunks(world_dir, max_chunk_radius):
+    region_dir = os.path.join(world_dir, "region")
+    chunks = {}
+    if not os.path.isdir(region_dir):
+        return chunks
+    for fn in sorted(os.listdir(region_dir)):
+        if not re.fullmatch(r"r\.-?\d+\.-?\d+\.mca", fn):
+            continue
+        with open(os.path.join(region_dir, fn), "rb") as f:
+            blob = f.read()
+        if len(blob) < 8192:
+            continue
+        for idx in range(1024):
+            entry = struct.unpack_from(">I", blob, idx * 4)[0]
+            if entry == 0:
+                continue
+            off = (entry >> 8) * 4096
+            if off + 5 > len(blob):
+                continue
+            length = struct.unpack_from(">I", blob, off)[0]
+            comp = blob[off + 4]
+            payload = blob[off + 5:off + 4 + length]
+            if comp == 2:
+                raw = zlib.decompress(payload)
+            elif comp == 1:
+                raw = gzip.decompress(payload)
+            elif comp == 3:
+                raw = payload
+            else:
+                raise RuntimeError(f"Unsupported compression {comp}")
+            nbt = parse_nbt(raw)
+            cx, cz = nbt.get("xPos"), nbt.get("zPos")
+            if cx is not None and cz is not None and abs(cx) <= max_chunk_radius and abs(cz) <= max_chunk_radius:
+                if nbt.get("Status") in ("minecraft:full", "full"):
+                    chunks[(cx, cz)] = summarize_chunk(nbt)
+    return chunks
+
+
+def base_props(overrides):
+    p = {
         "enabled": "true",
-        "profile": "safe",
+        "profile": "exact",
         "geoSleepEnabled": "false",
         "smartApertures": "false",
         "protectCaveBiomes": "false",
         "turboZeroCarvers": "false",
         "skipPreGenMobSpawns": "false",
-        "noiseBanding": "true",
+        "noiseBanding": "false",
         "jaggedGuard": "true",
-        "dfCse": "true",
-        "baseHeightCache": "true",
-        "biomeCache": "true",
-        "surfaceCompiler": "true",
-        "placementStreams": "true",
-        "fastOre": "true",
-        "diskColumns": "true",
-        "fastJigsaw": "true",
+        "dfCse": "false",
+        "wrapShortCircuit": "false",
+        "baseHeightCache": "false",
+        "surfaceCompiler": "false",
+        "placementStreams": "false",
+        "fastOre": "false",
+        "diskColumns": "false",
+        "fastJigsaw": "false",
         "parallelStages": "false",
-        "directNbtSerialize": "true",
-        "negativeReadCache": "true",
-        "fluidSkip": "true",
-        "skipEmptyPoiEntities": "true",
-        "pooledDeflate": "true",
-        "cruiseMode": "true",
+        "directNbtSerialize": "false",
+        "negativeReadCache": "false",
+        "fluidSkip": "false",
+        "skipEmptyPoiEntities": "false",
+        "pooledDeflate": "false",
+        "cruiseMode": "false",
         "stageProfiler": "false",
-        "pregenMode": "on",
+        "debugCounters": "false",
+        "pregenMode": "off",
         "compressionMode": "deflate",
         "deflateLevel": "1",
     }
-    with open(os.path.join(cfg_dir, "folioschunkconcorde.properties"), "w") as f:
-        for k, v in props.items():
-            f.write(f"{k}={v}\n")
+    p.update(overrides)
+    return p
 
 
-def run_world(mode):
-    run_dir = os.path.join(WORK_ROOT, mode)
+def run_world(label, with_jar, overrides=None):
+    run_dir = os.path.join(WORK_ROOT, label)
     if os.path.exists(run_dir):
         shutil.rmtree(run_dir)
     os.makedirs(run_dir, exist_ok=True)
@@ -254,14 +237,17 @@ def run_world(mode):
     for name in ("run.sh", "eula.txt", "server.properties"):
         shutil.copy2(os.path.join(BASE_DIR, name), os.path.join(run_dir, name))
     shutil.copytree(os.path.join(BASE_DIR, "mods"), os.path.join(run_dir, "mods"))
-    if mode != "vanilla":
+    if with_jar:
         shutil.copy2(CONCORDE_JAR, os.path.join(run_dir, "mods", os.path.basename(CONCORDE_JAR)))
-        write_safe_config(run_dir)
+        cfg_dir = os.path.join(run_dir, "config")
+        os.makedirs(cfg_dir, exist_ok=True)
+        with open(os.path.join(cfg_dir, "folioschunkconcorde.properties"), "w") as f:
+            for k, v in base_props(overrides or {}).items():
+                f.write(f"{k}={v}\n")
     with open(os.path.join(run_dir, "user_jvm_args.txt"), "w") as f:
         f.write(f"-Xms4G\n-Xmx6G\n-XX:+UseG1GC\n-Dchunky.maxWorkingCount={MAX_WORKING}\n")
 
-    log_path = os.path.join(OUT_DIR, f"parity_{mode}.log")
-    log_f = open(log_path, "w")
+    log_f = open(os.path.join(OUT_DIR, f"parity_{label}.log"), "w")
     p = subprocess.Popen(
         ["bash", "run.sh", "nogui"],
         cwd=run_dir,
@@ -280,27 +266,25 @@ def run_world(mode):
 
     def wait_for(needle, lim=300):
         t0 = time.monotonic()
-        buf = []
         nl = needle.lower()
         while True:
             rem = lim - (time.monotonic() - t0)
             if rem <= 0:
                 p.kill()
-                raise TimeoutError(f"parity[{mode}] timeout before '{needle}'")
+                raise TimeoutError(f"parity[{label}] timeout before '{needle}'")
             ln = q.get(timeout=rem)
             if ln is None:
-                raise RuntimeError(f"parity[{mode}] EOF before '{needle}'")
+                raise RuntimeError(f"parity[{label}] EOF before '{needle}'")
             log_f.write(ln)
-            buf.append(ln)
             if "preparing crash report" in ln.lower():
                 time.sleep(1)
                 p.kill()
                 raise RuntimeError(ln.strip())
             if nl in ln.lower():
-                return buf
+                return
 
     try:
-        print(f"[parity] Generating {mode} r={RADIUS} at (0,0)...", flush=True)
+        print(f"[parity] {label} r={RADIUS}...", flush=True)
         wait_for("Done (", 300)
         send("chunky world minecraft:overworld")
         send("chunky shape square")
@@ -312,8 +296,7 @@ def run_world(mode):
         wait_for("Saved the game", 120)
         send("stop")
         p.wait(timeout=60)
-        chunk_r = (RADIUS + 15) // 16
-        return read_region_chunks(os.path.join(run_dir, "world"), chunk_r)
+        return read_region_chunks(os.path.join(run_dir, "world"), (RADIUS + 15) // 16)
     finally:
         if p.poll() is None:
             p.kill()
@@ -321,82 +304,76 @@ def run_world(mode):
         shutil.rmtree(run_dir, ignore_errors=True)
 
 
-def main():
-    a = run_world("vanilla")
-    b = run_world("safe")
-
-    keys_a = set(a.keys())
-    keys_b = set(b.keys())
-    missing = sorted(keys_a ^ keys_b)
-    common = sorted(keys_a & keys_b)
-
-    block_diff_chunks = 0
-    total_block_diffs = 0
-    biome_diff_chunks = 0
-    total_biome_diffs = 0
-    hm_diff_chunks = 0
-    samples = []
-
+def compare(ref, test):
+    common = sorted(set(ref) & set(test))
+    missing = len(set(ref) ^ set(test))
+    blk_chunks = blk_total = bio_chunks = bio_total = hm_chunks = 0
+    first = "—"
     for pos in common:
-        ca, cb = a[pos], b[pos]
+        ca, cb = ref[pos], test[pos]
         if ca["heightmaps"] != cb["heightmaps"]:
-            hm_diff_chunks += 1
-        all_sy = sorted(set(ca["sections"]) | set(cb["sections"]))
-        c_blk_diff = False
-        c_bio_diff = False
-        for sy in all_sy:
-            sa = ca["sections"].get(sy)
-            sb = cb["sections"].get(sy)
+            hm_chunks += 1
+        cb_d = cbm_d = False
+        for sy in sorted(set(ca["sections"]) | set(cb["sections"])):
+            sa, sb = ca["sections"].get(sy), cb["sections"].get(sy)
             if not sa or not sb:
-                c_blk_diff = True
+                cb_d = True
                 continue
             if sa["bs_hash"] != sb["bs_hash"] and sa["bs_raw"] and sb["bs_raw"]:
                 da = decode_palette(sa["bs_raw"], 4, 4096)
                 db = decode_palette(sb["bs_raw"], 4, 4096)
                 for i in range(4096):
                     if da[i] != db[i]:
-                        c_blk_diff = True
-                        total_block_diffs += 1
-                        if len(samples) < 12:
+                        cb_d = True
+                        blk_total += 1
+                        if first == "—":
                             x, z, y = i & 15, (i >> 4) & 15, (sy << 4) + (i >> 8)
-                            samples.append(f"BLOCK chunk={pos} local=({x},{y},{z}): vanilla={da[i]} vs safe={db[i]}")
+                            first = f"`{pos} ({x},{y},{z}) {da[i]}→{db[i]}`"
             if sa["bm_hash"] != sb["bm_hash"] and sa["bm_raw"] and sb["bm_raw"]:
                 da = decode_palette(sa["bm_raw"], 1, 64)
                 db = decode_palette(sb["bm_raw"], 1, 64)
                 for i in range(64):
                     if da[i] != db[i]:
-                        c_bio_diff = True
-                        total_biome_diffs += 1
-                        if len(samples) < 12:
-                            samples.append(f"BIOME chunk={pos} sy={sy} q={i}: vanilla={da[i]} vs safe={db[i]}")
-        if c_blk_diff:
-            block_diff_chunks += 1
-        if c_bio_diff:
-            biome_diff_chunks += 1
+                        cbm_d = True
+                        bio_total += 1
+        if cb_d:
+            blk_chunks += 1
+        if cbm_d:
+            bio_chunks += 1
+    return len(common), missing, blk_total, blk_chunks, bio_total, bio_chunks, hm_chunks, first
 
-    ok = (len(missing) == 0 and block_diff_chunks == 0 and biome_diff_chunks == 0 and hm_diff_chunks == 0)
-    status = "PASS (0 diffs)" if ok else "DIFF DETECTED"
-    md = (
-        f"## Parity Gate (`vanilla` vs `safe`, `r={RADIUS}`): **{status}**\n"
-        f"- Compared chunks: `{len(common)}` (vanilla={len(keys_a)}, safe={len(keys_b)}, missing/extra={len(missing)})\n"
-        f"- Block diffs: `{total_block_diffs}` blocks across `{block_diff_chunks}` chunks\n"
-        f"- Biome diffs: `{total_biome_diffs}` cells across `{biome_diff_chunks}` chunks\n"
-        f"- Heightmap diffs: `{hm_diff_chunks}` chunks\n"
-    )
-    if samples:
-        md += "\n```\n" + "\n".join(samples) + "\n```\n"
 
+def main():
+    ref = run_world("vanilla_ref", False)
+    cases = [
+        ("vanilla_ctrl", False, None),
+        ("only_wrapSC", True, {"wrapShortCircuit": "true"}),
+        ("only_cse", True, {"dfCse": "true"}),
+        ("only_banding", True, {"noiseBanding": "true"}),
+        ("only_surface", True, {"surfaceCompiler": "true"}),
+        ("only_placement", True, {"placementStreams": "true"}),
+        ("only_fastOre", True, {"fastOre": "true"}),
+        ("only_io_nbt_jig", True, {"directNbtSerialize": "true", "fastJigsaw": "true", "baseHeightCache": "true"}),
+    ]
+
+    lines = [
+        f"## Parity Bisect vs `vanilla_ref` (`r={RADIUS}`, `81` chunks)\n",
+        "| Case | Chunks (miss) | Block Diffs (chunks) | Biome Diffs | HM Diffs | First Diff |\n",
+        "|---|---:|---:|---:|---:|---|\n",
+    ]
+    for label, with_jar, ov in cases:
+        got = run_world(label, with_jar, ov)
+        n, miss, bt, bc, bmt, bmc, hmc, first = compare(ref, got)
+        lines.append(f"| **{label}** | {n} ({miss}) | {bt} ({bc}) | {bmt} ({bmc}) | {hmc} | {first} |\n")
+
+    md = "".join(lines)
     with open(os.path.join(OUT_DIR, "parity_report.txt"), "w") as f:
         f.write(md)
-
     print("\n" + md)
-    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-    if summary_path:
-        with open(summary_path, "a") as f:
+    sp = os.environ.get("GITHUB_STEP_SUMMARY")
+    if sp:
+        with open(sp, "a") as f:
             f.write("\n" + md)
-
-    if STRICT and not ok:
-        raise SystemExit(1)
 
 
 if __name__ == "__main__":

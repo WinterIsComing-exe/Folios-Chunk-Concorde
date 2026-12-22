@@ -24,7 +24,6 @@
     "FoliosChunkConcordeMixin$NoiseGenBaseHeightMixin",
     "FoliosChunkConcordeMixin$NoiseGenDoFillMixin",
     "FoliosChunkConcordeMixin$NoiseGenMobsMixin",
-    "FoliosChunkConcordeMixin$AquiferMixin",
     "FoliosChunkConcordeMixin$ChunkGenDecorMixin",
     "FoliosChunkConcordeMixin$SurfaceSystemMixin",
     "FoliosChunkConcordeMixin$PlacedFeatureMixin",

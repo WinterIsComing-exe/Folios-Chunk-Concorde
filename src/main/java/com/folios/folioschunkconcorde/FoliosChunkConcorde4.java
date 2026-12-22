@@ -22,12 +22,12 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Lean Pure-JVM Density Graph & BaseHeight Engine (Concorde v5.0-P1).
+ * Pure-JVM Density Graph & BaseHeight Engine (Concorde v6.0.0).
  *
- *  - Zero-lock RandomStateDuck storage (eliminates synchronized WeakHashMap contention).
+ *  - Zero-lock RandomStateDuck storage (safe (Object) casts for final RandomState).
  *  - Memoized structural CSE + immutable identity-set pureNodes for O(1) NoiseChunk.wrap
  *    short-circuiting (skips cloning, deep record hashCode(), and spline re-validation).
- *  - 4096-slot (2-way associative) per-thread BaseHeightCache keyed by duck genId.
+ *  - Tracks pureCount for diagnostics; 4096-slot 2-way associative BaseHeightCache.
  */
 public final class FoliosChunkConcorde4 {
     private FoliosChunkConcorde4() { }
@@ -39,9 +39,14 @@ public final class FoliosChunkConcorde4 {
     }
 
     private static final AtomicInteger NEXT_GEN_ID = new AtomicInteger(1);
+    private static volatile int LAST_PURE_COUNT = 0;
 
     public static int nextGenId() {
         return NEXT_GEN_ID.getAndIncrement();
+    }
+
+    public static int lastPureCount() {
+        return LAST_PURE_COUNT;
     }
 
     /* =========================================================================
@@ -209,6 +214,7 @@ public final class FoliosChunkConcorde4 {
                 if (base == null) return null;
                 RouterProfile compiled = compileRouter(base, cfgVer);
                 duck.concorde$setProfile(compiled);
+                if (compiled.pureCount > LAST_PURE_COUNT) LAST_PURE_COUNT = compiled.pureCount;
                 return compiled;
             } finally {
                 TL_COMPILING.set(Boolean.FALSE);
@@ -219,7 +225,8 @@ public final class FoliosChunkConcorde4 {
 
     public static Set<DensityFunction> pureNodesOf(RandomState rs) {
         if (!ConcordeConfig.enabled || !ConcordeConfig.wrapShortCircuit || rs == null) return null;
-        RouterProfile p = ((Object) rs instanceof RandomStateDuck duck) ? duck.concorde$getProfile() : getOrCompile(rs);
+        RouterProfile p = ((Object) rs instanceof RandomStateDuck duck)
+                ? duck.concorde$getProfile() : getOrCompile(rs);
         if (p == null || p.configVersion != ConcordeConfig.configVersion) {
             p = getOrCompile(rs);
         }
@@ -227,7 +234,7 @@ public final class FoliosChunkConcorde4 {
     }
 
     public static void clearCaches() {
-        // Duck fields self-invalidate on ConcordeConfig.configVersion bump.
+        LAST_PURE_COUNT = 0;
     }
 
     private static RouterProfile compileRouter(NoiseRouter base, int cfgVer) {
@@ -401,10 +408,6 @@ public final class FoliosChunkConcorde4 {
         return FLAG_OPAQUE | FLAG_CHUNK_BOUND;
     }
 
-    /**
-     * Tight initial upper bound paired with NoiseGenDoFillMixin's top-plane spire
-     * sentinel extension (guarantees zero clipped Tectonic/Terralith peaks).
-     */
     public static int initialUpperY(RandomState rs, int maxPrelim, int cellH, int worldMaxY) {
         if (!ConcordeConfig.jaggedGuard) {
             return Math.min(worldMaxY, maxPrelim + 16 + cellH);

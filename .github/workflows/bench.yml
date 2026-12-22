@@ -2,10 +2,39 @@ name: Bench
 on:
   workflow_dispatch:
     inputs:
+      preset:
+        description: "Modpack preset (full_overnight_suite runs 7 packs sequentially)"
+        type: choice
+        default: "terratonic"
+        options:
+          - custom
+          - vanilla_only
+          - terratonic
+          - biomes_o_plenty
+          - mega_structures
+          - caves_and_biomes
+          - full_overnight_suite
+      perf_stack:
+        description: "[perf] Companion stack (ignored for full_overnight_suite)"
+        type: choice
+        default: "none"
+        options:
+          - none
+          - scalablelux
+          - lithium
+          - noisiumed
+          - c2me
+          - sl_lithium
+          - noisiumed_sl_lithium
+          - c2me_sl_lithium
       radius:
         description: "Chunky radius (blocks)"
         type: string
         default: "400"
+      reps:
+        description: "Repetitions per mode (interleaved)"
+        type: string
+        default: "1"
       gc:
         description: "GC configuration"
         type: choice
@@ -18,27 +47,83 @@ on:
         description: "Chunky maxWorkingCount"
         type: string
         default: "50"
-      with_scalablelux:
-        description: "Include ScalableLux companion"
-        type: boolean
-        default: false
+      modes:
+        description: "Modes (vanilla,off,exact,safe,safe_dag,geosleep,turbo)"
+        type: string
+        default: "vanilla,safe,safe_dag,geosleep,turbo"
       run_parity:
-        description: "Run vanilla vs safe .mca parity gate (r=128)"
+        description: "Run .mca parity check per suite"
         type: boolean
         default: true
-      modes:
-        description: "Comma-separated modes"
-        type: string
-        default: "vanilla,off,safe,geosleep"
-      reps:
-        description: "Repetitions per mode (interleaved)"
-        type: string
-        default: "1"
+      run_ablation:
+        description: "Run single-module ablation (exact +/- CPS per module)"
+        type: boolean
+        default: false
+      run_stage_profile:
+        description: "Run separate StageProfiler diagnostic pass (does not skew CPS)"
+        type: boolean
+        default: false
+      mod_terralith:
+        description: "[custom] Terralith (+Lithostitched)"
+        type: boolean
+        default: true
+      mod_tectonic:
+        description: "[custom] Tectonic (+Lithostitched)"
+        type: boolean
+        default: true
+      mod_bop:
+        description: "[custom] Biomes O' Plenty (+GlitchCore +TerraBlender)"
+        type: boolean
+        default: false
+      mod_bwg:
+        description: "[custom] Oh The Biomes We've Gone (+TerraBlender +deps)"
+        type: boolean
+        default: false
+      mod_regions_unexplored:
+        description: "[custom] Regions Unexplored (+Lithostitched)"
+        type: boolean
+        default: false
+      mod_natures_spirit:
+        description: "[custom] Nature's Spirit (+Lithostitched/+TerraBlender)"
+        type: boolean
+        default: false
+      mod_wwoo:
+        description: "[custom] William Wythers' Overhauled Overworld"
+        type: boolean
+        default: false
+      mod_geophilic:
+        description: "[custom] Geophilic"
+        type: boolean
+        default: false
+      mod_ctov:
+        description: "[custom] ChoiceTheorem's Overhauled Village (+Lithostitched)"
+        type: boolean
+        default: false
+      mod_towns_towers:
+        description: "[custom] Towns and Towers (+CristelLib)"
+        type: boolean
+        default: false
+      mod_wda:
+        description: "[custom] When Dungeons Arise"
+        type: boolean
+        default: false
+      mod_repurposed:
+        description: "[custom] Repurposed Structures"
+        type: boolean
+        default: false
+      mod_dnt:
+        description: "[custom] Dungeons and Taverns"
+        type: boolean
+        default: false
+      mod_better_caves:
+        description: "[custom] YUNG's Better Caves (+YUNG's API)"
+        type: boolean
+        default: false
 
 jobs:
   bench:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -60,74 +145,24 @@ jobs:
       - name: Build Concorde jar
         run: ./gradlew build
 
-      - name: Cache NeoForge installer and test mods
+      - name: Cache NeoForge installer and Modrinth jars
         uses: actions/cache@v4
         with:
           path: /tmp/mc-cache
-          key: mc-1.21.1-nf-21.1.268-sl-${{ inputs.with_scalablelux }}-v1
+          key: mc-1.21.1-nf-21.1.268-worldgen-lab-v2
 
-      - name: Prepare clean base MC server
-        env:
-          WITH_SL: ${{ inputs.with_scalablelux }}
+      - name: Install clean NeoForge base server (no mods)
         run: |
           set -euo pipefail
-          mkdir -p /tmp/mc-cache/mods /tmp/mc-base/mods /tmp/bench-out
+          mkdir -p /tmp/mc-cache/jars /tmp/mc-base-nf/mods /tmp/bench-out
           if [ ! -f /tmp/mc-cache/neoforge-21.1.268-installer.jar ]; then
             curl -sSLo /tmp/mc-cache/neoforge-21.1.268-installer.jar \
               https://maven.neoforged.net/releases/net/neoforged/neoforge/21.1.268/neoforge-21.1.268-installer.jar
           fi
-
-          python3 - <<'PY'
-          import hashlib, json, os, urllib.parse, urllib.request
-          CACHE = "/tmp/mc-cache"
-          MODS_DIR = os.path.join(CACHE, "mods")
-          MANIFEST = os.path.join(CACHE, "mods_manifest.txt")
-          H = {"User-Agent": "concorde-ci/5.0"}
-          slugs = ["terralith", "lithostitched", "terrablender", "tectonic", "chunky"]
-          if os.environ.get("WITH_SL", "false").lower() == "true":
-              slugs.append("scalablelux")
-
-          if os.path.isfile(MANIFEST) and all(
-              os.path.isfile(os.path.join(MODS_DIR, line.split("\t")[2]))
-              for line in open(MANIFEST) if line.strip() and not line.startswith("#")
-          ):
-              print("Using cached mods manifest:")
-              print(open(MANIFEST).read())
-              raise SystemExit(0)
-
-          for f in os.listdir(MODS_DIR):
-              if f.endswith(".jar"):
-                  os.remove(os.path.join(MODS_DIR, f))
-
-          loaders = urllib.parse.quote('["neoforge"]')
-          gvs = urllib.parse.quote('["1.21.1"]')
-          lines = ["# slug\tversion\tfilename\tsha256"]
-          for slug in slugs:
-              url = f"https://api.modrinth.com/v2/project/{slug}/version?loaders={loaders}&game_versions={gvs}"
-              req = urllib.request.Request(url, headers=H)
-              versions = json.loads(urllib.request.urlopen(req, timeout=30).read())
-              if not versions:
-                  raise RuntimeError(f"No 1.21.1 neoforge version found for {slug}")
-              releases = [v for v in versions if v.get("version_type") == "release"]
-              chosen = releases[0] if releases else versions[0]
-              fobj = next((f for f in chosen["files"] if f.get("primary")), chosen["files"][0])
-              dest = os.path.join(MODS_DIR, fobj["filename"])
-              print(f"DL {slug} {chosen['version_number']} -> {fobj['filename']}")
-              urllib.request.urlretrieve(fobj["url"], dest)
-              h = hashlib.sha256(open(dest, "rb").read()).hexdigest()
-              lines.append(f"{slug}\t{chosen['version_number']}\t{fobj['filename']}\t{h}")
-
-          with open(MANIFEST, "w") as out:
-              out.write("\n".join(lines) + "\n")
-          print("\n".join(lines))
-          PY
-
-          cp /tmp/mc-cache/mods_manifest.txt /tmp/bench-out/mods_manifest.txt
-          cp /tmp/mc-env.txt /tmp/bench-out/env.txt
-          cp /tmp/mc-cache/mods/*.jar /tmp/mc-base/mods/
           cp build/libs/folioschunkconcorde-*.jar /tmp/concorde.jar
+          cp /tmp/mc-env.txt /tmp/bench-out/env.txt
 
-          cd /tmp/mc-base
+          cd /tmp/mc-base-nf
           cp /tmp/mc-cache/neoforge-21.1.268-installer.jar .
           java -jar neoforge-21.1.268-installer.jar --installServer > /tmp/bench-out/neoforge_install.log
           rm -f neoforge-21.1.268-installer.jar
@@ -142,21 +177,33 @@ jobs:
           max-tick-time=-1
           EOF
 
-      - name: Run throughput benchmark
+      - name: Run Overnight Worldgen Benchmark Lab
         env:
+          BENCH_PRESET: ${{ inputs.preset }}
+          PERF_STACK: ${{ inputs.perf_stack }}
           CONCORDE_RADIUS: ${{ inputs.radius }}
+          CONCORDE_REPS: ${{ inputs.reps }}
           CONCORDE_GC: ${{ inputs.gc }}
           CONCORDE_MAX_WORKING: ${{ inputs.max_working }}
           CONCORDE_MODES: ${{ inputs.modes }}
-          CONCORDE_REPS: ${{ inputs.reps }}
-          CONCORDE_WITH_SL: ${{ inputs.with_scalablelux }}
+          CONCORDE_RUN_PARITY: ${{ inputs.run_parity }}
+          CONCORDE_RUN_ABLATION: ${{ inputs.run_ablation }}
+          CONCORDE_RUN_STAGE_PROFILE: ${{ inputs.run_stage_profile }}
+          MOD_TERRALITH: ${{ inputs.mod_terralith }}
+          MOD_TECTONIC: ${{ inputs.mod_tectonic }}
+          MOD_BOP: ${{ inputs.mod_bop }}
+          MOD_BWG: ${{ inputs.mod_bwg }}
+          MOD_REGIONS_UNEXPLORED: ${{ inputs.mod_regions_unexplored }}
+          MOD_NATURES_SPIRIT: ${{ inputs.mod_natures_spirit }}
+          MOD_WWOO: ${{ inputs.mod_wwoo }}
+          MOD_GEOPHILIC: ${{ inputs.mod_geophilic }}
+          MOD_CTOV: ${{ inputs.mod_ctov }}
+          MOD_TOWNS_TOWERS: ${{ inputs.mod_towns_towers }}
+          MOD_WDA: ${{ inputs.mod_wda }}
+          MOD_REPURPOSED: ${{ inputs.mod_repurposed }}
+          MOD_DNT: ${{ inputs.mod_dnt }}
+          MOD_BETTER_CAVES: ${{ inputs.mod_better_caves }}
         run: python3 .github/bench.py
-
-      - name: Run vanilla vs safe .mca parity gate
-        if: ${{ inputs.run_parity }}
-        env:
-          CONCORDE_MAX_WORKING: ${{ inputs.max_working }}
-        run: python3 .github/parity.py
 
       - name: Upload benchmark artifacts
         if: always()

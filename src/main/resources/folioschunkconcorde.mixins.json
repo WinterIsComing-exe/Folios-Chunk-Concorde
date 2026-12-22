@@ -17,6 +17,7 @@
     "FoliosChunkConcordeMixin$NoiseBasedCountPlacementAccessor",
     "FoliosChunkConcordeMixin$EnvironmentScanPlacementAccessor",
     "FoliosChunkConcordeMixin$ChunkAccessGeoDuck",
+    "FoliosChunkConcordeMixin$ChunkAccessLightMixin",
     "FoliosChunkConcordeMixin$LevelChunkPromoMixin",
     "FoliosChunkConcordeMixin$NoiseChunkAccess",
     "FoliosChunkConcordeMixin$NoiseChunkMixin",

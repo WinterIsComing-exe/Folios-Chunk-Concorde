@@ -22,9 +22,12 @@ on:
           - none
           - scalablelux
           - lithium
+          - zfastnoise
           - noisiumed
+          - slo
           - c2me
           - sl_lithium
+          - zfastnoise_sl_li
           - noisiumed_sl_lithium
           - c2me_sl_lithium
       radius:
@@ -34,7 +37,7 @@ on:
       reps:
         description: "Repetitions per mode (interleaved)"
         type: string
-        default: "1"
+        default: "3"
       gc:
         description: "GC configuration"
         type: choice
@@ -42,6 +45,7 @@ on:
         options:
           - g1
           - zgc
+          - parallel
           - both
       max_working:
         description: "Chunky maxWorkingCount"
@@ -52,17 +56,17 @@ on:
         type: string
         default: "vanilla,safe,safe_dag,geosleep,turbo"
       run_parity:
-        description: "Run .mca parity check per suite"
+        description: "Run extended .mca parity check (OW + safe_dag + Nether/End)"
         type: boolean
         default: true
       run_ablation:
-        description: "Run single-module ablation (exact +/- CPS per module)"
+        description: "Run single-module ablation (safe +/- CPS per module)"
         type: boolean
         default: false
       run_stage_profile:
         description: "Run separate StageProfiler diagnostic pass (does not skew CPS)"
         type: boolean
-        default: false
+        default: true
       mod_terralith:
         description: "[custom] Terralith (+Lithostitched)"
         type: boolean
@@ -84,7 +88,7 @@ on:
         type: boolean
         default: false
       mod_natures_spirit:
-        description: "[custom] Nature's Spirit (+Lithostitched/+TerraBlender)"
+        description: "[custom] Nature's Spirit (+Lithostitched +TerraBlender)"
         type: boolean
         default: false
       mod_wwoo:
@@ -149,7 +153,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /tmp/mc-cache
-          key: mc-1.21.1-nf-21.1.268-worldgen-lab-v2
+          key: mc-1.21.1-nf-21.1.268-worldgen-lab-v3
 
       - name: Install clean NeoForge base server (no mods)
         run: |
@@ -177,7 +181,7 @@ jobs:
           max-tick-time=-1
           EOF
 
-      - name: Run Overnight Worldgen Benchmark Lab
+      - name: Run Concorde v7.0 Worldgen Lab
         env:
           BENCH_PRESET: ${{ inputs.preset }}
           PERF_STACK: ${{ inputs.perf_stack }}

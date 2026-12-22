@@ -3,19 +3,20 @@ on:
   workflow_dispatch:
     inputs:
       preset:
-        description: "Modpack preset (full_overnight_suite runs 7 packs sequentially)"
+        description: "Benchmark preset"
         type: choice
-        default: "terratonic"
+        default: "core_overnight"
         options:
-          - custom
-          - vanilla_only
+          - smoke
+          - core_overnight
+          - full_overnight_suite
           - terratonic
-          - biomes_o_plenty
+          - vanilla_only
           - mega_structures
           - caves_and_biomes
-          - full_overnight_suite
+          - custom
       perf_stack:
-        description: "[perf] Companion stack (ignored for full_overnight_suite)"
+        description: "[perf] Companion stack (ignored for overnight suites)"
         type: choice
         default: "none"
         options:
@@ -31,7 +32,7 @@ on:
           - noisiumed_sl_lithium
           - c2me_sl_lithium
       radius:
-        description: "Chunky radius (blocks)"
+        description: "Chunky radius (blocks, Overworld)"
         type: string
         default: "400"
       reps:
@@ -56,13 +57,13 @@ on:
         type: string
         default: "vanilla,safe,safe_dag,geosleep,turbo"
       run_parity:
-        description: "Run extended .mca parity check (OW + safe_dag + Nether/End)"
+        description: "Run extended Overworld .mca parity check (vanilla_ctrl + safe + safe_dag)"
         type: boolean
         default: true
       run_ablation:
         description: "Run single-module ablation (safe +/- CPS per module)"
         type: boolean
-        default: false
+        default: true
       run_stage_profile:
         description: "Run separate StageProfiler diagnostic pass (does not skew CPS)"
         type: boolean

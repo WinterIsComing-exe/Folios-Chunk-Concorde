@@ -780,11 +780,9 @@ public final class FoliosChunkConcordeMixin {
                                 if (wy < worldMinY || wy >= worldMaxY) continue;
                                 int sy = chunk.getSectionIndex(wy);
                                 if (sy != lastSy) {
-                                    if (useDirect && curSec != null) curSec.release();
                                     lastSy = sy;
                                     curSec = chunk.getSection(sy);
                                     if (useDirect) {
-                                        curSec.acquire();
                                         curPc = curSec.getStates();
                                     }
                                 }
@@ -842,7 +840,6 @@ public final class FoliosChunkConcordeMixin {
                             }
                         }
                     } finally {
-                        if (useDirect && curSec != null) curSec.release();
                     }
                 }
                 nc.swapSlices();

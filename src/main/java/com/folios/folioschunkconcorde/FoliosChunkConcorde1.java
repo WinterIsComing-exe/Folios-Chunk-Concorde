@@ -1549,7 +1549,6 @@ public final class FoliosChunkConcorde1 {
                             section.setBlockState(x, y, z, state, false);
                 return;
             }
-            section.acquire();
             try {
                 PalettedContainer<BlockState> single = new PalettedContainer<>(
                         Block.BLOCK_STATE_REGISTRY, state, PalettedContainer.Strategy.SECTION_STATES);
@@ -1559,7 +1558,6 @@ public final class FoliosChunkConcorde1 {
                 acc.concorde$setTickingBlockCount(state.isRandomlyTicking() ? (short) 4096 : (short) 0);
                 acc.concorde$setTickingFluidCount(state.getFluidState().isRandomlyTicking() ? (short) 4096 : (short) 0);
             } finally {
-                section.release();
             }
         }
 
@@ -1583,7 +1581,6 @@ public final class FoliosChunkConcorde1 {
                     } else {
                         BlockState base = secY < 0 ? deep : defaultBlock;
                         fillUniformSectionO1(sec, base);
-                        sec.acquire();
                         try {
                             PalettedContainer<BlockState> states = sec.getStates();
                             for (int z = 0; z < 16; z++) {
@@ -1592,7 +1589,6 @@ public final class FoliosChunkConcorde1 {
                                 }
                             }
                         } finally {
-                            sec.release();
                         }
                     }
                 } else {

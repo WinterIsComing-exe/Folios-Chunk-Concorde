@@ -288,19 +288,7 @@ public final class FoliosChunkConcordeMixin {
 
     @Mixin(ChunkAccess.class)
     public abstract static class ChunkAccessLightMixin {
-        @Unique
-        private static final ClassValue<Boolean> CONCORDE$HAS_DYNAMIC_LIGHT = new ClassValue<>() {
-            @Override
-            protected Boolean computeValue(Class<?> cls) {
-                try {
-                    Method m = cls.getMethod("getLightEmission",
-                            BlockState.class, BlockGetter.class, BlockPos.class);
-                    return !m.getDeclaringClass().isInterface();
-                } catch (Throwable ignored) {
-                    return Boolean.FALSE;
-                }
-            }
-        };
+        
 
         @Unique
         private static final Predicate<BlockState> CONCORDE$LIGHT_OR_BE =
@@ -309,7 +297,7 @@ public final class FoliosChunkConcordeMixin {
         @Unique
         private static final Predicate<BlockState> CONCORDE$LIGHT_OR_BE_OR_DYN =
                 s -> s.getLightEmission() > 0 || s.hasBlockEntity()
-                        || CONCORDE$HAS_DYNAMIC_LIGHT.get(s.getBlock().getClass());
+                        || FeatureShield.hasDynamicLight(s.getBlock());
 
         @Unique
         private static final ThreadLocal<BlockPos.MutableBlockPos> CONCORDE$TL_MP =

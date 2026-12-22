@@ -456,6 +456,8 @@ public final class FoliosChunkConcorde3 {
      *    - fastCanAttach: single ORIENTATION read, opposite-face reject first
      * ========================================================================= */
     public static final class FeatureShield {
+        private static final ClassValue<Boolean> DYN_LIGHT=new ClassValue<>(){protected Boolean computeValue(Class<?> c){try{return !c.getMethod("getLightEmission",BlockState.class,net.minecraft.world.level.BlockGetter.class,BlockPos.class).getDeclaringClass().isInterface();}catch(Throwable t){return false;}}};
+        public static boolean hasDynamicLight(Block b){return DYN_LIGHT.get(b.getClass());}
         private static final Predicate<BlockState> UNCACHEABLE = s -> true;
         private static final AtomicInteger JIGSAW_EPOCH = new AtomicInteger(1);
 

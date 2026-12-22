@@ -537,12 +537,12 @@ class ServerSession:
             rem = timeout - (time.monotonic() - t0)
             if rem <= 0:
                 self.kill()
-                raise TimeoutError(f"Timeout waiting for '{needle}' after {timeout}s")
+                raise TimeoutError(f"Timeout waiting for '{needle}' after {timeout}s\n--- TAIL ---\n"+"".join(lines[-25:]))
             try:
                 ln = self.q.get(timeout=rem)
             except queue.Empty:
                 self.kill()
-                raise TimeoutError(f"Timeout waiting for '{needle}' after {timeout}s")
+                raise TimeoutError(f"Timeout waiting for '{needle}' after {timeout}s\n--- TAIL ---\n"+"".join(lines[-25:]))
             if ln is None:
                 raise RuntimeError(f"Server exited (EOF) before '{needle}'")
             lines.append(ln)

@@ -8,15 +8,17 @@ version="${mod_version}"
 displayName="${mod_name}"
 authors="Folio"
 description='''
-Standalone pure-JVM worldgen & pregeneration accelerator for NeoForge 1.21.1
-(zero C2ME dependency, automatic overlap yielding with C2ME/Moonrise/Noisium/ChunkOpt).
-Features: single-NoiseChunk banded doFill with top-plane spire sentinel,
-Geo-Sleep v4.1 with StructurePiece bounding-box protection & live async wake,
-DensityGraph CSE (modded-opaque safe), 4096-slot 2-way BaseHeightCache,
-per-chunk L1+L2 ClimateSampler, TerraBlender multi-namespace SurfaceCompiler,
-zero-Stream PlacementStreams, palette-culled FastOre & DiskColumns, FastJigsaw,
-direct plain-NBT palette serializer, pooled Deflate@1, RegionFile.doesChunkExist
-empty-storage skips, negative read cache, fluid-equilibrium skip, and cruise mode.
+Standalone pure-JVM worldgen & pregeneration accelerator for NeoForge 1.21.1 (v7.0).
+Zero C2ME dependency, atomic coupled yielding with C2ME/Moonrise/Noisium/zFastNoise/
+ChunkOpt/ScalableLux/Lithium/StructureLayoutOptimizer/Create/VS2.
+Features: immutable ConfigSnapshot, O(V+E) DensityGraph CSE with rawRouter preservation,
+sound interval-arithmetic upper-air proof (Nether/End/skylands safe), single-NoiseChunk
+banded doFill with QuartPos prelim cache, exact 3x3 section-palette SurfaceCompiler
+(@WrapMethod), exact-class PlacementStreams (+SurfaceRelativeThresholdFilter),
+duck-cached FastOre (no BulkSectionAccess on noAirDiscard, bounded long[] bitset),
+multi-palette-safe FastJigsaw + single-lookup JigsawBlock.canAttach, dynamic-light-safe
+ChunkAccessLightMixin, zero-buffer-churn DirectPooledDeflaterOut, monotonic RegionState
++ writeGen IO caches, hardened opt-in Geo-Sleep v7.0, and dimension-keyed ParallelMailbox.
 '''
 
 [[mixins]]

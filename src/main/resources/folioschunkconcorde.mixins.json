@@ -6,21 +6,30 @@
   "plugin": "com.folios.folioschunkconcorde.FoliosChunkConcorde1$ConcordeMixinPlugin",
   "mixins": [
     "FoliosChunkConcordeMixin$LevelChunkSectionAccessor",
+    "FoliosChunkConcordeMixin$BiomeManagerAccessor",
+    "FoliosChunkConcordeMixin$ChunkGeneratorAccessor",
+    "FoliosChunkConcordeMixin$StructureTemplateAccessor",
+    "FoliosChunkConcordeMixin$StructurePlaceSettingsAccessor",
     "FoliosChunkConcordeMixin$CountPlacementAccessor",
     "FoliosChunkConcordeMixin$RarityFilterAccessor",
     "FoliosChunkConcordeMixin$HeightmapPlacementAccessor",
     "FoliosChunkConcordeMixin$HeightRangePlacementAccessor",
     "FoliosChunkConcordeMixin$SurfaceWaterDepthFilterAccessor",
+    "FoliosChunkConcordeMixin$SurfaceRelativeThresholdFilterAccessor",
     "FoliosChunkConcordeMixin$BlockPredicateFilterAccessor",
     "FoliosChunkConcordeMixin$RandomOffsetPlacementAccessor",
     "FoliosChunkConcordeMixin$NoiseThresholdCountPlacementAccessor",
     "FoliosChunkConcordeMixin$NoiseBasedCountPlacementAccessor",
     "FoliosChunkConcordeMixin$EnvironmentScanPlacementAccessor",
+    "FoliosChunkConcordeMixin$PlacedFeatureDuckMixin",
+    "FoliosChunkConcordeMixin$OreConfigDuckMixin",
+    "FoliosChunkConcordeMixin$StructureTemplateDuckMixin",
     "FoliosChunkConcordeMixin$ChunkAccessGeoDuck",
     "FoliosChunkConcordeMixin$ChunkAccessLightMixin",
     "FoliosChunkConcordeMixin$LevelChunkPromoMixin",
     "FoliosChunkConcordeMixin$NoiseChunkAccess",
-    "FoliosChunkConcordeMixin$NoiseChunkMixin",
+    "FoliosChunkConcordeMixin$NoiseChunkWrapPrelimMixin",
+    "FoliosChunkConcordeMixin$NoiseChunkBandMixin",
     "FoliosChunkConcordeMixin$RandomStateMixin",
     "FoliosChunkConcordeMixin$NoiseGenBaseHeightMixin",
     "FoliosChunkConcordeMixin$NoiseGenDoFillMixin",
@@ -31,6 +40,7 @@
     "FoliosChunkConcordeMixin$OreFeatureMixin",
     "FoliosChunkConcordeMixin$DiskFeatureMixin",
     "FoliosChunkConcordeMixin$StructureTemplateMixin",
+    "FoliosChunkConcordeMixin$JigsawLayoutMixin",
     "FoliosChunkConcordeMixin$StructureStartRefMixin",
     "FoliosChunkConcordeMixin$StrongholdSyncMixin",
     "FoliosChunkConcordeMixin$NetherFortressSyncMixin",
@@ -39,9 +49,10 @@
     "FoliosChunkConcordeMixin$RegionStorageMixin",
     "FoliosChunkConcordeMixin$ServerLevelMixin",
     "FoliosChunkConcordeMixin$LevelBreachMixin",
-    "FoliosChunkConcordeMixin$ChunkMapStageMixin"
+    "FoliosChunkConcordeMixin$ChunkMapTelemetryMixin",
+    "FoliosChunkConcordeMixin$ChunkMapParallelMixin"
   ],
   "injectors": {
-    "defaultRequire": 0
+    "defaultRequire": 1
   }
 }

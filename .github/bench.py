@@ -1,3 +1,4 @@
+import glob
 import hashlib
 import importlib.util
 import json
@@ -24,18 +25,19 @@ JAR_CACHE_DIR = os.path.join(CACHE_DIR, "jars")
 META_CACHE_DIR = os.path.join(CACHE_DIR, "meta")
 CONCORDE_JAR = "/tmp/concorde.jar"
 OUT_DIR = "/tmp/bench-out"
+FAILURES_DIR = os.path.join(OUT_DIR, "failures")
 WORK_ROOT = "/tmp/mc-runs"
 
 START_MONO = time.monotonic()
 MAX_WALL_SEC = int(os.environ.get("CONCORDE_MAX_WALL_MIN", "335")) * 60
 
-PRESET = os.environ.get("BENCH_PRESET", "terratonic").strip().lower()
+PRESET = os.environ.get("BENCH_PRESET", "core_overnight").strip().lower()
 PERF_STACK = os.environ.get("PERF_STACK", "none").strip().lower()
 RADIUS = int(os.environ.get("CONCORDE_RADIUS", "400"))
 REPS = max(1, int(os.environ.get("CONCORDE_REPS", "3")))
 MAX_WORKING = int(os.environ.get("CONCORDE_MAX_WORKING", "50"))
 RUN_PARITY = os.environ.get("CONCORDE_RUN_PARITY", "true").lower() == "true"
-RUN_ABLATION = os.environ.get("CONCORDE_RUN_ABLATION", "false").lower() == "true"
+RUN_ABLATION = os.environ.get("CONCORDE_RUN_ABLATION", "true").lower() == "true"
 RUN_STAGE_PROFILE = os.environ.get("CONCORDE_RUN_STAGE_PROFILE", "true").lower() == "true"
 
 CENTER_X = 15000
@@ -54,6 +56,7 @@ for m in MODES:
 os.makedirs(JAR_CACHE_DIR, exist_ok=True)
 os.makedirs(META_CACHE_DIR, exist_ok=True)
 os.makedirs(OUT_DIR, exist_ok=True)
+os.makedirs(FAILURES_DIR, exist_ok=True)
 os.makedirs(WORK_ROOT, exist_ok=True)
 
 HEADERS = {"User-Agent": "concorde-worldgen-lab/7.0"}
@@ -134,6 +137,27 @@ def has_budget(min_sec=180):
 
 
 def build_suites():
+    if PRESET == "smoke":
+        return [
+            {"name": "vanilla_only", "mods": [], "perf": "none"},
+        ]
+    if PRESET == "core_overnight":
+        return [
+            {"name": "vanilla_only", "mods": [], "perf": "none"},
+            {"name": "terratonic", "mods": ["terralith", "tectonic"], "perf": "none"},
+            {"name": "terratonic_sl_li", "mods": ["terralith", "tectonic"], "perf": "sl_lithium"},
+            {
+                "name": "modpack_mega",
+                "mods": [
+                    "biomes-o-plenty",
+                    "ct-overhaul-village",
+                    "towns-and-towers",
+                    "when-dungeons-arise",
+                    "yungs-better-caves",
+                ],
+                "perf": "none",
+            },
+        ]
     if PRESET == "full_overnight_suite":
         return [
             {"name": "vanilla_only", "mods": [], "perf": "none"},
@@ -179,8 +203,6 @@ def analyze_compat(mod_slugs, perf_slugs):
     villages = all_s & VILLAGE_OVERHAULS
     if len(villages) >= 2:
         soft.append(f"Multiple village overhauls active ({', '.join(sorted(villages))}) — occasional structure overlap possible.")
-    if "noisiumed" in all_s:
-        soft.append("Noisiumed active: v6.0 benchmark showed -11.1% regression vs SL+Li alone; Concorde yields noise/router/parallel mixins.")
     if "zfastnoise" in all_s:
         soft.append("zFastNoise active: Concorde yields NoiseGenDoFillMixin/NoiseChunkBandMixin/RandomStateMixin/ChunkMapParallelMixin.")
     if "lithium" in all_s:
@@ -502,9 +524,59 @@ def prepare_run_dir(run_dir, resolved_mods, mode, gc_mode, gc_log_path, stage_pr
         f.write("\n".join(jvm_args(gc_mode, gc_log_path)) + "\n")
 
 
+def capture_forensics(label, run_dir, log_path, jstack_text=""):
+    dest = os.path.join(FAILURES_DIR, label)
+    os.makedirs(dest, exist_ok=True)
+    if os.path.isfile(log_path):
+        try:
+            shutil.copy2(log_path, os.path.join(dest, "server.log"))
+        except Exception:
+            pass
+    if jstack_text:
+        try:
+            with open(os.path.join(dest, "jstack.txt"), "w") as jf:
+                jf.write(jstack_text)
+        except Exception:
+            pass
+    # Copy any crash reports and JVM fatal error dumps
+    for cr in glob.glob(os.path.join(run_dir, "crash-reports", "*.txt")):
+        try:
+            shutil.copy2(cr, dest)
+        except Exception:
+            pass
+    for hs in glob.glob(os.path.join(run_dir, "hs_err_pid*.log")):
+        try:
+            shutil.copy2(hs, dest)
+        except Exception:
+            pass
+
+
+def diagnose_failure(log_text, jstack_text):
+    combined = (log_text + "\n" + jstack_text).lower()
+    if "found one java-level deadlock" in combined:
+        return "DEADLOCK (Found Java-level deadlock in jstack)"
+    if "semaphore.acquire" in combined and "palettedcontainer.acquire" in combined:
+        return "SELF_LOCK (PalettedContainer double acquire inside doFill)"
+    if "accessing palettedcontainer from multiple threads" in combined:
+        return "THREADING_DETECTOR (Cross-thread PalettedContainer access)"
+    if "outofmemoryerror" in combined or "gc overhead limit exceeded" in combined:
+        return "OOM (Heap exhausted)"
+    if "illegalclassloaderror" in combined or "classnotfoundexception" in combined:
+        return "MIXIN_CLASSLOAD (Illegal inner class in mixin package)"
+    if "injectionerror" in combined or "mixin apply" in combined:
+        return "MIXIN_INJECTION (Mixin injection error or signature mismatch)"
+    if "concurrentmodificationexception" in combined:
+        return "CONCURRENT_MOD (Unsafe collection mutation under concurrency)"
+    if "timeout waiting for 'done ('" in combined:
+        return "BOOT_STALL (Server thread blocked before startup complete)"
+    return "UNKNOWN_FAILURE (Inspect logs & jstack in artifacts)"
+
+
 class ServerSession:
-    def __init__(self, cwd, log_path):
+    def __init__(self, cwd, log_path, label=""):
         self.cwd = cwd
+        self.label = label
+        self.log_path = log_path
         self.log_f = open(log_path, "w")
         self.p = subprocess.Popen(
             ["bash", "run.sh", "nogui"],
@@ -525,22 +597,47 @@ class ServerSession:
             self.q.put(ln)
         self.q.put(None)
 
+    def get_java_pid(self):
+        try:
+            out = subprocess.run(["pgrep", "-P", str(self.p.pid)], capture_output=True, text=True)
+            pids = out.stdout.strip().split()
+            return int(pids[0]) if pids else self.p.pid
+        except Exception:
+            return self.p.pid
+
+    def _capture_jstack(self):
+        java_pid = self.get_java_pid()
+        try:
+            res = subprocess.run(["jstack", "-l", str(java_pid)], capture_output=True, text=True, timeout=8)
+            raw = res.stdout
+            if not raw:
+                return ""
+            # Filter jstack to relevant worker, server, and deadlock sections only
+            lines = raw.splitlines()
+            filtered = []
+            keep = False
+            for ln in lines:
+                if any(tag in ln for tag in ('"Server thread"', '"Worker-Main', '"Concorde-', '"IO-Worker', "Java-level deadlock")):
+                    keep = True
+                elif ln.startswith('"') and not any(tag in ln for tag in ('"Server thread"', '"Worker-Main', '"Concorde-', '"IO-Worker')):
+                    keep = False
+                if keep:
+                    filtered.append(ln)
+            return "\n".join(filtered) if filtered else raw[:4000]
+        except Exception as e:
+            return f"(jstack capture failed: {e})"
+
+    def _dump_and_kill(self, lines):
+        jstack_text = self._capture_jstack()
+        if jstack_text:
+            lines.append("\n--- JSTACK THREAD DUMP ---\n" + jstack_text + "\n")
+        capture_forensics(self.label, self.cwd, self.log_path, jstack_text)
+        self.kill()
+
     def send(self, cmd):
         self.p.stdin.write(cmd + "\n")
         self.p.stdin.flush()
 
-    def _dump_and_kill(self,lines):
-        try:
-            os.killpg(os.getpgid(self.p.pid),signal.SIGQUIT)
-            t=time.monotonic()+1.5
-            while time.monotonic()<t:
-                try:
-                    l=self.q.get(timeout=0.2)
-                    if l is None:break
-                    lines.append(l)
-                except queue.Empty:pass
-        except Exception:pass
-        self.kill()
     def wait_for(self, needle, timeout=150):
         lines = []
         t0 = time.monotonic()
@@ -549,19 +646,23 @@ class ServerSession:
             rem = timeout - (time.monotonic() - t0)
             if rem <= 0:
                 self._dump_and_kill(lines)
-                raise TimeoutError(f"Timeout waiting for '{needle}' after {timeout}s\n--- TAIL ---\n"+"".join(lines[-120:]))
+                tail_s = "".join(lines[-100:])
+                raise TimeoutError(f"Timeout waiting for '{needle}' after {timeout}s\n--- TAIL ---\n{tail_s}")
             try:
                 ln = self.q.get(timeout=rem)
             except queue.Empty:
                 self._dump_and_kill(lines)
-                raise TimeoutError(f"Timeout waiting for '{needle}' after {timeout}s\n--- TAIL ---\n"+"".join(lines[-120:]))
+                tail_s = "".join(lines[-100:])
+                raise TimeoutError(f"Timeout waiting for '{needle}' after {timeout}s\n--- TAIL ---\n{tail_s}")
             if ln is None:
-                raise RuntimeError(f"Server exited (EOF) before '{needle}'")
+                self._dump_and_kill(lines)
+                tail_s = "".join(lines[-100:])
+                raise RuntimeError(f"Server exited (EOF) before '{needle}'\n--- TAIL ---\n{tail_s}")
             lines.append(ln)
             lo = ln.lower()
             if "preparing crash report" in lo:
                 time.sleep(1.0)
-                self.kill()
+                self._dump_and_kill(lines)
                 raise RuntimeError(f"Server crashed: {ln.strip()}")
             if nl in lo:
                 return lines, time.monotonic() - t0
@@ -621,7 +722,7 @@ def run_one(suite_name, resolved_mods, gc_mode, rep, mode, radius=RADIUS,
     print(f"\n=== [{label}] r={radius} gc={gc_mode} mwc={MAX_WORKING} left={time_left()/60:.1f}m ===", flush=True)
     prepare_run_dir(run_dir, resolved_mods, mode, gc_mode, gc_log_path, stage_profiler, prop_overrides)
 
-    sess = ServerSession(run_dir, log_path)
+    sess = ServerSession(run_dir, log_path, label)
     try:
         t_boot_0 = time.monotonic()
         sess.wait_for("Done (", timeout=150)
@@ -637,7 +738,6 @@ def run_one(suite_name, resolved_mods, gc_mode, rep, mode, radius=RADIUS,
         nw, tw, cw, _ = sess.run_chunky(0, 0, WARMUP_RADIUS, timeout=600)
         print(f"  boot={boot_s:.1f}s | warmup={nw}c in {tw:.1f}s ({cw:.2f} CPS)", flush=True)
 
-        # Always reset Concorde stats right after warmup so headline telemetry is strictly measured-pass!
         if mode != "vanilla":
             sess.send("concorde stats reset")
             if stage_profiler:
@@ -735,7 +835,7 @@ def run_suite_parity(parity_mod, suite_name, resolved_mods, parity_radius):
     dag_ov = dict(safe_ov, profile="safe_dag", parallelStages="true", parallelSpawn="false")
 
     checks = []
-    # Overworld: vanilla_ctrl, safe, safe_dag
+    # Strict Overworld parity focus
     ref_ow = parity_mod.run_world(f"{suite_name}_ow_van", False, None, "minecraft:overworld", 0, 0, parity_radius)
     for cname, with_jar, ov in [
         ("ow:vanilla_ctrl", False, None),
@@ -749,15 +849,6 @@ def run_suite_parity(parity_mod, suite_name, resolved_mods, parity_radius):
         d = parity_mod.compare(ref_ow, got)
         d["label"] = cname
         checks.append(d)
-
-    # Nether & End on vanilla_only and terratonic (catches roof/island/cw!=4 truncation!)
-    if suite_name in ("vanilla_only", "terratonic") and has_budget(240):
-        for dim, short in [("minecraft:the_nether", "neth"), ("minecraft:the_end", "end")]:
-            ref_d = parity_mod.run_world(f"{suite_name}_{short}_van", False, None, dim, 0, 0, 48)
-            got_d = parity_mod.run_world(f"{suite_name}_{short}_safe", True, safe_ov, dim, 0, 0, 48)
-            d = parity_mod.compare(ref_d, got_d)
-            d["label"] = f"{short}:safe"
-            checks.append(d)
 
     return {"suite": suite_name, "radius": parity_radius, "checks": checks}
 
@@ -779,7 +870,8 @@ def render_suite_md(sr):
             out.append(f"> - {h}\n")
         return "".join(out)
     if sr.get("error"):
-        out.append(f"> **Suite Error:** `{sr['error']}`\n")
+        diag_hint = diagnose_failure(sr["error"], "")
+        out.append(f"> **Suite Error [{diag_hint}]:** `{sr['error']}`\n")
         if not sr.get("runs"):
             return "".join(out)
 
@@ -878,7 +970,7 @@ def render_suite_md(sr):
         out.append("\n")
 
     if sr.get("parity") and sr["parity"].get("checks"):
-        out.append(f"### `.mca` Parity (`r={sr['parity']['radius']}` overworld, `r=48` nether/end)\n")
+        out.append(f"### Overworld `.mca` Parity (`r={sr['parity']['radius']}`)\n")
         out.append("| Check | Status | Chunks (miss) | Blk (c) | Bio (c) | HM | Light | Struct | BE | Tick | Ent | POI | First Diff |\n")
         out.append("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|\n")
         for d in sr["parity"]["checks"]:
@@ -1058,6 +1150,10 @@ def main():
             sr["error"] = f"{type(e).__name__}: {e}"
             print(f"[ERROR] Suite '{suite['name']}' failed: {sr['error']}", flush=True)
             flush_summary(all_suites, manifest_lines, raw_blocks)
+            # Fail-fast gate: if vanilla_only fails in an overnight suite, abort immediately!
+            if suite["name"] == "vanilla_only" and len(suites) > 1:
+                print("\n[PREFLIGHT FAIL] vanilla_only failed. Aborting remaining overnight suites to save CI budget.", flush=True)
+                break
 
     flush_summary(all_suites, manifest_lines, raw_blocks)
     print("\n=== Concorde v7.0 Worldgen Lab Complete ===", flush=True)

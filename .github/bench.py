@@ -129,7 +129,6 @@ CUSTOM_MOD_ENV = [
     ("MOD_BETTER_CAVES", "yungs-better-caves"),
 ]
 
-# Single-module ablation toggles for subsonic (plus parallelStages tested against supersonic separately).
 SUBSONIC_ABLATION_TOGGLES = [
     ("noiseBanding", "false"),
     ("dfCse", "false"),
@@ -384,7 +383,6 @@ def jvm_args(gc_mode, gc_log_path, mwc):
         return common + ["-XX:+UseZGC", "-XX:+ZGenerational"]
     if gc_mode == "parallel":
         return common + ["-XX:+UseParallelGC", "-XX:NewRatio=2", "-XX:SurvivorRatio=8"]
-    # 6G heap -> 4M regions (~1,536 regions, near OpenJDK G1's ~2,048 target).
     return common + [
         "-XX:+UseG1GC", "-XX:G1HeapRegionSize=4M", "-XX:MaxGCPauseMillis=200",
         "-XX:+UnlockExperimentalVMOptions", "-XX:G1NewSizePercent=30",
@@ -860,7 +858,6 @@ def run_one(suite_name, resolved_mods, gc_mode, rep, mode, radius=RADIUS, mwc=MA
             jsum = subprocess.run(["jfr", "summary", jfr_path], capture_output=True, text=True, timeout=30)
             jtop = subprocess.run(["jfr", "print", "--events", "jdk.ExecutionSample", jfr_path],
                                   capture_output=True, text=True, timeout=60)
-            # Extract top-15 sampled frames by occurrence
             frames = re.findall(r'^\s+([\w.$]+\([\w$.:, \[\]]*\))', jtop.stdout, re.MULTILINE)
             counts = {}
             for fr in frames:
@@ -1010,7 +1007,9 @@ def _agg_telemetry(rows):
     return {
         "noise_c": med_int(r"NOISE: chunks=(\d+)"),
         "noise_ms": med_float(r"NOISE:.*?avg=([\d.]+)ms"),
+        "solid": med_int(r"solidSec=(\d+)"),
         "intv": med_int(r"intvOk=(\d+)"),
+        "intv_fail": rx(r"intvFail=([^\s|]+)", rows[-1]["stats"], 1, "?"),
         "spire": max_int(r"spireExt=(\d+)"),
         "surf_ms": med_float(r"SURFACE:.*?avg=([\d.]+)ms"),
         "surf_trim": med_float(r"trimmed=([\d.]+)%"),
@@ -1018,6 +1017,7 @@ def _agg_telemetry(rows):
         "ore_pct": med_float(r"oreSkip=\d+\(([\d.]+)%\)"),
         "cse": med_int(r"cseDedup=(\d+)"),
         "pure": med_int(r"pure=(\d+)"),
+        "comp": med_int(r"compiled=(\d+)"),
         "par_steps": med_int(r"parSteps=(\d+)"),
         "dag_def": med_int(r"dagDef=(\d+)"),
         "par_fb": max_int(r"STRUCT/PAR:.*?fb=(\d+)"),
@@ -1092,16 +1092,15 @@ def render_suite_md(sr):
 
         diag_modes = [m for m in MODES if m != "vanilla" and m in by_mode]
         if diag_modes:
-            out.append("| Mode (med/max) | Noise (c@ms / intv / spire) | Surface (ms / trim%) | LightSkip | OreSkip% | CSE/Pure | DAG (run/def/fb/saveDef) | JigHit% | Deflate (ratio / postFlush) | Errs |\n")
+            out.append("| Mode (med/max) | Noise (c@ms / solid / intv / fail / spire) | Surface (ms / trim%) | LightSkip | OreSkip% | CSE/Pure/Comp | DAG (run/def/fb/saveDef) | JigHit% | Deflate (pre / postFlush) | Errs |\n")
             out.append("|---|---|---|---|---:|---|---|---:|---|---:|\n")
             for mode in diag_modes:
                 t = _agg_telemetry(by_mode[mode])
-                amp = f"**{t['def_ratio']:.2f}x SAVE_AMP**" if t["def_ratio"] > 2.5 else f"{t['def_ratio']:.2f}x"
                 out.append(
-                    f"| {mode} | {t['noise_c']}@{t['noise_ms']:.2f}ms / {t['intv']} / {t['spire']} | "
+                    f"| {mode} | {t['noise_c']}@{t['noise_ms']:.2f}ms / {t['solid']} / {t['intv']} / {t['intv_fail']} / {t['spire']} | "
                     f"{t['surf_ms']:.2f}ms ({t['surf_trim']:.1f}%) | {t['lskip']} | {t['ore_pct']:.1f}% | "
-                    f"{t['cse']}/{t['pure']} | {t['par_steps']}/{t['dag_def']}/{t['par_fb']}/{t['save_def']} | "
-                    f"{t['jig_pct']:.1f}% | {t['deflate']} ({amp} / pf:{t['pf_deflate']}) | {t['errs']} |\n"
+                    f"{t['cse']}/{t['pure']}/{t['comp']} | {t['par_steps']}/{t['dag_def']}/{t['par_fb']}/{t['save_def']} | "
+                    f"{t['jig_pct']:.1f}% | {t['deflate']} ({t['def_ratio']:.2f}x / pf:{t['pf_deflate']}) | {t['errs']} |\n"
                 )
             out.append("\n")
 
@@ -1154,7 +1153,7 @@ def render_suite_md(sr):
 
     if sr.get("parity") and sr["parity"].get("checks"):
         out.append(f"### Overworld `.mca` Parity (`r={sr['parity']['radius']}`)\n")
-        out.append("| Check | Status | Chunks (miss) | IntBlk (c) | TotBlk (c) | DeepF/A | Bio (c) | HM (int) | Light | Struct (cov) | BE | Tick | Ent | POI | BadPal/Unlit/NonFull | First Diff |\n")
+        out.append("| Check | Status | Chunks (miss) | IntBlk (c) | TotBlk (c) | DeepC/A | Bio (c) | HM (int) | Light | Struct (cov) | BE | Tick | Ent | POI | BadPal/Unlit/NonFull | First Diff |\n")
         out.append("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|\n")
         for d in sr["parity"]["checks"]:
             exact_ok = (d["chunks"] > 0 and d["miss"] == 0 and d["blk_total"] == 0
@@ -1210,8 +1209,10 @@ def render_verdict(all_suites):
         for r in sr.get("runs", []):
             if r["max_gap_s"] > 30.0:
                 out.append(f"\n- **STALL ALERT:** `{sr['name']}` `{r['gc_mode']}` `{r['mode']}` `r{r['rep']}` hit `maxGap={r['max_gap_s']:.1f}s`!\n")
-            if r["deflate_ratio"] > 2.5:
-                out.append(f"\n- **SAVE_AMP ALERT:** `{sr['name']}` `{r['gc_mode']}` `{r['mode']}` `r{r['rep']}` hit `deflate/full={r['deflate_ratio']:.2f}x`!\n")
+        sub_pf = [r["post_flush_deflate"] for r in sr.get("runs", []) if r["mode"] == "subsonic" and r["post_flush_deflate"] > 0]
+        sup_pf = [r["post_flush_deflate"] for r in sr.get("runs", []) if r["mode"] == "supersonic" and r["post_flush_deflate"] > 0]
+        if sub_pf and sup_pf and statistics.median(sup_pf) > 1.35 * statistics.median(sub_pf):
+            out.append(f"\n- **POST_FLUSH SAVE_AMP ALERT:** `{sr['name']}` `supersonic` pf={statistics.median(sup_pf):.0f} vs `subsonic` pf={statistics.median(sub_pf):.0f}\n")
     return "".join(out)
 
 

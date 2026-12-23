@@ -1,5 +1,6 @@
 package com.folios.folioschunkconcorde.mixin;
 
+import com.folios.folioschunkconcorde.FoliosChunkConcorde1.BiomeMaskHolder;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde1.ConcordeConfig;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde1.ConcordeConfig.ConfigSnapshot;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde1.ConcordeTelemetry;
@@ -116,6 +117,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 public final class FoliosChunkConcordeMixin {
@@ -250,8 +252,32 @@ public final class FoliosChunkConcordeMixin {
     }
 
     /* =========================================================================
-     * 4. DYNAMIC-LIGHT-SAFE SECTION CULL
+     * 4. CHUNK BIOME-MASK DUCK (216 -> 24 scans) + DYNAMIC-LIGHT-SAFE CULL
      * ========================================================================= */
+    @Mixin(ChunkAccess.class)
+    public abstract static class ChunkAccessBiomeDuck implements BiomeMaskHolder {
+        @Unique private volatile Registry<Biome> concorde$biomeReg;
+        @Unique private volatile long[] concorde$biomeWords;
+        @Unique private volatile Holder<Biome> concorde$singleBiome;
+
+        @Override
+        public long[] concorde$getBiomeWords(Registry<Biome> reg) {
+            return (this.concorde$biomeReg == reg) ? this.concorde$biomeWords : null;
+        }
+
+        @Override
+        public Holder<Biome> concorde$getSingleBiome(Registry<Biome> reg) {
+            return (this.concorde$biomeReg == reg) ? this.concorde$singleBiome : null;
+        }
+
+        @Override
+        public void concorde$setBiomeMask(Registry<Biome> reg, long[] words, Holder<Biome> single) {
+            this.concorde$biomeWords = words;
+            this.concorde$singleBiome = single;
+            this.concorde$biomeReg = reg;
+        }
+    }
+
     @Mixin(ChunkAccess.class)
     public abstract static class ChunkAccessLightMixin {
         @Unique
@@ -768,7 +794,7 @@ public final class FoliosChunkConcordeMixin {
     }
 
     /* =========================================================================
-     * 7. SURFACE & FEATURES
+     * 7. SURFACE (TB#159 zero-alloc Supplier + single-biome halo bypass!) & FEATURES
      * ========================================================================= */
     @Mixin(SurfaceSystem.class)
     public abstract static class SurfaceSystemMixin {
@@ -779,10 +805,52 @@ public final class FoliosChunkConcordeMixin {
                                            NoiseChunk noiseChunk, SurfaceRules.RuleSource ruleSource,
                                            Operation<Void> original) {
             ConfigSnapshot cfg = ConcordeConfig.current();
-            if (cfg.enabled && cfg.surfaceCompiler) {
-                ruleSource = SurfaceCompiler.sliceForChunk(ruleSource, chunk, biomeManager, biomes);
+            try {
+                if (cfg.enabled && cfg.surfaceCompiler) {
+                    ruleSource = SurfaceCompiler.sliceForChunk(ruleSource, chunk, biomeManager, biomes);
+                }
+                original.call(randomState, biomeManager, biomes, useLegacyRandom, ctx, chunk, noiseChunk, ruleSource);
+            } finally {
+                SurfaceCompiler.clearSingleBiome();
             }
-            original.call(randomState, biomeManager, biomes, useLegacyRandom, ctx, chunk, noiseChunk, ruleSource);
+        }
+    }
+
+    @Mixin(targets = "net.minecraft.world.level.levelgen.SurfaceRules$Context")
+    public abstract static class SurfaceRulesContextMixin implements com.google.common.base.Supplier<Holder<Biome>> {
+        @Shadow @Final private Function<BlockPos, Holder<Biome>> biomeGetter;
+        @Shadow @Final private BlockPos.MutableBlockPos pos;
+
+        @Unique private Holder<Biome> concorde$cachedBiome;
+        @Unique private Holder<Biome> concorde$singleBiome;
+
+        @Override
+        public Holder<Biome> get() {
+            Holder<Biome> s = this.concorde$singleBiome;
+            if (s != null) return s;
+            Holder<Biome> c = this.concorde$cachedBiome;
+            if (c == null) {
+                c = this.biomeGetter.apply(this.pos);
+                this.concorde$cachedBiome = c;
+            }
+            return c;
+        }
+
+        @Inject(method = "updateY", at = @At("HEAD"), require = 0)
+        private void concorde$resetBiomeCache(int stoneDepthAbove, int stoneDepthBelow, int waterHeight,
+                                              int blockX, int blockY, int blockZ, CallbackInfo ci) {
+            this.concorde$cachedBiome = null;
+            this.concorde$singleBiome = SurfaceCompiler.TL_SINGLE_BIOME.get();
+        }
+
+        @WrapOperation(method = "updateY",
+                at = @At(value = "INVOKE",
+                        target = "Lcom/google/common/base/Suppliers;memoize(Lcom/google/common/base/Supplier;)Lcom/google/common/base/Supplier;"),
+                require = 0)
+        private com.google.common.base.Supplier<Holder<Biome>> concorde$reuseBiomeSupplier(
+                com.google.common.base.Supplier<Holder<Biome>> delegate,
+                Operation<com.google.common.base.Supplier<Holder<Biome>>> original) {
+            return this;
         }
     }
 

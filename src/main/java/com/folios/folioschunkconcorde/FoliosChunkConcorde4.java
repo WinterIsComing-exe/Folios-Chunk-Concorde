@@ -42,8 +42,8 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Pure-JVM Density Graph, ASM Hidden-Class Compiler, FastNoiseSampler,
- * Sound Interval Upper-Bound & BaseHeight Engine (Concorde v8.0 Phase B2).
+ * Pure-JVM Density Graph, ASM Hidden-Class Compiler, FastNoiseSampler (int[512] ImprovedNoise),
+ * Sound Interval Upper-Bound & BaseHeight Engine (Concorde v8.0 Phase B3).
  */
 public final class FoliosChunkConcorde4 {
     private FoliosChunkConcorde4() { }
@@ -65,6 +65,8 @@ public final class FoliosChunkConcorde4 {
     private static volatile int LAST_PURE_COUNT = 0;
     private static volatile int LAST_DEDUPED_COUNT = 0;
     private static volatile int LAST_COMPILED_COUNT = 0;
+    private static volatile String LAST_FAST_NOISE = "0/0";
+    private static volatile String LAST_FINAL_CLS = "none";
     private static volatile String LAST_INTV_FAIL = "none";
     private static volatile boolean WARNED_COMPILE = false;
 
@@ -77,11 +79,119 @@ public final class FoliosChunkConcorde4 {
     public static int lastPureCount() { return LAST_PURE_COUNT; }
     public static int lastDedupedCount() { return LAST_DEDUPED_COUNT; }
     public static int lastCompiledCount() { return LAST_COMPILED_COUNT; }
+    public static String lastFastNoise() { return LAST_FAST_NOISE; }
+    public static String lastFinalCls() { return LAST_FINAL_CLS; }
     public static String lastIntvFail() { return LAST_INTV_FAIL; }
 
     /* =========================================================================
-     * 1. FAST NOISE SAMPLER (Bit-exact IEEE-754 NormalNoise unroll!)
+     * 1. FAST NOISE SAMPLER (Bit-exact IEEE-754 NormalNoise + int[512] ImprovedNoise!)
      * ========================================================================= */
+    private static final class FastImprovedNoise {
+        private static final Field F_P = FoliosChunkConcorde1.findField(ImprovedNoise.class, "p");
+        private static final Field F_XO = FoliosChunkConcorde1.findField(ImprovedNoise.class, "xo");
+        private static final Field F_YO = FoliosChunkConcorde1.findField(ImprovedNoise.class, "yo");
+        private static final Field F_ZO = FoliosChunkConcorde1.findField(ImprovedNoise.class, "zo");
+
+        private final int[] p512;
+        private final double xo, yo, zo;
+        private final ImprovedNoiseAccess fallback;
+
+        private FastImprovedNoise(int[] p512, double xo, double yo, double zo, ImprovedNoiseAccess fallback) {
+            this.p512 = p512;
+            this.xo = xo;
+            this.yo = yo;
+            this.zo = zo;
+            this.fallback = fallback;
+        }
+
+        static FastImprovedNoise of(ImprovedNoise oct) {
+            ImprovedNoiseAccess acc = ((Object) oct instanceof ImprovedNoiseAccess a) ? a : null;
+            if (oct.getClass() != ImprovedNoise.class || F_P == null || F_XO == null || F_YO == null || F_ZO == null) {
+                return acc != null ? new FastImprovedNoise(null, 0.0, 0.0, 0.0, acc) : null;
+            }
+            try {
+                byte[] raw = (byte[]) F_P.get(oct);
+                if (raw == null || raw.length != 256) {
+                    return acc != null ? new FastImprovedNoise(null, 0.0, 0.0, 0.0, acc) : null;
+                }
+                int[] p512 = new int[512];
+                for (int i = 0; i < 256; i++) {
+                    int v = raw[i] & 255;
+                    p512[i] = v;
+                    p512[i + 256] = v;
+                }
+                return new FastImprovedNoise(p512, F_XO.getDouble(oct), F_YO.getDouble(oct), F_ZO.getDouble(oct), null);
+            } catch (Throwable ignored) {
+                return acc != null ? new FastImprovedNoise(null, 0.0, 0.0, 0.0, acc) : null;
+            }
+        }
+
+        private static double gradDot(int hash, double x, double y, double z) {
+            return switch (hash & 15) {
+                case 0 -> x + y;
+                case 1 -> -x + y;
+                case 2 -> x - y;
+                case 3 -> -x - y;
+                case 4 -> x + z;
+                case 5 -> -x + z;
+                case 6 -> x - z;
+                case 7 -> -x - z;
+                case 8 -> y + z;
+                case 9 -> -y + z;
+                case 10 -> y - z;
+                case 11 -> -y - z;
+                case 12 -> x + y;
+                case 13 -> -y + z;
+                case 14 -> -x + y;
+                default -> -y - z;
+            };
+        }
+
+        private static double smoothstep(double t) {
+            return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+        }
+
+        double noise(double x, double y, double z) {
+            if (fallback != null) {
+                return fallback.concorde$noise(x, y, z, 0.0, 0.0);
+            }
+            double d0 = x + xo;
+            double d1 = y + yo;
+            double d2 = z + zo;
+            int ix = Mth.floor(d0);
+            int iy = Mth.floor(d1);
+            int iz = Mth.floor(d2);
+            double fx = d0 - (double) ix;
+            double fy = d1 - (double) iy;
+            double fz = d2 - (double) iz;
+
+            int[] p = p512;
+            int xi = ix & 255;
+            int yi = iy & 255;
+            int zi = iz & 255;
+            int i = p[xi];
+            int j = p[xi + 1];
+            int k = p[i + yi];
+            int l = p[i + yi + 1];
+            int i1 = p[j + yi];
+            int j1 = p[j + yi + 1];
+
+            double d000 = gradDot(p[k + zi], fx, fy, fz);
+            double d100 = gradDot(p[i1 + zi], fx - 1.0, fy, fz);
+            double d010 = gradDot(p[l + zi], fx, fy - 1.0, fz);
+            double d110 = gradDot(p[j1 + zi], fx - 1.0, fy - 1.0, fz);
+            double d001 = gradDot(p[k + zi + 1], fx, fy, fz - 1.0);
+            double d101 = gradDot(p[i1 + zi + 1], fx - 1.0, fy, fz - 1.0);
+            double d011 = gradDot(p[l + zi + 1], fx, fy - 1.0, fz - 1.0);
+            double d111 = gradDot(p[j1 + zi + 1], fx - 1.0, fy - 1.0, fz - 1.0);
+
+            double sx = smoothstep(fx);
+            double sy = smoothstep(fy);
+            double sz = smoothstep(fz);
+            return Mth.lerp3(sx, sy, sz, d000, d100, d010, d110, d001, d101, d011, d111);
+        }
+    }
+
     public static final class FastNoiseSampler {
         private static final double INPUT_FACTOR = 1.0181268882175227D;
         private static final Field F_NN_FIRST = FoliosChunkConcorde1.findField(NormalNoise.class, "first");
@@ -94,16 +204,16 @@ public final class FoliosChunkConcorde4 {
 
         private final NormalNoise fallback;
         private final double nnFactor;
-        private final ImprovedNoiseAccess[] oct1;
+        private final FastImprovedNoise[] oct1;
         private final double[] inFac1;
         private final double[] w1;
-        private final ImprovedNoiseAccess[] oct2;
+        private final FastImprovedNoise[] oct2;
         private final double[] inFac2;
         private final double[] w2;
 
         private FastNoiseSampler(NormalNoise fallback, double nnFactor,
-                                 ImprovedNoiseAccess[] oct1, double[] inFac1, double[] w1,
-                                 ImprovedNoiseAccess[] oct2, double[] inFac2, double[] w2) {
+                                 FastImprovedNoise[] oct1, double[] inFac1, double[] w1,
+                                 FastImprovedNoise[] oct2, double[] inFac2, double[] w2) {
             this.fallback = fallback;
             this.nnFactor = nnFactor;
             this.oct1 = oct1;
@@ -114,11 +224,9 @@ public final class FoliosChunkConcorde4 {
             this.w2 = w2;
         }
 
-        boolean isUnrolled() {
-            return fallback == null;
-        }
+        boolean isUnrolled() { return fallback == null; }
 
-        private record PerlinFlat(ImprovedNoiseAccess[] octs, double[] inFacs, double[] weights) { }
+        private record PerlinFlat(FastImprovedNoise[] octs, double[] inFacs, double[] weights) { }
 
         private static PerlinFlat flattenPerlin(PerlinNoise pn) throws Throwable {
             if (pn == null || F_PN_LEVELS == null || F_PN_AMPS == null || F_PN_INFAC == null || F_PN_VALFAC == null) {
@@ -130,14 +238,15 @@ public final class FoliosChunkConcorde4 {
             double d2 = F_PN_VALFAC.getDouble(pn);
             if (levels == null || amps == null) return null;
 
-            List<ImprovedNoiseAccess> octList = new ArrayList<>(levels.length);
+            List<FastImprovedNoise> octList = new ArrayList<>(levels.length);
             List<Double> inList = new ArrayList<>(levels.length);
             List<Double> wList = new ArrayList<>(levels.length);
             for (int i = 0; i < levels.length; i++) {
                 ImprovedNoise oct = levels[i];
                 if (oct != null) {
-                    if (!((Object) oct instanceof ImprovedNoiseAccess acc)) return null;
-                    octList.add(acc);
+                    FastImprovedNoise fn = FastImprovedNoise.of(oct);
+                    if (fn == null) return null;
+                    octList.add(fn);
                     inList.add(d1);
                     wList.add(amps.getDouble(i) * d2);
                 }
@@ -150,7 +259,7 @@ public final class FoliosChunkConcorde4 {
                 inf[i] = inList.get(i);
                 ws[i] = wList.get(i);
             }
-            return new PerlinFlat(octList.toArray(new ImprovedNoiseAccess[0]), inf, ws);
+            return new PerlinFlat(octList.toArray(new FastImprovedNoise[0]), inf, ws);
         }
 
         public static FastNoiseSampler of(NormalNoise nn) {
@@ -185,7 +294,7 @@ public final class FoliosChunkConcorde4 {
             double s1 = 0.0;
             for (int i = 0; i < oct1.length; i++) {
                 double f = inFac1[i];
-                s1 += w1[i] * oct1[i].concorde$noise(wrapFast(x * f), wrapFast(y * f), wrapFast(z * f), 0.0, 0.0);
+                s1 += w1[i] * oct1[i].noise(wrapFast(x * f), wrapFast(y * f), wrapFast(z * f));
             }
             double sx = x * INPUT_FACTOR;
             double sy = y * INPUT_FACTOR;
@@ -193,7 +302,7 @@ public final class FoliosChunkConcorde4 {
             double s2 = 0.0;
             for (int i = 0; i < oct2.length; i++) {
                 double f = inFac2[i];
-                s2 += w2[i] * oct2[i].concorde$noise(wrapFast(sx * f), wrapFast(sy * f), wrapFast(sz * f), 0.0, 0.0);
+                s2 += w2[i] * oct2[i].noise(wrapFast(sx * f), wrapFast(sy * f), wrapFast(sz * f));
             }
             return (s1 + s2) * nnFactor;
         }
@@ -441,6 +550,8 @@ public final class FoliosChunkConcorde4 {
         LAST_PURE_COUNT = 0;
         LAST_DEDUPED_COUNT = 0;
         LAST_COMPILED_COUNT = 0;
+        LAST_FAST_NOISE = "0/0";
+        LAST_FINAL_CLS = "none";
         LAST_INTV_FAIL = "none";
     }
 
@@ -535,11 +646,16 @@ public final class FoliosChunkConcorde4 {
             }
         }
 
+        String fnInfo = noiseUnrolled + "/" + noiseTotal;
+        String fc = rFinal != null ? rFinal.getClass().getSimpleName() : "null";
+        if (compiledTotal > 0 || LAST_FAST_NOISE.equals("0/0")) {
+            LAST_FAST_NOISE = fnInfo;
+            LAST_FINAL_CLS = fc;
+        }
         FoliosChunkConcorde1.LOG.info(
-                "[Concorde v{}] DF compile: pure={}, deduped={}, compiled={}, fastNoise={}/{}, finalCls={}, hasBeard={}",
+                "[Concorde v{}] DF compile: pure={}, deduped={}, compiled={}, fastNoise={}, finalCls={}, hasBeard={}",
                 FoliosChunkConcorde1.MOD_VERSION, pureSet.size(), deduped[0], compiledTotal,
-                noiseUnrolled, noiseTotal, rFinal != null ? rFinal.getClass().getSimpleName() : "null",
-                finalHasBeardifier);
+                fnInfo, fc, finalHasBeardifier);
 
         return new RouterProfile(raw, optimized, rFinal, pureSet.isEmpty() ? null : pureSet,
                 jagged, initConstOrLow, opaqueFinal, finalHasBeardifier,
@@ -891,7 +1007,7 @@ public final class FoliosChunkConcorde4 {
     }
 
     private static final class DfCompiler implements Opcodes {
-        private static final int MAX_ISLAND_NODES = 85;
+        private static final int MAX_ISLAND_NODES = 120;
         private static final String PKG_INTERNAL = "com/folios/folioschunkconcorde";
         private static final String DF_INTERNAL = "net/minecraft/world/level/levelgen/DensityFunction";
         private static final String DF_DESC = "L" + DF_INTERNAL + ";";
@@ -1517,7 +1633,7 @@ public final class FoliosChunkConcorde4 {
     }
 
     /* =========================================================================
-     * 5. INTERVAL PROOF & DIAGNOSTICS
+     * 5. INTERVAL PROOF & DIAGNOSTICS (Fixed Mojang CamelCase Marker.Type!)
      * ========================================================================= */
     private static double safeMax(DensityFunction df) {
         try {
@@ -1541,9 +1657,7 @@ public final class FoliosChunkConcorde4 {
     public static int proveUpperAirY(RandomState rs, int floorY, int worldMaxY, int cellH, boolean noStructures) {
         RouterProfile prof = getOrCompile(rs);
         if (prof == null || prof.initialDensityConstantOrLow || cellH <= 0) return worldMaxY;
-        if (!noStructures && prof.hasBeardifier) {
-            return worldMaxY;
-        }
+        if (!noStructures && prof.hasBeardifier) return worldMaxY;
 
         UpperAirKey cached = noStructures ? prof.cachedUpperNoStruct : prof.cachedUpperWithStruct;
         if (cached != null && cached.worldMaxY == worldMaxY && cached.cellH == cellH
@@ -1590,9 +1704,7 @@ public final class FoliosChunkConcorde4 {
     }
 
     private static double[] fallbackInterval(DensityFunction df, boolean noStructures) {
-        if (!noStructures) {
-            return UNKNOWN_INTERVAL;
-        }
+        if (!noStructures) return UNKNOWN_INTERVAL;
         try {
             double lo = df.minValue();
             double hi = df.maxValue();
@@ -1685,11 +1797,14 @@ public final class FoliosChunkConcorde4 {
                         else if (v instanceof DensityFunction w) wrapped = w;
                     }
                     if (wrapped == null || mType == null) return UNKNOWN_INTERVAL;
-                    if (mType.equals("FLAT_CACHE")) {
+                    // Mojang MC 1.21.1 Marker.Type enum names are CamelCase (FlatCache, Interpolated, Cache2D, CacheOnce, CacheAllInCell)!
+                    String up = mType.toUpperCase(Locale.ROOT);
+                    if (up.equals("FLATCACHE") || up.equals("FLAT_CACHE")) {
                         return evalInterval(wrapped, 0, 0, noStructures, memo, depth + 1);
                     }
-                    if (mType.equals("INTERPOLATED") || mType.equals("CACHE_2D")
-                            || mType.equals("CACHE_ONCE") || mType.equals("CACHE_ALL_IN_CELL")) {
+                    if (up.equals("INTERPOLATED") || up.equals("CACHE2D") || up.equals("CACHE_2D")
+                            || up.equals("CACHEONCE") || up.equals("CACHE_ONCE")
+                            || up.equals("CACHEALLINCELL") || up.equals("CACHE_ALL_IN_CELL")) {
                         return evalInterval(wrapped, yMin, yMax, noStructures, memo, depth + 1);
                     }
                     if (noStructures) LAST_INTV_FAIL = "marker:" + mType;

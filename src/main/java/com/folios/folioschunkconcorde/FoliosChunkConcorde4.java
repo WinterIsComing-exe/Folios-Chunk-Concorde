@@ -8,6 +8,7 @@ import it.unimi.dsi.fastutil.doubles.DoubleList;
 import net.minecraft.core.Holder;
 import net.minecraft.util.CubicSpline;
 import net.minecraft.util.Mth;
+import net.minecraft.util.ToFloatFunction;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.levelgen.DensityFunction;
@@ -700,8 +701,7 @@ public final class FoliosChunkConcorde4 {
 
         DensityFunction rebuilt = node;
         if (doCse && sn.equals("Spline") && info.ctor != null && args[0] instanceof CubicSpline<?, ?> cs) {
-            @SuppressWarnings("unchecked")
-            CubicSpline<Object, Object> mappedSpline = rebuildCubicSpline((CubicSpline<Object, Object>) cs, visitMemo);
+            CubicSpline<?, ?> mappedSpline = rebuildCubicSpline(cs, visitMemo);
             if (mappedSpline != cs) {
                 try { rebuilt = (DensityFunction) info.ctor.newInstance(mappedSpline); }
                 catch (Throwable ignored) { rebuilt = node; }
@@ -737,7 +737,13 @@ public final class FoliosChunkConcorde4 {
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private static <C, I extends net.minecraft.util.ToFloatFunction<C>> CubicSpline<C, I> rebuildCubicSpline(
+    private static CubicSpline<?, ?> rebuildCubicSpline(
+            CubicSpline<?, ?> cs, Map<DensityFunction, DensityFunction> replMap) {
+        return rebuildCubicSplineTyped((CubicSpline) cs, replMap);
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static <C, I extends ToFloatFunction<C>> CubicSpline<C, I> rebuildCubicSplineTyped(
             CubicSpline<C, I> cs, Map<DensityFunction, DensityFunction> replMap) {
         try {
             return cs.mapAll((CubicSpline.CoordinateVisitor<I>) coord -> {
@@ -944,6 +950,31 @@ public final class FoliosChunkConcorde4 {
             }
         }
 
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        private static <C, I extends ToFloatFunction<C>> CubicSpline<C, I> compileSplineTyped(
+                CubicSpline<C, I> cs, Set<DensityFunction> pureSet,
+                IdentityHashMap<DensityFunction, DensityFunction> memo,
+                IdentityHashMap<NormalNoise, FastNoiseSampler> noiseCache,
+                int[] compCount, int depth) {
+            return cs.mapAll((CubicSpline.CoordinateVisitor<I>) coord -> {
+                RecordInfo ci = RECORD_INFO.get(coord.getClass());
+                if (ci != null && ci.ctor != null && ci.accessors.length == 1) {
+                    try {
+                        Object rawH = ci.accessors[0].invoke(coord);
+                        if (rawH instanceof Holder<?> h && h.kind() == Holder.Kind.DIRECT && h.isBound()
+                                && h.value() instanceof DensityFunction child) {
+                            DensityFunction comp = compileRoot(child, pureSet, memo, noiseCache, compCount, depth + 1);
+                            if (comp != child) {
+                                return (I) ci.ctor.newInstance(Holder.direct(comp));
+                            }
+                        }
+                    } catch (Throwable ignored) { }
+                }
+                return coord;
+            });
+        }
+
+        @SuppressWarnings({"unchecked", "rawtypes"})
         private static DensityFunction compileNonIslandChildren(DensityFunction node,
                                                                 Set<DensityFunction> pureSet,
                                                                 IdentityHashMap<DensityFunction, DensityFunction> memo,
@@ -955,24 +986,8 @@ public final class FoliosChunkConcorde4 {
                 RecordInfo info = RECORD_INFO.get(cls);
                 if (info == null || info.ctor == null) return node;
                 try {
-                    @SuppressWarnings("unchecked")
-                    CubicSpline<Object, Object> cs = (CubicSpline<Object, Object>) info.accessors[0].invoke(node);
-                    IdentityHashMap<DensityFunction, DensityFunction> localRepl = new IdentityHashMap<>(8);
-                    cs.mapAll(coord -> {
-                        RecordInfo ci = RECORD_INFO.get(coord.getClass());
-                        if (ci != null && ci.accessors.length == 1) {
-                            try {
-                                Object rawH = ci.accessors[0].invoke(coord);
-                                if (rawH instanceof Holder<?> h && h.kind() == Holder.Kind.DIRECT && h.isBound()
-                                        && h.value() instanceof DensityFunction child) {
-                                    DensityFunction comp = compileRoot(child, pureSet, memo, noiseCache, compCount, depth + 1);
-                                    localRepl.put(child, comp);
-                                }
-                            } catch (Throwable ignored) { }
-                        }
-                        return coord;
-                    });
-                    CubicSpline<Object, Object> rebuiltCs = rebuildCubicSpline(cs, localRepl);
+                    CubicSpline<?, ?> cs = (CubicSpline<?, ?>) info.accessors[0].invoke(node);
+                    CubicSpline<?, ?> rebuiltCs = compileSplineTyped((CubicSpline) cs, pureSet, memo, noiseCache, compCount, depth);
                     if (rebuiltCs != cs) return (DensityFunction) info.ctor.newInstance(rebuiltCs);
                 } catch (Throwable ignored) { }
                 return node;

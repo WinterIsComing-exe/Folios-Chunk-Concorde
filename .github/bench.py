@@ -555,7 +555,7 @@ def diagnose_failure(log_text, jstack_text):
     combined = (log_text + "\n" + jstack_text).lower()
     if "found one java-level deadlock" in combined:
         return "DEADLOCK (Found Java-level deadlock in jstack)"
-    if "semaphore.acquire" in combined and "palettedcontainer.acquire" in combined:
+    if "semaphore.acquire" in combined and ("levelchunksection.acquire" in combined or "palettedcontainer.acquire" in combined):
         return "SELF_LOCK (PalettedContainer double acquire inside doFill)"
     if "accessing palettedcontainer from multiple threads" in combined:
         return "THREADING_DETECTOR (Cross-thread PalettedContainer access)"
@@ -692,7 +692,14 @@ class ServerSession:
         try:
             if self.p.poll() is None:
                 self.send("stop")
-                self.p.wait(timeout=90)
+                try:
+                    self.p.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    print(f"  WARN: [{self.label}] stop hung >30s",flush=True)
+                    js=self._capture_jstack()
+                    print("--- STOP JSTACK ---\n"+js+"\n---",flush=True)
+                    capture_forensics(f"{self.label}_stop",self.cwd,self.log_path,js)
+                    self.kill()
         except Exception:
             self.kill()
         finally:

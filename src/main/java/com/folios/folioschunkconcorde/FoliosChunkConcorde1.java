@@ -52,6 +52,7 @@ import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.AddReloadListenerEvent;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
+import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import org.objectweb.asm.tree.ClassNode;
@@ -196,6 +197,7 @@ public final class FoliosChunkConcorde1 {
             ACTIVE_SERVER = e.getServer();
             SERVER_STARTED = true;
             SlipstreamIO.applyCompressionMode(ConcordeConfig.current().compressionMode);
+            SlipstreamIO.setShuttingDown(false);
             SlipstreamIO.resetState();
             ParallelMailbox.resetOnStop();
             FastChunkNbt.bindServer(e.getServer());
@@ -223,16 +225,22 @@ public final class FoliosChunkConcorde1 {
         @SubscribeEvent
         public static void onServerStopping(ServerStoppingEvent e) {
             SERVER_STARTED = false;
+            SlipstreamIO.setShuttingDown(true);
             boolean drained = ConcordeFlow.shutdown();
             if (!drained) {
                 LOG.warn("[Concorde v7.0] Worker pool did not drain cleanly before shutdown timeout.");
             }
             ParallelMailbox.resetOnStop();
             GeoWakeScheduler.reset();
+        }
+
+        @SubscribeEvent
+        public static void onServerStopped(ServerStoppedEvent e) {
             SlipstreamIO.clear();
             clearAllCaches();
             FastChunkNbt.bindServer(null);
             ACTIVE_SERVER = null;
+            SlipstreamIO.setShuttingDown(false);
         }
     }
 

@@ -1008,6 +1008,8 @@ public final class FoliosChunkConcorde2 {
         private static final int BURST_THRESHOLD = 4;
         private static volatile boolean pregenActive = false;
         private static volatile boolean cruiseActiveAny = false;
+        private static volatile boolean shuttingDown = false;
+        public static void setShuttingDown(boolean v) { shuttingDown = v; }
 
         private static final Set<WeakReference<Deflater>> ALL_DEFLATERS =
                 Collections.newSetFromMap(new ConcurrentHashMap<>());
@@ -1051,6 +1053,7 @@ public final class FoliosChunkConcorde2 {
             LAST_PREGEN_SIGNAL_NS.set(0L);
             BURST_WINDOW_START_NS.set(0L);
             BURST_COUNT.set(0);
+            shuttingDown = false;
             clearRegionCaches();
             GeoSleepEngine.refreshActiveRuntimeSleep();
         }
@@ -1155,15 +1158,18 @@ public final class FoliosChunkConcorde2 {
         public static OutputStream wrapFastDeflate(OutputStream out) {
             int want = ConcordeConfig.current().deflateLevel;
             ConcordeTelemetry.deflateChunks.increment();
-            if (Boolean.TRUE.equals(TL_IN_USE.get())) {
+            if (shuttingDown || Boolean.TRUE.equals(TL_IN_USE.get())) {
                 return new DirectPooledDeflaterOut(out, new Deflater(want), new byte[8192], new byte[8192], false, null);
             }
             Deflater def = TL_DEFLATER.get();
-            if (TL_LVL.get() != want) {
-                def.setLevel(want);
-                TL_LVL.set(want);
+            try {
+                if (TL_LVL.get() != want) { def.setLevel(want); TL_LVL.set(want); }
+                def.reset();
+            } catch (Throwable t) {
+                TL_DEFLATER.remove();
+                TL_LVL.remove();
+                return new DirectPooledDeflaterOut(out, new Deflater(want), new byte[8192], new byte[8192], false, null);
             }
-            def.reset();
             byte[] inBuf = TL_IN_BUF.get();
             byte[] outBuf = TL_OUT_BUF.get();
             DirectPooledDeflaterOut stream = new DirectPooledDeflaterOut(out, def, inBuf, outBuf, true, Thread.currentThread());
@@ -1260,10 +1266,9 @@ public final class FoliosChunkConcorde2 {
                     out.close();
                 } finally {
                     if (isPooled && Thread.currentThread() == owner) {
-                        def.reset();
-                        TL_IN_USE.set(Boolean.FALSE);
+                        try { def.reset(); } catch (Throwable ig) { TL_DEFLATER.remove(); TL_LVL.remove(); try { def.end(); } catch (Throwable i2) {} } finally { TL_IN_USE.set(Boolean.FALSE); }
                     } else {
-                        def.end();
+                        try { def.end(); } catch (Throwable ig) {}
                     }
                 }
             }

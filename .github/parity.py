@@ -399,7 +399,15 @@ def run_world(label, with_jar, overrides=None, dimension="minecraft:overworld",
         send("save-all flush")
         wait_for("Saved the game", 120)
         send("stop")
-        p.wait(timeout=60)
+        try:
+            p.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            pr=subprocess.run(["pgrep","-P",str(p.pid)],capture_output=True,text=True)
+            jp=pr.stdout.strip().split()[0] if pr.stdout.strip() else str(p.pid)
+            js=subprocess.run(["jstack","-l",jp],capture_output=True,text=True,timeout=8).stdout
+            print(f"--- PARITY[{label}] STOP JSTACK ---\n"+js[:6000]+"\n---",flush=True)
+            _kill_proc_group(p)
+            raise TimeoutError(f"parity[{label}] stop hung >30s")
 
         sub = DIM_SUBDIR.get(dimension, "")
         world_root = os.path.join(run_dir, "world", sub) if sub else os.path.join(run_dir, "world")

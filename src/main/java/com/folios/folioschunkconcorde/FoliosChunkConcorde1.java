@@ -7,6 +7,7 @@ import com.folios.folioschunkconcorde.FoliosChunkConcorde2.SlipstreamIO;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde3.PlacementStreams;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde4.BaseHeightCache;
 import com.folios.folioschunkconcorde.mixin.FoliosChunkConcordeMixin.BiomeManagerAccessor;
+import com.folios.folioschunkconcorde.mixin.FoliosChunkConcordeMixin.LevelChunkSectionAccessor;
 import com.google.common.collect.ImmutableMap;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
@@ -25,9 +26,12 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeManager;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.NoiseChunk;
@@ -104,7 +108,6 @@ public final class FoliosChunkConcorde1 {
                 ModFlags.HAS_LITHOSTITCHED, cfg.compressionMode, cfg.deflateLevel);
     }
 
-    /** Single-source mod capability detection shared by ConcordeMixinPlugin and @Mod constructor. */
     public static final class ModFlags {
         public static volatile boolean DETECTED;
         public static volatile boolean HAS_C2ME;
@@ -167,7 +170,6 @@ public final class FoliosChunkConcorde1 {
         }
     }
 
-    /** Clears non-locking caches safely while server is live (never clears live ParallelMailbox tickets!). */
     public static void clearAllCaches() {
         SurfaceCompiler.clearCaches();
         FoliosChunkConcorde3.clearAllCaches();
@@ -219,7 +221,7 @@ public final class FoliosChunkConcorde1 {
                         MOD_VERSION);
             }
             if (ModFlags.HAS_ZFASTNOISE) {
-                LOG.info("[Concorde v{}] Note: zFastNoise detected — yielding noise/router mixins (NoiseGenDoFill, NoiseChunkBand, RandomState, NoiseChunkWrapPrelim); keeping parallel stages active for testing.",
+                LOG.info("[Concorde v{}] Note: zFastNoise detected — yielding noise/router mixins; keeping parallel stages active for testing.",
                         MOD_VERSION);
             }
         }
@@ -547,7 +549,6 @@ public final class FoliosChunkConcorde1 {
                 compMode = "server";
             }
 
-            // Support legacy skipDynamicLightBlocks key during v7 -> v8 transition.
             boolean checkDyn = props.containsKey("checkDynamicLightBlocks")
                     ? getBool(props, "checkDynamicLightBlocks", true)
                     : getBool(props, "skipDynamicLightBlocks", true);
@@ -631,7 +632,7 @@ public final class FoliosChunkConcorde1 {
     }
 
     /* =========================================================================
-     * 2. CAPABILITY NEGOTIATOR (Uses unified ModFlags; atomic coupled yields!)
+     * 2. CAPABILITY NEGOTIATOR
      * ========================================================================= */
     public static final class ConcordeMixinPlugin implements IMixinConfigPlugin {
         @Override
@@ -643,7 +644,6 @@ public final class FoliosChunkConcorde1 {
 
         @Override
         public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
-            // Coupled noise + router group yielded atomically.
             if ((mixinClassName.endsWith("$NoiseGenDoFillMixin")
                     || mixinClassName.endsWith("$NoiseChunkBandMixin")
                     || mixinClassName.endsWith("$RandomStateMixin"))
@@ -674,7 +674,6 @@ public final class FoliosChunkConcorde1 {
                     && (ModFlags.HAS_C2ME || ModFlags.HAS_MOONRISE
                     || ModFlags.HAS_FASTCHUNKGEN || ModFlags.HAS_CHUNKOPT)) return false;
 
-            // zfastnoise intentionally decoupled here for CI verification!
             if ((mixinClassName.endsWith("$ChunkMapParallelMixin")
                     || mixinClassName.endsWith("$ChunkMapSaveGuardMixin"))
                     && (ModFlags.HAS_C2ME || ModFlags.HAS_MOONRISE || ModFlags.HAS_NOISIUM
@@ -746,7 +745,6 @@ public final class FoliosChunkConcorde1 {
         public static final LongAdder spireExtends = new LongAdder();
         public static final LongAdder noiseNanos = new LongAdder();
 
-        public static final LongAdder dfNodesDeduped = new LongAdder();
         public static final LongAdder wrapShortCircuits = new LongAdder();
         public static final LongAdder baseHeightHits = new LongAdder();
         public static final LongAdder baseHeightMisses = new LongAdder();
@@ -795,7 +793,6 @@ public final class FoliosChunkConcorde1 {
             noiseUniformSolid.reset();
             spireExtends.reset();
             noiseNanos.reset();
-            dfNodesDeduped.reset();
             wrapShortCircuits.reset();
             baseHeightHits.reset();
             baseHeightMisses.reset();
@@ -877,12 +874,13 @@ public final class FoliosChunkConcorde1 {
                     "=== Folio's Chunk Concorde v" + MOD_VERSION + " Stats ===",
                     String.format(Locale.ROOT, "Mode: enabled=%s profile=%s par=%s cps=%.2f (full=%d) freeHeap=%dMB",
                             cfg.enabled, cfg.profile, parState, recentCps(), totalFullChunks.sum(), freeHeapMB()),
-                    String.format(Locale.ROOT, "NOISE: chunks=%d avg=%.2fms | skippedCells=%d solidSec=%d intvOk=%d spireExt=%d",
+                    String.format(Locale.ROOT, "NOISE: chunks=%d avg=%.2fms | skippedCells=%d solidSec=%d intvOk=%d intvFail=%s spireExt=%d",
                             noiseChunksBanded.sum(), (noiseNanos.sum() / 1e6) / nc,
                             noiseBandCellsSkipped.sum(), noiseUniformSolid.sum(),
-                            noiseIntervalsProved.sum(), spireExtends.sum()),
-                    String.format(Locale.ROOT, "DFGRAPH: cseDedup=%d pure=%d wrapSC=%d | baseH=%.1f%%(%d/%d)",
-                            dfNodesDeduped.sum(), FoliosChunkConcorde4.lastPureCount(), wrapShortCircuits.sum(),
+                            noiseIntervalsProved.sum(), FoliosChunkConcorde4.lastIntvFail(), spireExtends.sum()),
+                    String.format(Locale.ROOT, "DFGRAPH: cseDedup=%d pure=%d compiled=%d wrapSC=%d | baseH=%.1f%%(%d/%d)",
+                            FoliosChunkConcorde4.lastDedupedCount(), FoliosChunkConcorde4.lastPureCount(),
+                            FoliosChunkConcorde4.lastCompiledCount(), wrapShortCircuits.sum(),
                             100.0 * bhHit / bhTot, bhHit, bhTot),
                     String.format(Locale.ROOT, "SURFACE: chunks=%d avg=%.2fms | trimmed=%.1f%% | lightSecSkip=%d",
                             surfaceChunksSliced.sum(), (surfaceNanos.sum() / 1e6) / sc,
@@ -904,11 +902,6 @@ public final class FoliosChunkConcorde1 {
 
     /* =========================================================================
      * 5. SURFACE COMPILER v8.0
-     *    - Safe DCL (no premature initAttempted)
-     *    - 2-generation bounded ROOT_CACHE (eliminates permanent 4,096-key cliff!)
-     *    - Zero-alloc ProbeKey + reusable Consumer on cache hits
-     *    - Unmapped-biome soundness guard (id < 0 or missing ResourceKey -> bail)
-     *    - Guarded volatile lastRootCls (no cross-core false sharing!)
      * ========================================================================= */
     public static final class SurfaceCompiler {
         private static final String SR_PKG = "net.minecraft.world.level.levelgen.SurfaceRules";
@@ -1202,7 +1195,6 @@ public final class FoliosChunkConcorde1 {
                 Biome b = reg.byId(id);
                 if (b != null) reg.getResourceKey(b).ifPresent(biomes::add);
             }
-            // Bail if any biome ID lacked a ResourceKey (prevents false static pruning!).
             if (biomes.isEmpty() || biomes.size() != card) {
                 lastBail = "no-keys";
                 return root;
@@ -1347,7 +1339,7 @@ public final class FoliosChunkConcorde1 {
     }
 
     /* =========================================================================
-     * 6. NOISE BAND ENGINE v8.0 (GeoSleep helpers cleanly removed)
+     * 6. NOISE BAND ENGINE v8.0 (Scratch-buffer slab + O(1) solid collapse)
      * ========================================================================= */
     public static final class NoiseBandEngine {
         public static final class ChunkScratchSlab {
@@ -1355,13 +1347,37 @@ public final class FoliosChunkConcorde1 {
             public final short[] topWorld = new short[256];
             public final short[] topOcean = new short[256];
             public boolean[] dirty = new boolean[32];
+            public boolean[] wasEmpty = new boolean[32];
+            public short[] nonEmpty = new short[32];
+            public short[] tickBlk = new short[32];
+            public short[] tickFld = new short[32];
+            public BlockState[] firstState = new BlockState[32];
+            public boolean[] uniformSame = new boolean[32];
+            public BlockState[][] secBufs = new BlockState[32][];
             public final net.minecraft.core.BlockPos.MutableBlockPos mpos =
                     new net.minecraft.core.BlockPos.MutableBlockPos();
 
             public void ensureSections(int len) {
                 if (dirty.length < len) {
                     dirty = new boolean[len];
+                    wasEmpty = new boolean[len];
+                    nonEmpty = new short[len];
+                    tickBlk = new short[len];
+                    tickFld = new short[len];
+                    firstState = new BlockState[len];
+                    uniformSame = new boolean[len];
+                    secBufs = Arrays.copyOf(secBufs, len);
                 }
+            }
+
+            public BlockState[] getOrInitSecBuf(int sy, BlockState air) {
+                BlockState[] b = secBufs[sy];
+                if (b == null) {
+                    b = new BlockState[4096];
+                    secBufs[sy] = b;
+                }
+                Arrays.fill(b, air);
+                return b;
             }
         }
 
@@ -1402,6 +1418,17 @@ public final class FoliosChunkConcorde1 {
             int m = grid[0];
             for (int i = 1; i < grid.length; i++) if (grid[i] > m) m = grid[i];
             return m;
+        }
+
+        public static void fillUniformSectionO1(LevelChunkSection section, BlockState state,
+                                                short nonEmpty, short tickBlk, short tickFld) {
+            PalettedContainer<BlockState> single = new PalettedContainer<>(
+                    Block.BLOCK_STATE_REGISTRY, state, PalettedContainer.Strategy.SECTION_STATES);
+            LevelChunkSectionAccessor acc = (LevelChunkSectionAccessor) section;
+            acc.concorde$setStates(single);
+            acc.concorde$setNonEmptyBlockCount(nonEmpty);
+            acc.concorde$setTickingBlockCount(tickBlk);
+            acc.concorde$setTickingFluidCount(tickFld);
         }
 
         public static void commitHeightmaps(ChunkAccess chunk, short[] topWorld, short[] topOcean, int minY) {

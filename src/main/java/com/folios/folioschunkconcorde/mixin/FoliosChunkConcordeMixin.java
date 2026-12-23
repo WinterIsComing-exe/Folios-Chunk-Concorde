@@ -361,7 +361,7 @@ public final class FoliosChunkConcordeMixin {
         private int concorde$cachedPrelim(int x, int z, Operation<Integer> original) {
             if (!ConcordeConfig.current().enabled) return original.call(x, z);
             int cw = this.cellWidth;
-            if (cw <= 0) return original.call(x, z);
+            if (cw != 4) return original.call(x, z);
             int fx = x & ~3;
             int fz = z & ~3;
             int dx = fx - this.firstCellX * cw;

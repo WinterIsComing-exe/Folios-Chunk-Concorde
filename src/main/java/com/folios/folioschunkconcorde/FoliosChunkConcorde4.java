@@ -694,7 +694,7 @@ public final class FoliosChunkConcorde4 {
             DensityFunction outNode = node;
             if (modRec != null) {
                 Object[] args = new Object[modRec.accessors.length];
-                boolean chg = false;
+                boolean chg = false, failed = false;
                 for (int i = 0; i < modRec.accessors.length; i++) {
                     try {
                         Object v = modRec.accessors[i].invoke(node);
@@ -713,9 +713,9 @@ public final class FoliosChunkConcorde4 {
                         } else {
                             args[i] = v;
                         }
-                    } catch (Throwable ignored) { }
+                    } catch (Throwable ignored) { failed = true; break; }
                 }
-                if (doCse && chg && modRec.ctor != null) {
+                if (doCse && chg && !failed && modRec.ctor != null) {
                     try { outNode = (DensityFunction) modRec.ctor.newInstance(args); }
                     catch (Throwable ignored) { outNode = node; }
                 }
@@ -1202,14 +1202,11 @@ public final class FoliosChunkConcorde4 {
                                        IdentityHashMap<NormalNoise, FastNoiseSampler> noiseCache,
                                        int[] compCount, int depth) {
             if (depIdx.containsKey(n)) return;
-            if (!isCompilableOp(n) || (!isSimpleConst(n) && nodeCounter[0] >= MAX_ISLAND_NODES)) {
-                addDep(n, depsList, depIdx, pureSet, memo, noiseCache, compCount, depth);
-                return;
-            }
             int rc = refCounts.getOrDefault(n, 0);
-            refCounts.put(n, rc + 1);
+            if (rc > 0) { refCounts.put(n, rc + 1); if (uncond) uncondCounts.put(n, uncondCounts.getOrDefault(n, 0) + 1); return; }
+            if (!isCompilableOp(n) || (!isSimpleConst(n) && nodeCounter[0] >= MAX_ISLAND_NODES)) { addDep(n, depsList, depIdx, pureSet, memo, noiseCache, compCount, depth); return; }
+            refCounts.put(n, 1);
             if (uncond) uncondCounts.put(n, uncondCounts.getOrDefault(n, 0) + 1);
-            if (rc > 0) return;
 
             nodeCounter[0]++;
             String sn = n.getClass().getSimpleName();

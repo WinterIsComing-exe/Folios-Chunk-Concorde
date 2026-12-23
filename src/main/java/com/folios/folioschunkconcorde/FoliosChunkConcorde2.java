@@ -530,6 +530,7 @@ public final class FoliosChunkConcorde2 {
             final Supplier<CompletableFuture<ChunkAccess>> vanillaCall;
             final CompletableFuture<ChunkAccess> outFut = new CompletableFuture<>();
             final boolean runVanillaOnly;
+            boolean dispatchedAsVanilla;
             int skips;
 
             Task(DimState ds, WorldGenContext wgCtx, StaticCache2D<GenerationChunkHolder> cache,
@@ -571,7 +572,7 @@ public final class FoliosChunkConcorde2 {
             try {
                 DimState ds = DIMS.get(dim);
                 if (ds != null && ds.busy.isEmpty()) {
-                    DIMS.remove(dim);
+                    boolean hp=false; for (Task pt : PENDING) if (pt.ds==ds) { hp=true; break; } if (!hp) DIMS.remove(dim);
                 }
             } finally {
                 TICKET_LOCK.unlock();
@@ -791,13 +792,13 @@ public final class FoliosChunkConcorde2 {
 
             ChunkPos pos = holder.getPos();
             long[] claimed = buildFootprint(pos, rad);
-            DimState ds = DIMS.computeIfAbsent(level.dimension(), d -> new DimState());
             boolean runPoolNow = false;
             boolean runVanNow = false;
             Task task;
 
             TICKET_LOCK.lock();
             try {
+                DimState ds = DIMS.computeIfAbsent(level.dimension(), d -> new DimState());
                 if (draining) forceVanilla = true;
                 if (forceVanilla && poolInFlight == 0 && vanillaInFlight == 0 && PENDING.isEmpty()) {
                     return null;
@@ -806,6 +807,7 @@ public final class FoliosChunkConcorde2 {
                     task = new Task(ds, wgCtx, cache, chunk, status, step, pos, rad, claimed,
                             false, true, vanillaExec, vanillaCall);
                     if (!intersects(ds.busy, claimed)) {
+                        task.dispatchedAsVanilla=true;
                         for (long k : claimed) ds.busy.add(k);
                         vanillaInFlight++;
                         TOTAL_ACTIVE.incrementAndGet();
@@ -819,6 +821,7 @@ public final class FoliosChunkConcorde2 {
                     task = new Task(ds, wgCtx, cache, chunk, status, step, pos, rad, claimed,
                             StageProfiler.enabled(), false, vanillaExec, vanillaCall);
                     if (poolInFlight < maxIn && !intersects(ds.busy, claimed)) {
+                        task.dispatchedAsVanilla=false;
                         for (long k : claimed) ds.busy.add(k);
                         poolInFlight++;
                         TOTAL_ACTIVE.incrementAndGet();
@@ -844,14 +847,16 @@ public final class FoliosChunkConcorde2 {
         private static CompletableFuture<ChunkAccess> enqueueVanillaBarrier(
                 ServerLevel level, ChunkPos pos, int rad, ChunkStatus status, ChunkStep step,
                 ChunkAccess chunk, Executor vanillaExec, Supplier<CompletableFuture<ChunkAccess>> vanillaCall) {
-            DimState ds = DIMS.computeIfAbsent(level.dimension(), d -> new DimState());
             long[] claimed = buildFootprint(pos, rad);
-            Task task = new Task(ds, null, null, chunk, status, step, pos, rad, claimed,
-                    false, true, vanillaExec, vanillaCall);
+            Task task;
             boolean runNow = false;
             TICKET_LOCK.lock();
             try {
+                DimState ds = DIMS.computeIfAbsent(level.dimension(), d -> new DimState());
+                task = new Task(ds, null, null, chunk, status, step, pos, rad, claimed,
+                    false, true, vanillaExec, vanillaCall);
                 if (!intersects(ds.busy, claimed)) {
+                    task.dispatchedAsVanilla=true;
                     for (long k : claimed) ds.busy.add(k);
                     vanillaInFlight++;
                     TOTAL_ACTIVE.incrementAndGet();
@@ -911,9 +916,11 @@ public final class FoliosChunkConcorde2 {
                         it.remove();
                         for (long k : t.claimed) ds.busy.add(k);
                         if (forceVanilla) {
+                            t.dispatchedAsVanilla=true;
                             vanillaInFlight++;
                             vanillaOut.add(t);
                         } else {
+                            t.dispatchedAsVanilla=false;
                             poolInFlight++;
                             readyOut.add(t);
                         }
@@ -1015,7 +1022,7 @@ public final class FoliosChunkConcorde2 {
             Task cur;
             while ((cur = q.poll()) != null) {
                 overflow.clear();
-                if (cur.runVanillaOnly || LATCHED_OFF.contains(cur.status)) {
+                if (cur.dispatchedAsVanilla) {
                     runVanillaTask(cur, true);
                 } else {
                     executeStep(cur, overflow);

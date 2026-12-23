@@ -579,7 +579,7 @@ public final class FoliosChunkConcorde2 {
         }
 
         /** Called in ServerStoppingEvent BEFORE ConcordeFlow.shutdown(). Pumps mainLoop to avoid self-deadlock. */
-        public static boolean drainOnStop(long timeoutMs, BlockableEventLoop<Runnable> mainLoop) {
+        public static boolean drainOnStop(long timeoutMs, BlockableEventLoop<?> mainLoop) {
             long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
             ArrayList<Task> readyOut = new ArrayList<>(8);
             ArrayList<Task> vanillaOut = new ArrayList<>(4);

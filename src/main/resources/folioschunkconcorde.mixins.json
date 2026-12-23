@@ -7,7 +7,6 @@
   "mixins": [
     "FoliosChunkConcordeMixin$LevelChunkSectionAccessor",
     "FoliosChunkConcordeMixin$BiomeManagerAccessor",
-    "FoliosChunkConcordeMixin$ChunkGeneratorAccessor",
     "FoliosChunkConcordeMixin$StructureTemplateAccessor",
     "FoliosChunkConcordeMixin$StructurePlaceSettingsAccessor",
     "FoliosChunkConcordeMixin$CountPlacementAccessor",
@@ -24,21 +23,16 @@
     "FoliosChunkConcordeMixin$PlacedFeatureDuckMixin",
     "FoliosChunkConcordeMixin$OreConfigDuckMixin",
     "FoliosChunkConcordeMixin$StructureTemplateDuckMixin",
-    "FoliosChunkConcordeMixin$ChunkAccessGeoDuck",
     "FoliosChunkConcordeMixin$ChunkAccessLightMixin",
-    "FoliosChunkConcordeMixin$LevelChunkPromoMixin",
     "FoliosChunkConcordeMixin$NoiseChunkAccess",
     "FoliosChunkConcordeMixin$NoiseChunkWrapPrelimMixin",
     "FoliosChunkConcordeMixin$NoiseChunkBandMixin",
     "FoliosChunkConcordeMixin$RandomStateMixin",
     "FoliosChunkConcordeMixin$NoiseGenBaseHeightMixin",
     "FoliosChunkConcordeMixin$NoiseGenDoFillMixin",
-    "FoliosChunkConcordeMixin$NoiseGenMobsMixin",
-    "FoliosChunkConcordeMixin$ChunkGenDecorMixin",
     "FoliosChunkConcordeMixin$SurfaceSystemMixin",
     "FoliosChunkConcordeMixin$PlacedFeatureMixin",
     "FoliosChunkConcordeMixin$OreFeatureMixin",
-    "FoliosChunkConcordeMixin$DiskFeatureMixin",
     "FoliosChunkConcordeMixin$StructureTemplateMixin",
     "FoliosChunkConcordeMixin$JigsawLayoutMixin",
     "FoliosChunkConcordeMixin$StructureStartRefMixin",
@@ -46,11 +40,9 @@
     "FoliosChunkConcordeMixin$NetherFortressSyncMixin",
     "FoliosChunkConcordeMixin$ChunkSerializerMixin",
     "FoliosChunkConcordeMixin$RegionVersionMixin",
-    "FoliosChunkConcordeMixin$RegionStorageMixin",
-    "FoliosChunkConcordeMixin$ServerLevelMixin",
-    "FoliosChunkConcordeMixin$LevelBreachMixin",
     "FoliosChunkConcordeMixin$ChunkMapTelemetryMixin",
-    "FoliosChunkConcordeMixin$ChunkMapParallelMixin"
+    "FoliosChunkConcordeMixin$ChunkMapParallelMixin",
+    "FoliosChunkConcordeMixin$ChunkMapSaveGuardMixin"
   ],
   "injectors": {
     "defaultRequire": 1

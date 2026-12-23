@@ -86,7 +86,7 @@ import java.util.function.Predicate;
 public final class FoliosChunkConcorde1 {
     public static final String MOD_ID = "folioschunkconcorde";
     public static final Logger LOG = LogUtils.getLogger();
-    public static volatile String MOD_VERSION = "8.0.0";
+    public static volatile String MOD_VERSION = "1.0.0";
     public static volatile MinecraftServer ACTIVE_SERVER;
 
     public interface BiomeMaskHolder {

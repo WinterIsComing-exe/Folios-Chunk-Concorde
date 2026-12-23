@@ -1,4 +1,4 @@
-# Folio's Chunk Concorde (`v8.0.0`)
+# Folio's Chunk Concorde (`v1.0.0`)
 
 Standalone, pure-JVM worldgen and pregeneration accelerator for **Minecraft 1.21.1 / NeoForge 21.1.268 / Java 21**.
 
@@ -22,7 +22,7 @@ Switch live or in `config/folioschunkconcorde.properties`:
 - `/concorde profile subsonic`
 
 > **Upgrading from v6/v7 `geosleep` or `turbo`?**
-> `geosleep`, `turbo`, and `exact` were retired in `v8.0.0`. If you have an existing world generated with v6/v7 `geosleep`/`turbo`, **run `/concorde wakeall` on v7 and save first** before updating to `v8.0.0` — otherwise previously sleeping chunks will remain solid stone/deepslate underground. Legacy profile names in config automatically migrate (`safe_dag`/`parallel` → `supersonic`; `safe`/`exact`/`geosleep`/`turbo` → `subsonic`).
+> `geosleep`, `turbo`, and `exact` were retired in `v1.0.0`. If you have an existing world generated with v6/v7 `geosleep`/`turbo`, **run `/concorde wakeall` on v7 and save first** before updating to `v1.0.0` — otherwise previously sleeping chunks will remain solid stone/deepslate underground. Legacy profile names in config automatically migrate (`safe_dag`/`parallel` → `supersonic`; `safe`/`exact`/`geosleep`/`turbo` → `subsonic`).
 
 ---
 
@@ -37,7 +37,7 @@ Switch live or in `config/folioschunkconcorde.properties`:
 | v8.0 Phase B1 *(before B2/B3)* | AMD EPYC 7763 | `17.13` *(16.99–17.27)* | **`26.72`** (`1.56x`, `+56.0%`) | **`30.39`** (`1.77x`, `+77.4%`) |
 | v8.0 Phase B2 *(before B3)* | Intel Xeon 6975P-C | `24.17` *(24.04–24.31)* | **`36.24`** (`1.50x`, `+49.9%`) | **`43.98`** (`1.82x`, `+81.9%`) |
 
-*(Fill in final `v8.0.0` table after running `full_release_suite` `reps=3` across `vanilla_only`, `terratonic`, `terratonic_sl_li`, `terratonic_zfastnoise`, `bop_villages`, `mega_structures`, and `ru_better_caves`, plus Overworld `.mca` parity and `soak_100k` results.)*
+*(Fill in final `v1.0.0` table after running `full_release_suite` `reps=3` across `vanilla_only`, `terratonic`, `terratonic_sl_li`, `terratonic_zfastnoise`, `bop_villages`, `mega_structures`, and `ru_better_caves`, plus Overworld `.mca` parity and `soak_100k` results.)*
 
 ### Companion Mod Stack Tip
 - **ScalableLux** (`0.1.0.1+`) pairs cleanly with Concorde and removes vanilla lighting bottlenecks on tall modded terrain (Concorde yields `ChunkAccessLightMixin` automatically).
@@ -49,7 +49,7 @@ Switch live or in `config/folioschunkconcorde.properties`:
 
 Concorde uses `IMixinConfigPlugin` to yield overlapping hooks automatically (check `/concorde diag` or `/concorde stats` for `par=ACTIVE` vs `par=YIELDED(<reason>)`):
 
-| Mod(s) | Behavior in v8.0.0 |
+| Mod(s) | Behavior in v1.0.0 |
 |---|---|
 | Terralith, Tectonic, Lithostitched, TerraBlender, Biomes O' Plenty, CTOV, Towns & Towers, WDA, Repurposed Structures, Dungeons & Taverns, YUNG's Better Caves | Supported (`terratonic`, `bop_villages`, `mega_structures` tested in CI) |
 | ScalableLux / Starlight | Supported — yields `ChunkAccessLightMixin` |
@@ -95,4 +95,4 @@ Concorde uses `IMixinConfigPlugin` to yield overlapping hooks automatically (che
 ---
 
 ## License
-MIT — see `TEMPLATE_LICENSE.txt`.
+All Rights Reserved - see `LICENSE`.

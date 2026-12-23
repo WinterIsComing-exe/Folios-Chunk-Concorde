@@ -410,7 +410,7 @@ public final class FoliosChunkConcorde3 {
                     return !c.getMethod("getLightEmission", BlockState.class, BlockGetter.class, BlockPos.class)
                             .getDeclaringClass().isInterface();
                 } catch (Throwable t) {
-                    return false;
+                    return true;
                 }
             }
         };
@@ -796,7 +796,8 @@ public final class FoliosChunkConcorde3 {
             if (settings.getBoundingBox() != null || !settings.getRotationPivot().equals(BlockPos.ZERO)) {
                 return false;
             }
-            if (((StructurePlaceSettingsAccessor) settings).concorde$getPalette() != -1) {
+            int pal = ((StructurePlaceSettingsAccessor) settings).concorde$getPalette();
+            if (pal != -1 && pal != 0) {
                 return false;
             }
             List<?> palettes = ((StructureTemplateAccessor) tpl).concorde$getPalettes();

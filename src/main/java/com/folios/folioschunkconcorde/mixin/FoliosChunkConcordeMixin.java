@@ -622,7 +622,7 @@ public final class FoliosChunkConcordeMixin {
                             chunkMinX, chunkMinZ, worldMinY, worldMaxY,
                             loopMaxCy + 1, cellCountY - 1, false, defaultBlock, air, useDirect, slab);
                 } catch (Throwable t) {
-                    ConcordeTelemetry.fallbackErrors.increment();
+                    ConcordeTelemetry.fallbackErrors.increment(); com.folios.folioschunkconcorde.FoliosChunkConcorde1.LOG.warn("[Concorde v{}] spireExtends fallback: {}", com.folios.folioschunkconcorde.FoliosChunkConcorde1.MOD_VERSION, t.toString());
                 } finally {
                     NoiseBandEngine.clearActiveBand();
                     topNc.stopInterpolation();

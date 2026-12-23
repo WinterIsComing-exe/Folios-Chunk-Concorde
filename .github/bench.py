@@ -856,6 +856,7 @@ def run_one(suite_name, resolved_mods, gc_mode, rep, mode, radius=RADIUS, mwc=MA
             subprocess.run(["jcmd", str(java_pid), "JFR.stop", "name=concorde"],
                            capture_output=True, text=True, timeout=15)
             jsum = subprocess.run(["jfr", "summary", jfr_path], capture_output=True, text=True, timeout=30)
+            if jsum.returncode != 0: print(f"  WARN: [{label}] jfr summary rc={jsum.returncode}: {jsum.stderr[:200]}", flush=True)
             jtop = subprocess.run(["jfr", "print", "--events", "jdk.ExecutionSample", jfr_path],
                                   capture_output=True, text=True, timeout=60)
             frames = re.findall(r'^\s+([\w.$]+\([\w$.:, \[\]]*\))', jtop.stdout, re.MULTILINE)
@@ -1372,7 +1373,7 @@ def main():
 
             if RUN_ABLATION and has_budget(420):
                 ab_r = min(RADIUS, 320)
-                if not sub_ablation_done and (len(suites) == 1 or suite["name"] == "terratonic"):
+                if not sub_ablation_done and ((len(suites) == 1 and suite["name"] != "mega_structures") or suite["name"] == "terratonic"):
                     sub_ablation_done = True
                     sr["ablation"] = run_ablation_suite(suite["name"], resolved, GC_LIST[0], "subsonic", SUBSONIC_ABLATION_TOGGLES, ab_r)
                     flush_summary(all_suites, manifest_lines, raw_blocks)

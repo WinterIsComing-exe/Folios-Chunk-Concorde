@@ -561,8 +561,8 @@ def compare(ref_bundle, test_bundle):
             if is_int:
                 int_hm_chunks += 1
             set_first(f"`{pos} hm_diff`")
-        if ca["is_light_on"] != cb["is_light_on"]:
-            light_chunks += 1
+        cl_d = ca["is_light_on"] != cb["is_light_on"]
+        if cl_d:
             set_first(f"`{pos} isLightOn {ca['is_light_on']}→{cb['is_light_on']}`")
         if ca["structures_hash"] != cb["structures_hash"]:
             struct_chunks += 1
@@ -574,7 +574,7 @@ def compare(ref_bundle, test_bundle):
             tick_chunks += 1
             set_first(f"`{pos} tick_diff`")
 
-        cb_d = cbm_d = cl_d = False
+        cb_d = cbm_d = False
         for sy in sorted(set(ca["sections"]) | set(cb["sections"])):
             sa, sb = ca["sections"].get(sy), cb["sections"].get(sy)
             if not sa or not sb:

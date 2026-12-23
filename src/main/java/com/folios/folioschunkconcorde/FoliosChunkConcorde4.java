@@ -1108,7 +1108,7 @@ public final class FoliosChunkConcorde4 {
                 if (ci != null && ci.ctor != null && ci.accessors.length == 1) {
                     try {
                         Object rawH = ci.accessors[0].invoke(coord);
-                        if (rawH instanceof Holder<?> h && h.isBound()
+                        if (rawH instanceof Holder<?> h && h.kind() == Holder.Kind.DIRECT && h.isBound()
                                 && h.value() instanceof DensityFunction child) {
                             DensityFunction comp = compileRoot(child, pureSet, memo, noiseCache, compCount, depth + 1);
                             if (comp != child) {
@@ -1154,7 +1154,7 @@ public final class FoliosChunkConcorde4 {
                             args[i] = c;
                         } else if (v instanceof Holder<?> h && h.isBound() && h.value() instanceof DensityFunction child) {
                             DensityFunction c = compileRoot(child, pureSet, memo, noiseCache, compCount, depth + 1);
-                            if (c != child && (isHolderHolder || h.kind() == Holder.Kind.DIRECT)) {
+                            if (c != child && h.kind() == Holder.Kind.DIRECT) {
                                 chg = true;
                                 args[i] = Holder.direct(c);
                             } else {
@@ -1428,7 +1428,7 @@ public final class FoliosChunkConcorde4 {
                 mv.visitVarInsn(DLOAD, existingSlot);
                 return;
             }
-            boolean storeSlot = refCounts.getOrDefault(n, 0) >= 2 && uncondCounts.getOrDefault(n, 0) >= 1;
+            boolean storeSlot = !n.getClass().getSimpleName().equals("Constant") && refCounts.getOrDefault(n, 0) >= 2 && uncondCounts.getOrDefault(n, 0) >= 1;
             Integer dIdx = depIdx.get(n);
             if (dIdx != null) {
                 mv.visitVarInsn(ALOAD, 0);

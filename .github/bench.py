@@ -14,6 +14,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 
 # ---------------------------------------------------------------------------
 # Paths, limits & environment inputs
@@ -31,27 +32,50 @@ WORK_ROOT = "/tmp/mc-runs"
 START_MONO = time.monotonic()
 MAX_WALL_SEC = int(os.environ.get("CONCORDE_MAX_WALL_MIN", "335")) * 60
 
+VALID_PRESETS = {
+    "smoke", "core_overnight", "full_release_suite", "terratonic",
+    "vanilla_only", "biomes_o_plenty", "mega_structures", "caves_and_biomes",
+    "soak_100k", "custom",
+}
 PRESET = os.environ.get("BENCH_PRESET", "core_overnight").strip().lower()
+if PRESET not in VALID_PRESETS:
+    raise SystemExit(f"Invalid preset '{PRESET}'. Allowed: {sorted(VALID_PRESETS)}")
+
 PERF_STACK = os.environ.get("PERF_STACK", "none").strip().lower()
 RADIUS = int(os.environ.get("CONCORDE_RADIUS", "400"))
 REPS = max(1, int(os.environ.get("CONCORDE_REPS", "3")))
 MAX_WORKING = int(os.environ.get("CONCORDE_MAX_WORKING", "50"))
+MWC_LIST = [int(x.strip()) for x in os.environ.get("CONCORDE_MWC_LIST", "").split(",") if x.strip()]
+THREADS_LIST = [int(x.strip()) for x in os.environ.get("CONCORDE_THREADS_LIST", "").split(",") if x.strip()]
 RUN_PARITY = os.environ.get("CONCORDE_RUN_PARITY", "true").lower() == "true"
 RUN_ABLATION = os.environ.get("CONCORDE_RUN_ABLATION", "true").lower() == "true"
 RUN_STAGE_PROFILE = os.environ.get("CONCORDE_RUN_STAGE_PROFILE", "true").lower() == "true"
+RUN_JFR = os.environ.get("CONCORDE_RUN_JFR", "false").lower() == "true"
 
 CENTER_X = 15000
 CENTER_Z = 15000
 WARMUP_RADIUS = 128
 
 gc_arg = os.environ.get("CONCORDE_GC", "g1").strip().lower()
-GC_LIST = ["g1", "zgc"] if gc_arg == "both" else [gc_arg]
-MODES = [m.strip().lower() for m in os.environ.get("CONCORDE_MODES", "vanilla,safe,safe_dag,geosleep,turbo").split(",") if m.strip()]
+if gc_arg == "all":
+    GC_LIST = ["g1", "parallel", "zgc"]
+elif gc_arg == "both":
+    GC_LIST = ["g1", "zgc"]
+else:
+    GC_LIST = [x.strip() for x in gc_arg.split(",") if x.strip()]
+for g in GC_LIST:
+    if g not in {"g1", "parallel", "zgc"}:
+        raise SystemExit(f"Invalid GC '{g}'. Allowed: g1, parallel, zgc, both, all")
 
-VALID_MODES = {"vanilla", "off", "exact", "safe", "safe_dag", "geosleep", "turbo"}
-for m in MODES:
-    if m not in VALID_MODES:
-        raise SystemExit(f"Invalid mode '{m}'. Allowed: {sorted(VALID_MODES)}")
+MODE_ALIAS = {"safe": "subsonic", "safe_dag": "supersonic", "parallel": "supersonic"}
+RAW_MODES = [m.strip().lower() for m in os.environ.get("CONCORDE_MODES", "vanilla,subsonic,supersonic").split(",") if m.strip()]
+MODES = []
+for m in RAW_MODES:
+    nm = MODE_ALIAS.get(m, m)
+    if nm not in {"vanilla", "subsonic", "supersonic"}:
+        raise SystemExit(f"Invalid mode '{m}'. Allowed: vanilla, subsonic, supersonic")
+    if nm not in MODES:
+        MODES.append(nm)
 
 os.makedirs(JAR_CACHE_DIR, exist_ok=True)
 os.makedirs(META_CACHE_DIR, exist_ok=True)
@@ -59,7 +83,7 @@ os.makedirs(OUT_DIR, exist_ok=True)
 os.makedirs(FAILURES_DIR, exist_ok=True)
 os.makedirs(WORK_ROOT, exist_ok=True)
 
-HEADERS = {"User-Agent": "concorde-worldgen-lab/7.0"}
+HEADERS = {"User-Agent": "concorde-worldgen-lab/8.0"}
 IGNORED_DEPS = {"fabric-api", "fabricloader", "fabric", "neoforge", "forge", "minecraft", "java"}
 
 EXTRA_REQUIRED = {
@@ -105,23 +129,26 @@ CUSTOM_MOD_ENV = [
     ("MOD_BETTER_CAVES", "yungs-better-caves"),
 ]
 
-ABLATION_TOGGLES = [
-    "noiseBanding",
-    "dfCse",
-    "wrapShortCircuit",
-    "jaggedGuard",
-    "surfaceCompiler",
-    "placementStreams",
-    "fastOre",
-    "fastLightSources",
-    "fastJigsaw",
-    "jigsawLayout",
-    "baseHeightCache",
-    "directNbtSerialize",
-    "pooledDeflate",
-    "negativeReadCache",
-    "skipEmptyPoiEntities",
-    "cruiseMode",
+# Single-module ablation toggles for subsonic (plus parallelStages tested against supersonic separately).
+SUBSONIC_ABLATION_TOGGLES = [
+    ("noiseBanding", "false"),
+    ("dfCse", "false"),
+    ("wrapShortCircuit", "false"),
+    ("jaggedGuard", "false"),
+    ("surfaceCompiler", "false"),
+    ("placementStreams", "false"),
+    ("fastOre", "false"),
+    ("fastLightSources", "false"),
+    ("checkDynamicLightBlocks", "false"),
+    ("baseHeightCache", "false"),
+    ("directNbtSerialize", "false"),
+    ("pooledDeflate", "false"),
+    ("deflateLevel", "6"),
+]
+
+MEGA_JIGSAW_TOGGLES = [
+    ("fastJigsaw", "false"),
+    ("jigsawLayout", "false"),
 ]
 
 BIOME_OVERHAULS = {"biomes-o-plenty", "oh-the-biomes-weve-gone", "regions-unexplored", "natures-spirit"}
@@ -138,27 +165,15 @@ def has_budget(min_sec=180):
 
 def build_suites():
     if PRESET == "smoke":
-        return [
-            {"name": "vanilla_only", "mods": [], "perf": "none"},
-        ]
+        return [{"name": "vanilla_only", "mods": [], "perf": "none"}]
     if PRESET == "core_overnight":
         return [
             {"name": "vanilla_only", "mods": [], "perf": "none"},
             {"name": "terratonic", "mods": ["terralith", "tectonic"], "perf": "none"},
             {"name": "terratonic_sl_li", "mods": ["terralith", "tectonic"], "perf": "sl_lithium"},
-            {
-                "name": "modpack_mega",
-                "mods": [
-                    "biomes-o-plenty",
-                    "ct-overhaul-village",
-                    "towns-and-towers",
-                    "when-dungeons-arise",
-                    "yungs-better-caves",
-                ],
-                "perf": "none",
-            },
+            {"name": "mega_structures", "mods": ["terralith", "tectonic", "ct-overhaul-village", "when-dungeons-arise", "repurposed-structures-forge", "dungeons-and-taverns"], "perf": "none"},
         ]
-    if PRESET == "full_overnight_suite":
+    if PRESET == "full_release_suite":
         return [
             {"name": "vanilla_only", "mods": [], "perf": "none"},
             {"name": "terratonic", "mods": ["terralith", "tectonic"], "perf": "none"},
@@ -168,6 +183,8 @@ def build_suites():
             {"name": "mega_structures", "mods": ["terralith", "tectonic", "ct-overhaul-village", "when-dungeons-arise", "repurposed-structures-forge", "dungeons-and-taverns"], "perf": "none"},
             {"name": "ru_better_caves", "mods": ["regions-unexplored", "yungs-better-caves", "when-dungeons-arise"], "perf": "none"},
         ]
+    if PRESET == "soak_100k":
+        return [{"name": "mega_structures", "mods": ["terralith", "tectonic", "ct-overhaul-village", "when-dungeons-arise", "repurposed-structures-forge", "dungeons-and-taverns"], "perf": PERF_STACK}]
     if PRESET == "vanilla_only":
         return [{"name": "vanilla_only", "mods": [], "perf": PERF_STACK}]
     if PRESET == "terratonic":
@@ -185,10 +202,7 @@ def build_suites():
 
 def analyze_compat(mod_slugs, perf_slugs):
     all_s = set(mod_slugs) | set(perf_slugs)
-    hard = []
-    soft = []
-    auto_add = []
-
+    hard, soft, auto_add = [], [], []
     if "terralith" in all_s and "william-wythers-overhauled-overworld" in all_s:
         hard.append("Terralith + WWOO both heavily replace vanilla overworld biomes without a dedicated compat datapack.")
     if "c2me-neoforge" in all_s and ("noisiumed" in all_s or "zfastnoise" in all_s):
@@ -204,17 +218,35 @@ def analyze_compat(mod_slugs, perf_slugs):
     if len(villages) >= 2:
         soft.append(f"Multiple village overhauls active ({', '.join(sorted(villages))}) — occasional structure overlap possible.")
     if "zfastnoise" in all_s:
-        soft.append("zFastNoise active: Concorde yields NoiseGenDoFillMixin/NoiseChunkBandMixin/RandomStateMixin/ChunkMapParallelMixin.")
+        soft.append("zFastNoise active: Concorde yields noise/router mixins (NoiseGenDoFill, NoiseChunkBand, RandomState, WrapPrelim, BaseHeight); keeps parallel stages active for v8.0 CI testing.")
     if "lithium" in all_s:
         soft.append("Lithium active: Concorde switches off unchecked palette writes to preserve Lithium section tracking.")
     if "structure-layout-optimizer" in all_s:
-        soft.append("Structure Layout Optimizer active: Concorde yields JigsawLayoutMixin automatically.")
+        soft.append("SLO active: Concorde yields JigsawLayoutMixin and StructureTemplateMixin automatically.")
     return hard, soft, auto_add
 
 
+def _urlopen_retry(req_or_url, timeout=30):
+    delays = (2, 6, 15)
+    last = None
+    for i in range(len(delays) + 1):
+        try:
+            req = req_or_url if isinstance(req_or_url, urllib.request.Request) else urllib.request.Request(req_or_url, headers=HEADERS)
+            return urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            if e.code < 429 or i == len(delays):
+                raise
+            last = e
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            if i == len(delays):
+                raise
+            last = e
+        time.sleep(delays[i])
+    raise last
+
+
 def http_json(url):
-    req = urllib.request.Request(url, headers=HEADERS)
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    with _urlopen_retry(url, timeout=30) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -251,8 +283,7 @@ def fetch_mod_version(slug, optional=False):
     if os.path.isfile(meta_path):
         with open(meta_path) as f:
             rec = json.load(f)
-        dest = os.path.join(JAR_CACHE_DIR, rec["filename"])
-        if os.path.isfile(dest):
+        if os.path.isfile(os.path.join(JAR_CACHE_DIR, rec["filename"])):
             return rec
 
     loaders = urllib.parse.quote('["neoforge"]')
@@ -277,7 +308,7 @@ def fetch_mod_version(slug, optional=False):
     if not os.path.isfile(dest):
         print(f"  DL {slug} {chosen['version_number']} -> {fobj['filename']}", flush=True)
         req = urllib.request.Request(fobj["url"], headers=HEADERS)
-        with urllib.request.urlopen(req, timeout=120) as r, open(dest, "wb") as out:
+        with _urlopen_retry(req, timeout=120) as r, open(dest, "wb") as out:
             shutil.copyfileobj(r, out)
     with open(dest, "rb") as f:
         sha = hashlib.sha256(f.read()).hexdigest()
@@ -342,33 +373,49 @@ def populate_parity_base(resolved):
                      os.path.join(PARITY_BASE_DIR, "mods", rec["filename"]))
 
 
-def jvm_args(gc_mode, gc_log_path):
+def jvm_args(gc_mode, gc_log_path, mwc):
     gc_log = f"-Xlog:gc=info:file={gc_log_path}:time,level,tags"
+    common = [
+        "-Xms6G", "-Xmx6G",
+        "-XX:+AlwaysPreTouch", "-XX:+DisableExplicitGC", "-XX:+PerfDisableSharedMem",
+        f"-Dchunky.maxWorkingCount={mwc}", gc_log,
+    ]
     if gc_mode == "zgc":
-        return ["-Xms6G", "-Xmx6G", "-XX:+UseZGC", "-XX:+ZGenerational",
-                f"-Dchunky.maxWorkingCount={MAX_WORKING}", gc_log]
+        return common + ["-XX:+UseZGC", "-XX:+ZGenerational"]
     if gc_mode == "parallel":
-        return ["-Xms6G", "-Xmx6G", "-XX:+UseParallelGC", "-XX:+DisableExplicitGC",
-                f"-Dchunky.maxWorkingCount={MAX_WORKING}", gc_log]
-    return [
-        "-Xms6G", "-Xmx6G", "-XX:+UseG1GC", "-XX:+ParallelRefProcEnabled",
-        "-XX:MaxGCPauseMillis=200", "-XX:+UnlockExperimentalVMOptions",
-        "-XX:+DisableExplicitGC", "-XX:G1NewSizePercent=30",
-        "-XX:G1MaxNewSizePercent=40", "-XX:G1HeapRegionSize=16M",
-        "-XX:G1ReservePercent=20", "-XX:InitiatingHeapOccupancyPercent=15",
-        f"-Dchunky.maxWorkingCount={MAX_WORKING}", gc_log,
+        return common + ["-XX:+UseParallelGC", "-XX:NewRatio=2", "-XX:SurvivorRatio=8"]
+    # 6G heap -> 4M regions (~1,536 regions, near OpenJDK G1's ~2,048 target).
+    return common + [
+        "-XX:+UseG1GC", "-XX:G1HeapRegionSize=4M", "-XX:MaxGCPauseMillis=200",
+        "-XX:+UnlockExperimentalVMOptions", "-XX:G1NewSizePercent=30",
+        "-XX:G1MaxNewSizePercent=40", "-XX:G1ReservePercent=20",
+        "-XX:InitiatingHeapOccupancyPercent=15",
     ]
 
 
-def parse_gc_log(path, wall_s):
+def _parse_gc_ts(line):
+    m = re.match(r"\[(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+)", line)
+    if not m:
+        return None
+    try:
+        return datetime.fromisoformat(m.group(1)).replace(tzinfo=timezone.utc).timestamp()
+    except Exception:
+        return None
+
+
+def parse_gc_log(path, wall_s, t0_wall=None, t1_wall=None):
     if not os.path.isfile(path):
         return {"count": 0, "total_ms": 0.0, "max_ms": 0.0, "pct": 0.0, "alloc_mb_s": 0.0, "text": "?"}
     pauses = []
     reclaimed_mb = 0.0
     pat_p = re.compile(r"Pause\s+.*?\s([\d.]+)ms\s*$")
-    pat_h = re.compile(r"(\d+)M->(\d+)M\(\d+M\)")
+    pat_h = re.compile(r"(\d+)M(?:\(\d+%\))?->(\d+)M")
     with open(path, "r", errors="replace") as f:
         for ln in f:
+            if t0_wall is not None and t1_wall is not None:
+                ts = _parse_gc_ts(ln)
+                if ts is not None and (ts < t0_wall - 1.0 or ts > t1_wall + 1.0):
+                    continue
             mp = pat_p.search(ln)
             if mp:
                 pauses.append(float(mp.group(1)))
@@ -377,12 +424,13 @@ def parse_gc_log(path, wall_s):
                 diff = int(mh.group(1)) - int(mh.group(2))
                 if diff > 0:
                     reclaimed_mb += diff
-    alloc_mb_s = reclaimed_mb / max(0.1, wall_s)
+    span = max(0.1, (t1_wall - t0_wall) if (t0_wall and t1_wall and t1_wall > t0_wall) else wall_s)
+    alloc_mb_s = reclaimed_mb / span
     if not pauses:
-        return {"count": 0, "total_ms": 0.0, "max_ms": 0.0, "pct": 0.0, "alloc_mb_s": alloc_mb_s, "text": "0p"}
+        return {"count": 0, "total_ms": 0.0, "max_ms": 0.0, "pct": 0.0, "alloc_mb_s": alloc_mb_s, "text": f"0p ({alloc_mb_s:.0f}MB/s)"}
     tot = sum(pauses)
     mx = max(pauses)
-    pct = (tot / (max(0.1, wall_s) * 1000.0)) * 100.0
+    pct = (tot / (span * 1000.0)) * 100.0
     return {
         "count": len(pauses),
         "total_ms": tot,
@@ -439,6 +487,7 @@ def percentile(sorted_vals, p):
 
 def inst_cps_summary(lines):
     rates = []
+    zero_rates = 0
     pat = re.compile(r"Rate:\s*([\d.]+)\s*cps", re.IGNORECASE)
     for ln in lines:
         m = pat.search(ln)
@@ -446,64 +495,49 @@ def inst_cps_summary(lines):
             v = float(m.group(1))
             if v > 0:
                 rates.append(v)
+            else:
+                zero_rates += 1
     if not rates:
-        return {"p10": 0.0, "med": 0.0, "p90": 0.0, "max": 0.0, "text": "—"}
+        return {"p10": 0.0, "med": 0.0, "p90": 0.0, "max": 0.0, "zero_rates": zero_rates, "text": "—"}
     sr = sorted(rates)
     p10, med, p90, mx = percentile(sr, 10), statistics.median(sr), percentile(sr, 90), sr[-1]
-    return {"p10": p10, "med": med, "p90": p90, "max": mx, "text": f"{p10:.1f}/{med:.1f}/{p90:.1f}/{mx:.1f}"}
+    return {"p10": p10, "med": med, "p90": p90, "max": mx, "zero_rates": zero_rates, "text": f"{p10:.1f}/{med:.1f}/{p90:.1f}/{mx:.1f}"}
 
 
 def make_concorde_props(mode, stage_profiler=False, overrides=None):
-    enabled = mode != "off"
-    profile = "safe" if mode == "off" else mode
-    is_exact = profile == "exact"
-    is_geo = profile in ("geosleep", "turbo")
-    is_turbo = profile == "turbo"
-    is_dag = profile == "safe_dag"
-    is_not_exact = not is_exact
+    is_super = (mode == "supersonic")
     props = {
-        "enabled": str(enabled).lower(),
-        "profile": profile,
-        "geoSleepEnabled": str(is_geo).lower(),
-        "smartApertures": "false",
-        "protectCaveBiomes": str(not is_turbo).lower(),
-        "turboZeroCarvers": str(is_turbo).lower(),
-        "skipPreGenMobSpawns": str(is_turbo).lower(),
-        "crustDepth": "12" if is_turbo else "20",
-        "noiseBanding": str(is_not_exact).lower(),
+        "enabled": "true",
+        "profile": mode,
+        "noiseBanding": "true",
         "strictIntervalBanding": "false",
         "jaggedGuard": "true",
-        "dfCse": str(is_not_exact).lower(),
+        "dfCse": "true",
         "wrapShortCircuit": "true",
         "baseHeightCache": "true",
-        "surfaceCompiler": str(is_not_exact).lower(),
-        "placementStreams": str(is_not_exact).lower(),
-        "fastOre": str(is_not_exact).lower(),
-        "diskColumns": str(is_geo).lower(),
+        "surfaceCompiler": "true",
+        "placementStreams": "true",
+        "fastOre": "true",
         "fastJigsaw": "true",
         "jigsawLayout": "true",
-        "fastLightSources": str(is_not_exact).lower(),
-        "skipDynamicLightBlocks": "true",
-        "parallelStages": str(is_dag).lower(),
+        "fastLightSources": "true",
+        "checkDynamicLightBlocks": "true",
+        "parallelStages": str(is_super).lower(),
         "parallelSpawn": "false",
+        "parallelMaxThreads": "0",
         "directNbtSerialize": "true",
-        "negativeReadCache": "true",
-        "fluidSkip": "false",
-        "skipEmptyPoiEntities": "true",
         "pooledDeflate": "true",
-        "cruiseMode": str(is_not_exact).lower(),
         "stageProfiler": str(stage_profiler).lower(),
         "debugCounters": "false",
-        "pregenMode": "off" if is_exact else "on",
-        "compressionMode": "deflate",
-        "deflateLevel": "6" if is_exact else "1",
+        "compressionMode": "server",
+        "deflateLevel": "1",
     }
     if overrides:
         props.update(overrides)
     return props
 
 
-def prepare_run_dir(run_dir, resolved_mods, mode, gc_mode, gc_log_path, stage_profiler=False, prop_overrides=None):
+def prepare_run_dir(run_dir, resolved_mods, mode, gc_mode, gc_log_path, mwc, stage_profiler=False, prop_overrides=None):
     if os.path.exists(run_dir):
         shutil.rmtree(run_dir)
     os.makedirs(os.path.join(run_dir, "mods"), exist_ok=True)
@@ -521,44 +555,48 @@ def prepare_run_dir(run_dir, resolved_mods, mode, gc_mode, gc_log_path, stage_pr
             for k, v in make_concorde_props(mode, stage_profiler, prop_overrides).items():
                 f.write(f"{k}={v}\n")
     with open(os.path.join(run_dir, "user_jvm_args.txt"), "w") as f:
-        f.write("\n".join(jvm_args(gc_mode, gc_log_path)) + "\n")
+        f.write("\n".join(jvm_args(gc_mode, gc_log_path, mwc)) + "\n")
 
 
 def capture_forensics(label, run_dir, log_path, jstack_text=""):
     dest = os.path.join(FAILURES_DIR, label)
     os.makedirs(dest, exist_ok=True)
-    if os.path.isfile(log_path):
-        try:
-            shutil.copy2(log_path, os.path.join(dest, "server.log"))
-        except Exception:
-            pass
+    for src, name in [
+        (log_path, "server.log"),
+        (os.path.join(run_dir, "logs", "latest.log"), "latest.log"),
+        (os.path.join(run_dir, "logs", "debug.log"), "debug.log"),
+        (os.path.join(run_dir, "user_jvm_args.txt"), "user_jvm_args.txt"),
+        (os.path.join(run_dir, "config", "folioschunkconcorde.properties"), "folioschunkconcorde.properties"),
+    ]:
+        if os.path.isfile(src):
+            try:
+                shutil.copy2(src, os.path.join(dest, name))
+            except Exception:
+                pass
     if jstack_text:
         try:
             with open(os.path.join(dest, "jstack.txt"), "w") as jf:
                 jf.write(jstack_text)
         except Exception:
             pass
-    # Copy any crash reports and JVM fatal error dumps
-    for cr in glob.glob(os.path.join(run_dir, "crash-reports", "*.txt")):
-        try:
-            shutil.copy2(cr, dest)
-        except Exception:
-            pass
-    for hs in glob.glob(os.path.join(run_dir, "hs_err_pid*.log")):
-        try:
-            shutil.copy2(hs, dest)
-        except Exception:
-            pass
+    for pat in (os.path.join(run_dir, "crash-reports", "*.txt"), os.path.join(run_dir, "hs_err_pid*.log")):
+        for fp in glob.glob(pat):
+            try:
+                shutil.copy2(fp, dest)
+            except Exception:
+                pass
 
 
 def diagnose_failure(log_text, jstack_text):
     combined = (log_text + "\n" + jstack_text).lower()
     if "found one java-level deadlock" in combined:
-        return "DEADLOCK (Found Java-level deadlock in jstack)"
+        return "DEADLOCK (Java-level deadlock in jstack)"
     if "semaphore.acquire" in combined and ("levelchunksection.acquire" in combined or "palettedcontainer.acquire" in combined):
-        return "SELF_LOCK (PalettedContainer double acquire inside doFill)"
+        return "SELF_LOCK (PalettedContainer double acquire)"
     if "accessing palettedcontainer from multiple threads" in combined:
         return "THREADING_DETECTOR (Cross-thread PalettedContainer access)"
+    if "accessing legacyrandomsource from multiple threads" in combined:
+        return "THREADING_DETECTOR (Cross-thread LegacyRandomSource access)"
     if "outofmemoryerror" in combined or "gc overhead limit exceeded" in combined:
         return "OOM (Heap exhausted)"
     if "illegalclassloaderror" in combined or "classnotfoundexception" in combined:
@@ -566,7 +604,7 @@ def diagnose_failure(log_text, jstack_text):
     if "injectionerror" in combined or "mixin apply" in combined:
         return "MIXIN_INJECTION (Mixin injection error or signature mismatch)"
     if "concurrentmodificationexception" in combined:
-        return "CONCURRENT_MOD (Unsafe collection mutation under concurrency)"
+        return "CONCURRENT_MOD (Unsafe collection mutation)"
     if "timeout waiting for 'done ('" in combined:
         return "BOOT_STALL (Server thread blocked before startup complete)"
     return "UNKNOWN_FAILURE (Inspect logs & jstack in artifacts)"
@@ -577,7 +615,7 @@ class ServerSession:
         self.cwd = cwd
         self.label = label
         self.log_path = log_path
-        self.log_f = open(log_path, "w")
+        self.log_f = open(log_path, "w", buffering=1)
         self.p = subprocess.Popen(
             ["bash", "run.sh", "nogui"],
             cwd=cwd,
@@ -594,8 +632,8 @@ class ServerSession:
     def _pump(self):
         for ln in self.p.stdout:
             self.log_f.write(ln)
-            self.q.put(ln)
-        self.q.put(None)
+            self.q.put((time.monotonic(), ln))
+        self.q.put((time.monotonic(), None))
 
     def get_java_pid(self):
         try:
@@ -612,7 +650,6 @@ class ServerSession:
             raw = res.stdout
             if not raw:
                 return ""
-            # Filter jstack to relevant worker, server, and deadlock sections only
             lines = raw.splitlines()
             filtered = []
             keep = False
@@ -638,55 +675,90 @@ class ServerSession:
         self.p.stdin.write(cmd + "\n")
         self.p.stdin.flush()
 
-    def wait_for(self, needle, timeout=150):
+    def wait_for(self, needle, timeout=150, track_chunky=False, sample_cb=None):
         lines = []
         t0 = time.monotonic()
+        last_prog_ts = t0
+        last_prog_val = None
+        max_gap_s = 0.0
+        stall_dumped = False
+        next_sample = t0 + 60.0
         nl = needle.lower()
         while True:
             rem = timeout - (time.monotonic() - t0)
             if rem <= 0:
                 self._dump_and_kill(lines)
-                tail_s = "".join(lines[-100:])
-                raise TimeoutError(f"Timeout waiting for '{needle}' after {timeout}s\n--- TAIL ---\n{tail_s}")
+                raise TimeoutError(f"Timeout waiting for '{needle}' after {timeout}s\n--- TAIL ---\n{''.join(lines[-80:])}")
+            poll_wait = min(rem, 5.0 if (track_chunky or sample_cb) else rem)
             try:
-                ln = self.q.get(timeout=rem)
+                ts, ln = self.q.get(timeout=poll_wait)
             except queue.Empty:
-                self._dump_and_kill(lines)
-                tail_s = "".join(lines[-100:])
-                raise TimeoutError(f"Timeout waiting for '{needle}' after {timeout}s\n--- TAIL ---\n{tail_s}")
+                now = time.monotonic()
+                if track_chunky:
+                    gap = now - last_prog_ts
+                    if gap > max_gap_s:
+                        max_gap_s = gap
+                    if gap > 30.0 and not stall_dumped:
+                        stall_dumped = True
+                        js = self._capture_jstack()
+                        capture_forensics(f"{self.label}_stall", self.cwd, self.log_path, js)
+                        print(f"  WARN: [{self.label}] Chunky stall gap {gap:.1f}s (>30s), captured jstack.", flush=True)
+                if sample_cb and now >= next_sample:
+                    next_sample = now + 60.0
+                    sample_cb()
+                continue
             if ln is None:
                 self._dump_and_kill(lines)
-                tail_s = "".join(lines[-100:])
-                raise RuntimeError(f"Server exited (EOF) before '{needle}'\n--- TAIL ---\n{tail_s}")
+                raise RuntimeError(f"Server exited (EOF) before '{needle}'\n--- TAIL ---\n{''.join(lines[-80:])}")
             lines.append(ln)
             lo = ln.lower()
             if "preparing crash report" in lo:
-                time.sleep(1.0)
+                for _ in range(10):
+                    if glob.glob(os.path.join(self.cwd, "crash-reports", "*.txt")):
+                        break
+                    time.sleep(0.5)
                 self._dump_and_kill(lines)
                 raise RuntimeError(f"Server crashed: {ln.strip()}")
+            if track_chunky:
+                mp = re.search(r"Processed:\s*(\d+)", ln)
+                if mp:
+                    val = int(mp.group(1))
+                    if last_prog_val is None or val > last_prog_val:
+                        gap = ts - last_prog_ts
+                        if gap > max_gap_s:
+                            max_gap_s = gap
+                        last_prog_ts = ts
+                        last_prog_val = val
+            if sample_cb and ts >= next_sample:
+                next_sample = ts + 60.0
+                sample_cb()
             if nl in lo:
-                return lines, time.monotonic() - t0
+                if track_chunky:
+                    gap = ts - last_prog_ts
+                    if gap > max_gap_s:
+                        max_gap_s = gap
+                return lines, ts - t0, max_gap_s
 
     def dump(self, cmd, tag):
         self.send(cmd)
         self.send(f"say {tag}")
-        lines, _ = self.wait_for(tag, timeout=45)
+        lines, _, _ = self.wait_for(tag, timeout=60)
         return "".join(lines)
 
-    def run_chunky(self, cx, cz, radius, timeout=1200):
+    def run_chunky(self, cx, cz, radius, timeout=1500, sample_cb=None):
         self.send("chunky world minecraft:overworld")
         self.send("chunky pattern region")
         self.send("chunky shape square")
         self.send(f"chunky center {cx} {cz}")
         self.send(f"chunky radius {radius}")
         self.send("chunky start")
-        lines, dt = self.wait_for("task finished", timeout=timeout)
+        lines, dt, max_gap_s = self.wait_for("task finished", timeout=timeout, track_chunky=True, sample_cb=sample_cb)
         joined = "".join(lines)
         matches = re.findall(r"Processed:\s*(\d+)", joined)
         if not matches:
             raise RuntimeError(f"Could not parse 'Processed:' count.\nTail:\n{joined[-800:]}")
         n = int(matches[-1])
-        return n, dt, n / dt, inst_cps_summary(lines)
+        return n, dt, n / dt, inst_cps_summary(lines), max_gap_s
 
     def stop(self):
         try:
@@ -695,10 +767,10 @@ class ServerSession:
                 try:
                     self.p.wait(timeout=30)
                 except subprocess.TimeoutExpired:
-                    print(f"  WARN: [{self.label}] stop hung >30s",flush=True)
-                    js=self._capture_jstack()
-                    print("--- STOP JSTACK ---\n"+js+"\n---",flush=True)
-                    capture_forensics(f"{self.label}_stop",self.cwd,self.log_path,js)
+                    print(f"  WARN: [{self.label}] stop hung >30s", flush=True)
+                    js = self._capture_jstack()
+                    print("--- STOP JSTACK ---\n" + js + "\n---", flush=True)
+                    capture_forensics(f"{self.label}_stop", self.cwd, self.log_path, js)
                     self.kill()
         except Exception:
             self.kill()
@@ -720,29 +792,41 @@ def rx(pat, txt, g=1, d="?"):
     return m.group(g) if m else d
 
 
-def run_one(suite_name, resolved_mods, gc_mode, rep, mode, radius=RADIUS,
-            stage_profiler=False, prop_overrides=None, tag_suffix=""):
+def rx_int(pat, txt, d=0):
+    v = rx(pat, txt, 1, None)
+    try:
+        return int(v) if v is not None else d
+    except Exception:
+        return d
+
+
+def rx_float(pat, txt, d=0.0):
+    v = rx(pat, txt, 1, None)
+    try:
+        return float(v) if v is not None else d
+    except Exception:
+        return d
+
+
+def run_one(suite_name, resolved_mods, gc_mode, rep, mode, radius=RADIUS, mwc=MAX_WORKING,
+            stage_profiler=False, prop_overrides=None, tag_suffix="", use_jfr=False, is_soak=False):
     label = f"{suite_name}_{gc_mode}_r{rep}_{mode}{tag_suffix}"
     run_dir = os.path.join(WORK_ROOT, label)
     log_path = os.path.join(OUT_DIR, f"{label}.log")
     gc_log_path = os.path.join(OUT_DIR, f"gc_{label}.log")
-    print(f"\n=== [{label}] r={radius} gc={gc_mode} mwc={MAX_WORKING} left={time_left()/60:.1f}m ===", flush=True)
-    prepare_run_dir(run_dir, resolved_mods, mode, gc_mode, gc_log_path, stage_profiler, prop_overrides)
+    print(f"\n=== [{label}] r={radius} gc={gc_mode} mwc={mwc} left={time_left()/60:.1f}m ===", flush=True)
+    prepare_run_dir(run_dir, resolved_mods, mode, gc_mode, gc_log_path, mwc, stage_profiler, prop_overrides)
 
     sess = ServerSession(run_dir, log_path, label)
+    soak_samples = []
+    jfr_summary = ""
     try:
-        t_boot_0 = time.monotonic()
-        sess.wait_for("Done (", timeout=150)
-        boot_s = time.monotonic() - t_boot_0
-
+        _, boot_s, _ = sess.wait_for("Done (", timeout=180)
         sess.send("save-all flush")
-        try:
-            sess.wait_for("Saved the game", timeout=120)
-        except Exception:
-            pass
+        sess.wait_for("Saved the game", timeout=120)
         spawn_bytes = world_bytes(run_dir)
 
-        nw, tw, cw, _ = sess.run_chunky(0, 0, WARMUP_RADIUS, timeout=600)
+        nw, tw, cw, _, _ = sess.run_chunky(0, 0, WARMUP_RADIUS, timeout=600)
         print(f"  boot={boot_s:.1f}s | warmup={nw}c in {tw:.1f}s ({cw:.2f} CPS)", flush=True)
 
         if mode != "vanilla":
@@ -750,22 +834,54 @@ def run_one(suite_name, resolved_mods, gc_mode, rep, mode, radius=RADIUS,
             if stage_profiler:
                 sess.send("concorde stages reset")
 
-        n, dt, cps, inst = sess.run_chunky(CENTER_X, CENTER_Z, radius, timeout=1500)
-        print(f"  MEASURED={n}c in {dt:.1f}s ({cps:.2f} CPS | inst {inst['text']})", flush=True)
+        java_pid = sess.get_java_pid()
+        jfr_path = os.path.join(OUT_DIR, f"{label}.jfr")
+        if use_jfr:
+            subprocess.run(["jcmd", str(java_pid), "JFR.start", "name=concorde", "settings=profile"],
+                           capture_output=True, text=True, timeout=15)
 
-        stats = diag = stages = ""
+        def soak_cb():
+            if mode != "vanilla":
+                sess.send("concorde stats")
+                sess.send("concorde diag")
+                soak_samples.append(time.monotonic())
+
+        t_meas_0 = time.time()
+        n, dt, cps, inst, max_gap_s = sess.run_chunky(
+            CENTER_X, CENTER_Z, radius, timeout=(4800 if is_soak else 1500),
+            sample_cb=(soak_cb if is_soak else None))
+        t_meas_1 = time.time()
+
+        if use_jfr:
+            subprocess.run(["jcmd", str(java_pid), "JFR.dump", "name=concorde", f"filename={jfr_path}"],
+                           capture_output=True, text=True, timeout=30)
+            subprocess.run(["jcmd", str(java_pid), "JFR.stop", "name=concorde"],
+                           capture_output=True, text=True, timeout=15)
+            jsum = subprocess.run(["jfr", "summary", jfr_path], capture_output=True, text=True, timeout=30)
+            jtop = subprocess.run(["jfr", "print", "--events", "jdk.ExecutionSample", jfr_path],
+                                  capture_output=True, text=True, timeout=60)
+            # Extract top-15 sampled frames by occurrence
+            frames = re.findall(r'^\s+([\w.$]+\([\w$.:, \[\]]*\))', jtop.stdout, re.MULTILINE)
+            counts = {}
+            for fr in frames:
+                if fr.startswith(("com.folios.", "net.minecraft.", "java.util.zip.")):
+                    counts[fr] = counts.get(fr, 0) + 1
+            top15 = sorted(counts.items(), key=lambda x: -x[1])[:15]
+            jfr_summary = jsum.stdout[:2000] + "\nTop sampled frames:\n" + "\n".join(f"  {c:6d}  {f}" for f, c in top15)
+
+        print(f"  MEASURED={n}c in {dt:.1f}s ({cps:.2f} CPS | inst {inst['text']} | maxGap={max_gap_s:.1f}s | zRate={inst['zero_rates']})", flush=True)
+
+        stats = diag = stages = post_flush_stats = ""
         if mode != "vanilla":
             stats = sess.dump("concorde stats", "__STATS_END__")
-            if mode != "off":
-                diag = sess.dump("concorde diag", "__DIAG_END__")
+            diag = sess.dump("concorde diag", "__DIAG_END__")
             if stage_profiler:
                 stages = sess.dump("concorde stages", "__STAGES_END__")
 
         sess.send("save-all flush")
-        try:
-            sess.wait_for("Saved the game", timeout=180)
-        except Exception:
-            pass
+        sess.wait_for("Saved the game", timeout=240)
+        if mode != "vanilla":
+            post_flush_stats = sess.dump("concorde stats", "__PF_STATS_END__")
         sess.stop()
 
         tot_bytes = world_bytes(run_dir)
@@ -773,15 +889,21 @@ def run_one(suite_name, resolved_mods, gc_mode, rep, mode, radius=RADIUS,
         disk_mb = tot_bytes / (1024 * 1024)
         kb_per_chunk = (gen_bytes / 1024.0) / max(1, n + nw)
 
-        gc_info = parse_gc_log(gc_log_path, dt + tw + boot_s)
+        gc_info = parse_gc_log(gc_log_path, dt, t_meas_0, t_meas_1)
         health = analyze_log_health(log_path)
-        free_heap = rx(r"freeHeap=(\d+)MB", stats, 1, "?")
+        free_heap = rx_int(r"freeHeap=(\d+)MB", stats, -1)
+        full_c = rx_int(r"full=(\d+)", stats, 0)
+        def_c = rx_int(r"deflate=(\d+)", stats, 0)
+        pf_def_c = rx_int(r"deflate=(\d+)", post_flush_stats, 0)
+        def_ratio = (def_c / max(1, full_c)) if (def_c > 0 and full_c > 0) else 0.0
 
         return {
             "suite": suite_name,
-            "gc": gc_mode,
+            "gc_mode": gc_mode,
+            "gc_info": gc_info,
             "rep": rep,
             "mode": mode,
+            "mwc": mwc,
             "radius": radius,
             "chunks": n,
             "warmup_cps": cw,
@@ -789,16 +911,24 @@ def run_one(suite_name, resolved_mods, gc_mode, rep, mode, radius=RADIUS,
             "time_s": dt,
             "cps": cps,
             "inst_cps": inst,
+            "max_gap_s": max_gap_s,
+            "zero_rates": inst["zero_rates"],
             "disk_mb": disk_mb,
             "kb_per_chunk": kb_per_chunk,
-            "gc": gc_info,
             "free_heap_mb": free_heap,
+            "deflate_count": def_c,
+            "post_flush_deflate": pf_def_c,
+            "full_count": full_c,
+            "deflate_ratio": def_ratio,
             "health": health,
             "stats": stats,
             "diag": diag,
             "stages": stages,
+            "jfr_summary": jfr_summary,
+            "soak_sample_count": len(soak_samples),
         }
     except Exception:
+        capture_forensics(label, run_dir, log_path)
         sess.kill()
         sess.log_f.close()
         raise
@@ -817,8 +947,8 @@ def load_parity_module():
 
 def run_suite_parity(parity_mod, suite_name, resolved_mods, parity_radius):
     populate_parity_base(resolved_mods)
-    safe_ov = {
-        "profile": "safe",
+    sub_ov = {
+        "profile": "subsonic",
         "noiseBanding": "true",
         "strictIntervalBanding": "false",
         "dfCse": "true",
@@ -830,38 +960,74 @@ def run_suite_parity(parity_mod, suite_name, resolved_mods, parity_radius):
         "fastJigsaw": "true",
         "jigsawLayout": "true",
         "fastLightSources": "true",
-        "skipDynamicLightBlocks": "true",
+        "checkDynamicLightBlocks": "true",
         "directNbtSerialize": "true",
-        "negativeReadCache": "true",
-        "fluidSkip": "false",
-        "skipEmptyPoiEntities": "true",
         "pooledDeflate": "true",
-        "cruiseMode": "false",
-        "pregenMode": "off",
     }
-    dag_ov = dict(safe_ov, profile="safe_dag", parallelStages="true", parallelSpawn="false")
+    sup_ov = dict(sub_ov, profile="supersonic", parallelStages="true")
 
     checks = []
-    # Strict Overworld parity focus
-    ref_ow = parity_mod.run_world(f"{suite_name}_ow_van", False, None, "minecraft:overworld", 0, 0, parity_radius)
-    for cname, with_jar, ov in [
-        ("ow:vanilla_ctrl", False, None),
-        ("ow:safe", True, safe_ov),
-        ("ow:safe_dag", True, dag_ov),
-    ]:
-        if not has_budget(180):
+    patches = [("ow0", 0, 0), ("ow_far", -15000, -15000)] if PRESET != "smoke" else [("ow0", 0, 0)]
+    for ptag, cx, cz in patches:
+        if not has_budget(240):
             break
-        got = parity_mod.run_world(f"{suite_name}_{cname.replace(':', '_')}", with_jar, ov,
-                                   "minecraft:overworld", 0, 0, parity_radius)
-        d = parity_mod.compare(ref_ow, got)
-        d["label"] = cname
-        checks.append(d)
+        ref_ow = parity_mod.run_world(f"{suite_name}_{ptag}_van", False, None, "minecraft:overworld", cx, cz, parity_radius)
+        for cname, with_jar, ov in [
+            (f"{ptag}:vanilla_ctrl", False, None),
+            (f"{ptag}:subsonic", True, sub_ov),
+            (f"{ptag}:supersonic", True, sup_ov),
+        ]:
+            if not has_budget(180):
+                break
+            got = parity_mod.run_world(f"{suite_name}_{cname.replace(':', '_')}", with_jar, ov,
+                                       "minecraft:overworld", cx, cz, parity_radius)
+            d = parity_mod.compare(ref_ow, got)
+            d["label"] = cname
+            checks.append(d)
 
     return {"suite": suite_name, "radius": parity_radius, "checks": checks}
 
 
 def fmt_range(vals):
     return "—" if len(vals) < 2 else f"{min(vals):.2f}–{max(vals):.2f}"
+
+
+def _agg_telemetry(rows):
+    def med_float(pat):
+        vals = [rx_float(pat, r["stats"], -1.0) for r in rows]
+        vals = [v for v in vals if v >= 0]
+        return statistics.median(vals) if vals else 0.0
+
+    def med_int(pat):
+        vals = [rx_int(pat, r["stats"], -1) for r in rows]
+        vals = [v for v in vals if v >= 0]
+        return int(round(statistics.median(vals))) if vals else 0
+
+    def max_int(pat):
+        vals = [rx_int(pat, r["stats"], 0) for r in rows]
+        return max(vals) if vals else 0
+
+    return {
+        "noise_c": med_int(r"NOISE: chunks=(\d+)"),
+        "noise_ms": med_float(r"NOISE:.*?avg=([\d.]+)ms"),
+        "intv": med_int(r"intvOk=(\d+)"),
+        "spire": max_int(r"spireExt=(\d+)"),
+        "surf_ms": med_float(r"SURFACE:.*?avg=([\d.]+)ms"),
+        "surf_trim": med_float(r"trimmed=([\d.]+)%"),
+        "lskip": med_int(r"lightSecSkip=(\d+)"),
+        "ore_pct": med_float(r"oreSkip=\d+\(([\d.]+)%\)"),
+        "cse": med_int(r"cseDedup=(\d+)"),
+        "pure": med_int(r"pure=(\d+)"),
+        "par_steps": med_int(r"parSteps=(\d+)"),
+        "dag_def": med_int(r"dagDef=(\d+)"),
+        "par_fb": max_int(r"STRUCT/PAR:.*?fb=(\d+)"),
+        "save_def": max_int(r"saveDef=(\d+)"),
+        "jig_pct": med_float(r"jigsawHit=\d+\(([\d.]+)%\)"),
+        "deflate": max(r["deflate_count"] for r in rows),
+        "pf_deflate": max(r["post_flush_deflate"] for r in rows),
+        "def_ratio": max(r["deflate_ratio"] for r in rows),
+        "errs": max_int(r"errs=(\d+)"),
+    }
 
 
 def render_suite_md(sr):
@@ -877,15 +1043,14 @@ def render_suite_md(sr):
             out.append(f"> - {h}\n")
         return "".join(out)
     if sr.get("error"):
-        diag_hint = diagnose_failure(sr["error"], "")
-        out.append(f"> **Suite Error [{diag_hint}]:** `{sr['error']}`\n")
+        out.append(f"> **Suite Error [{diagnose_failure(sr['error'], '')}]:** `{sr['error']}`\n")
         if not sr.get("runs"):
             return "".join(out)
 
     out.append(f"- **Direct mods:** `{', '.join(sr['requested']) or 'vanilla'}` · **Perf:** `{', '.join(sr['perf_slugs']) or 'none'}` · **Auto-deps:** `{', '.join(sr['auto_deps']) or 'none'}`\n\n")
 
     for gc_mode in GC_LIST:
-        sub = [r for r in sr["runs"] if r["gc"] == gc_mode]
+        sub = [r for r in sr["runs"] if r["gc_mode"] == gc_mode]
         if not sub:
             continue
         by_mode = {}
@@ -895,7 +1060,7 @@ def render_suite_md(sr):
         van_ms = (1000.0 / van_med) if van_med else None
 
         out.append(f"### GC: `{gc_mode}`\n")
-        out.append("| Mode | Reps | Chunks | Boot | Warmup | Median Time | Median CPS | Range | Inst CPS (med) | vs Vanilla | Δ ms/c | Disk (KB/c) | Worst GC | FreeHeap (min) | Warn/Err (max) |\n")
+        out.append("| Mode | Reps | Chunks | Boot | Warmup | Med Time | Med CPS | Range | vs Vanilla | Δ ms/c | MaxGap | Disk (KB/c) | Worst GC | FreeHeap (min) | Warn/Err (max) |\n")
         out.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|\n")
         for mode in MODES:
             rows = by_mode.get(mode, [])
@@ -905,11 +1070,12 @@ def render_suite_md(sr):
             med_c = statistics.median([r["cps"] for r in rows])
             med_boot = statistics.median([r["boot_s"] for r in rows])
             med_wcps = statistics.median([r["warmup_cps"] for r in rows])
-            med_inst = statistics.median([r["inst_cps"]["med"] for r in rows])
             med_kb = statistics.median([r["kb_per_chunk"] for r in rows])
             med_mb = statistics.median([r["disk_mb"] for r in rows])
-            worst_gc = max(rows, key=lambda r: r["gc"]["pct"])["gc"]["text"]
-            heaps = [int(r["free_heap_mb"]) for r in rows if str(r["free_heap_mb"]).isdigit()]
+            max_gap = max(r["max_gap_s"] for r in rows)
+            gap_s = f"**{max_gap:.1f}s (STALL)**" if max_gap > 30.0 else f"{max_gap:.1f}s"
+            worst_gc = max(rows, key=lambda r: r["gc_info"]["pct"])["gc_info"]["text"]
+            heaps = [r["free_heap_mb"] for r in rows if r["free_heap_mb"] >= 0]
             min_heap = f"{min(heaps)}MB" if heaps else "?MB"
             max_w = max(r["health"]["warns"] for r in rows)
             max_e = max(r["health"]["errs"] for r in rows)
@@ -919,33 +1085,41 @@ def render_suite_md(sr):
             dms = f"{(1000.0/med_c - van_ms):+.1f}" if van_ms else "—"
             out.append(
                 f"| **{mode}** | {len(rows)} | {rows[0]['chunks']} | {med_boot:.1f}s | {med_wcps:.1f} | "
-                f"{med_t:.1f}s | **{med_c:.2f}** | {fmt_range([r['cps'] for r in rows])} | {med_inst:.1f} | "
-                f"{vs_van} | {dms} | {med_mb:.1f}MB ({med_kb:.1f}) | {worst_gc} | {min_heap} | {we} |\n"
+                f"{med_t:.1f}s | **{med_c:.2f}** | {fmt_range([r['cps'] for r in rows])} | "
+                f"{vs_van} | {dms} | {gap_s} | {med_mb:.1f}MB ({med_kb:.1f}) | {worst_gc} | {min_heap} | {we} |\n"
             )
         out.append("\n")
 
-        diag_modes = [m for m in MODES if m not in ("vanilla", "off") and m in by_mode]
+        diag_modes = [m for m in MODES if m != "vanilla" and m in by_mode]
         if diag_modes:
-            out.append("| Mode (rep0) | Noise (c @ avg / solid / intv / spire) | Surface (avg / trim%) | Light (skip/pal/dyn) | GeoSleep (%, e, w/q) | Features (fast/byp/fb/oreSkip/airFast) | CSE/Pure/wSC | DAG (run/def/ret/fb) | Jigsaw (hit/oct/blk/pool) | IO (nbt/def/neg/cru/mob) | Errs |\n")
-            out.append("|---|---|---|---|---|---|---|---|---|---|---:|\n")
+            out.append("| Mode (med/max) | Noise (c@ms / intv / spire) | Surface (ms / trim%) | LightSkip | OreSkip% | CSE/Pure | DAG (run/def/fb/saveDef) | JigHit% | Deflate (ratio / postFlush) | Errs |\n")
+            out.append("|---|---|---|---|---:|---|---|---:|---|---:|\n")
             for mode in diag_modes:
-                r = by_mode[mode][0]
-                s = r["stats"]
-                noise = f"{rx(r'NOISE: chunks=(\d+)', s)}@{rx(r'NOISE:.*?avg=([\d.]+ms)', s)} / {rx(r'solidSec=(\d+)', s)} / {rx(r'intvOk=(\d+)', s)} / {rx(r'spireExt=(\d+)', s)}"
-                surf = f"{rx(r'SURFACE:.*?avg=([\d.]+ms)', s)} ({rx(r'trimmed=([\d.]+%)', s)})"
-                lskip = f"{rx(r'lightSecSkip=(\d+)', s)}/{rx(r'lightPal=(\d+)', s)}/{rx(r'lightDyn=(\d+)', s)}"
-                geo = f"{rx(r'GEOSLEEP: sleeping=\d+ \(([^)]+)\)', s)} e={rx(r'eagerStruct=(\d+)', s)} w={rx(r'woke=(\d+)', s)}/{rx(r'queued=(\d+)', s)}"
-                feat = f"{rx(r'placeFast=(\d+)', s)}/{rx(r'customBypass=(\d+)', s)}/{rx(r'fallback=(\d+)', s)}/{rx(r'oreSkip=\d+\(([\d.]+%)\)', s)}/{rx(r'oreAirFast=(\d+)', s)}"
-                cse = f"{rx(r'cseDedup=(\d+)', s)}/{rx(r'pure=(\d+)', s)}/{rx(r'wrapSC=(\d+)', s)}"
-                dag = f"{rx(r'parSteps=(\d+)', s)}/{rx(r'dagDef=(\d+)', s)}/{rx(r'ret=(\d+)', s)}/{rx(r'fb=(\d+)', s)}"
-                jig = f"{rx(r'jigsawHit=\d+\(([\d.]+%)\)', s)}/{rx(r'oct=(\d+)', s)}/{rx(r'blk=(\d+)', s)}/{rx(r'pool=(\d+)', s)}"
-                io = f"{rx(r'directNbt=(\d+)', s)}/{rx(r'deflate=(\d+)', s)}/{rx(r'negHit=(\d+)', s)}/{rx(r'cruiseSkip=(\d+)', s)}/{rx(r'mobSkip=(\d+)', s)}"
-                errs = rx(r'errs=(\d+)', s)
-                out.append(f"| {mode} | {noise} | {surf} | {lskip} | {geo} | {feat} | {cse} | {dag} | {jig} | {io} | {errs} |\n")
+                t = _agg_telemetry(by_mode[mode])
+                amp = f"**{t['def_ratio']:.2f}x SAVE_AMP**" if t["def_ratio"] > 2.5 else f"{t['def_ratio']:.2f}x"
+                out.append(
+                    f"| {mode} | {t['noise_c']}@{t['noise_ms']:.2f}ms / {t['intv']} / {t['spire']} | "
+                    f"{t['surf_ms']:.2f}ms ({t['surf_trim']:.1f}%) | {t['lskip']} | {t['ore_pct']:.1f}% | "
+                    f"{t['cse']}/{t['pure']} | {t['par_steps']}/{t['dag_def']}/{t['par_fb']}/{t['save_def']} | "
+                    f"{t['jig_pct']:.1f}% | {t['deflate']} ({amp} / pf:{t['pf_deflate']}) | {t['errs']} |\n"
+                )
             out.append("\n")
 
+    if sr.get("sweeps"):
+        out.append("### Sweep Results (`supersonic`)\n")
+        out.append("| Param | Time | CPS | parSteps | dagDef | fb | saveDef | FreeHeap | GC |\n")
+        out.append("|---|---:|---:|---:|---:|---:|---:|---:|---|\n")
+        for sw in sr["sweeps"]:
+            t = _agg_telemetry([sw])
+            out.append(
+                f"| `{sw['sweep_label']}` | {sw['time_s']:.1f}s | **{sw['cps']:.2f}** | "
+                f"{t['par_steps']} | {t['dag_def']} | {t['par_fb']} | {t['save_def']} | "
+                f"{sw['free_heap_mb']}MB | {sw['gc_info']['text']} |\n"
+            )
+        out.append("\n")
+
     if sr.get("stage_profiles"):
-        out.append("### Separate StageProfiler Pass (does NOT skew CPS above)\n")
+        out.append("### Separate StageProfiler Pass *(queue-wait caveat: non-parallel stages include mailbox wait, and parallel stages overlap so `%` sums exceed wall time!)*\n")
         for sp in sr["stage_profiles"]:
             rows = []
             tot_all = 0.0
@@ -960,36 +1134,46 @@ def render_suite_md(sr):
                 out.append(f"- **`{sp['mode']}`** ({sp['cps']:.2f} CPS profiled): {top_s}\n")
         out.append("\n")
 
+    if sr.get("jfr"):
+        out.append("### Separate JDK Flight Recorder Pass\n```\n" + sr["jfr"][:3500] + "\n```\n\n")
+
     if sr.get("ablation"):
         base_cps = sr["ablation"]["base"]["cps"]
         base_ms = 1000.0 / base_cps
-        out.append("### Single-Module Ablation (`safe` baseline vs 1 module OFF)\n")
-        out.append("| Removed Module | Time | CPS | Δ CPS | Δ % | Implied Value (ms/c) | Verdict |\n")
+        out.append(f"### Bracketed 2-Rep Ablation (`{sr['ablation']['base_mode']}` baseline vs 1 toggle changed)\n")
+        out.append(f"- Bracket spread: pre={sr['ablation']['base_pre']:.2f} / post={sr['ablation']['base_post']:.2f} CPS (mean **{base_cps:.2f}**)\n\n")
+        out.append("| Changed Toggle | Med Time | Med CPS | Δ CPS | Δ % | Implied Value (ms/c) | Verdict |\n")
         out.append("|---|---:|---:|---:|---:|---:|---|\n")
-        out.append(f"| *(full `safe` baseline)* | {sr['ablation']['base']['time_s']:.1f}s | **{base_cps:.2f}** | 0.00 | 0.0% | 0.0 | BASE |\n")
-        ranked = sorted(sr["ablation"]["rows"], key=lambda x: x["cps"])
-        for row in ranked:
+        for row in sorted(sr["ablation"]["rows"], key=lambda x: x["cps"]):
             dcps = row["cps"] - base_cps
             dpct = (dcps / base_cps) * 100.0
             val_ms = (1000.0 / row["cps"]) - base_ms
             verdict = "KEEP (strong)" if val_ms >= 0.8 else ("KEEP" if val_ms >= 0.2 else ("NEUTRAL" if val_ms > -0.3 else "DROP?"))
-            out.append(f"| `-{row['module']}` | {row['time_s']:.1f}s | {row['cps']:.2f} | {dcps:+.2f} | {dpct:+.1f}% | {val_ms:+.2f} | {verdict} |\n")
+            out.append(f"| `{row['module']}` | {row['time_s']:.1f}s | {row['cps']:.2f} | {dcps:+.2f} | {dpct:+.1f}% | {val_ms:+.2f} | {verdict} |\n")
         out.append("\n")
 
     if sr.get("parity") and sr["parity"].get("checks"):
         out.append(f"### Overworld `.mca` Parity (`r={sr['parity']['radius']}`)\n")
-        out.append("| Check | Status | Chunks (miss) | Blk (c) | Bio (c) | HM | Light | Struct | BE | Tick | Ent | POI | First Diff |\n")
-        out.append("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|\n")
+        out.append("| Check | Status | Chunks (miss) | IntBlk (c) | TotBlk (c) | DeepF/A | Bio (c) | HM (int) | Light | Struct (cov) | BE | Tick | Ent | POI | BadPal/Unlit/NonFull | First Diff |\n")
+        out.append("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|\n")
         for d in sr["parity"]["checks"]:
-            exact_ok = (d["miss"] == 0 and d["blk_total"] == 0 and d["bio_chunks"] == 0
-                        and d["hm_chunks"] == 0 and d["light_chunks"] == 0
-                        and d["struct_chunks"] == 0 and d["be_chunks"] == 0
-                        and d["ent_diffs"] == 0 and d["poi_diffs"] == 0)
-            st = "EXACT OK" if exact_ok else ("STRUCT/LIGHT/DATA DIFF" if (d["miss"] or d["bio_chunks"] or d["light_chunks"] or d["struct_chunks"] or d["be_chunks"] or d["ent_diffs"] or d["poi_diffs"]) else "BLOCK/HM DIFF")
+            exact_ok = (d["chunks"] > 0 and d["miss"] == 0 and d["blk_total"] == 0
+                        and d["bio_chunks"] == 0 and d["hm_chunks"] == 0
+                        and d["light_chunks"] == 0 and d["struct_chunks"] == 0
+                        and d["be_chunks"] == 0 and d["tick_chunks"] == 0
+                        and d["ent_diffs"] == 0 and d["poi_diffs"] == 0
+                        and d["corrupt_pal"] == 0 and d["unlit"] == 0 and d["non_full"] == 0)
+            data_diff = (d["chunks"] == 0 or d["miss"] or d["bio_chunks"] or d["light_chunks"]
+                         or d["struct_chunks"] or d["be_chunks"] or d["tick_chunks"]
+                         or d["ent_diffs"] or d["poi_diffs"] or d["corrupt_pal"]
+                         or d["unlit"] or d["non_full"])
+            st = "EXACT OK" if exact_ok else ("STRUCT/LIGHT/DATA DIFF" if data_diff else "BLOCK/HM DIFF")
             out.append(
-                f"| `{d['label']}` | **{st}** | {d['chunks']} ({d['miss']}) | {d['blk_total']} ({d['blk_chunks']}) | "
-                f"{d['bio_total']} ({d['bio_chunks']}) | {d['hm_chunks']} | {d['light_chunks']} | "
-                f"{d['struct_chunks']} | {d['be_chunks']} | {d['tick_chunks']} | {d['ent_diffs']} | {d['poi_diffs']} | {d['first']} |\n"
+                f"| `{d['label']}` | **{st}** | {d['chunks']} ({d['miss']}) | {d['int_blk_total']} ({d['int_blk_chunks']}) | "
+                f"{d['blk_total']} ({d['blk_chunks']}) | {d['deep_fluid_air']} | {d['bio_total']} ({d['bio_chunks']}) | "
+                f"{d['hm_chunks']} ({d['int_hm_chunks']}) | {d['light_chunks']} | {d['struct_chunks']} ({d['struct_covered']}) | "
+                f"{d['be_chunks']} | {d['tick_chunks']} | {d['ent_diffs']} | {d['poi_diffs']} | "
+                f"{d['corrupt_pal']}/{d['unlit']}/{d['non_full']} | {d['first']} |\n"
             )
         out.append("\n")
 
@@ -997,41 +1181,37 @@ def render_suite_md(sr):
 
 
 def render_verdict(all_suites):
-    out = ["\n---\n## Overnight Auto-Analysis & Verdict\n"]
+    out = ["\n---\n## Auto-Analysis & Honest Reporting Footer\n"]
     out.append(f"- **Total runtime:** `{(time.monotonic() - START_MONO)/60:.1f} min` / `{MAX_WALL_SEC/60:.0f} min` budget\n")
+    out.append(f"- **Protocol:** Cold JVM per run, interleaved reps, Overworld `center=({CENTER_X},{CENTER_Z})`, warmup `r={WARMUP_RADIUS}` (excluded), `r={RADIUS}`, `mwc={MAX_WORKING}`. Headline = full-run `chunks / wall_clock_s` (`vs Vanilla` only).\n")
     for gc_mode in GC_LIST:
-        summary_rows = []
+        rows = []
         for sr in all_suites:
             if sr.get("hard_conflicts") or not sr.get("runs"):
                 continue
             by_m = {}
             for r in sr["runs"]:
-                if r["gc"] == gc_mode:
+                if r["gc_mode"] == gc_mode:
                     by_m.setdefault(r["mode"], []).append(r["cps"])
             if "vanilla" in by_m:
                 v = statistics.median(by_m["vanilla"])
-                s = statistics.median(by_m["safe"]) if "safe" in by_m else None
-                d = statistics.median(by_m["safe_dag"]) if "safe_dag" in by_m else None
-                g = statistics.median(by_m["geosleep"]) if "geosleep" in by_m else None
-                t = statistics.median(by_m["turbo"]) if "turbo" in by_m else None
-                summary_rows.append((sr["name"], sr["perf"], v, s, d, g, t))
-        if summary_rows:
+                s = statistics.median(by_m["subsonic"]) if "subsonic" in by_m else None
+                p = statistics.median(by_m["supersonic"]) if "supersonic" in by_m else None
+                rows.append((sr["name"], sr["perf"], v, s, p))
+        if rows:
             out.append(f"\n### GC Summary: `{gc_mode}`\n")
-            out.append("| Suite | Perf | Vanilla | `safe` | `safe_dag` | `geosleep` | `turbo` |\n")
-            out.append("|---|---|---:|---:|---:|---:|---:|\n")
-            for name, perf, v, s, d, g, t in summary_rows:
-                fmt = lambda x: f"{x:.1f} ({(x/v-1)*100:+.0f}%)" if x else "—"
-                out.append(f"| `{name}` | `{perf}` | {v:.1f} | {fmt(s)} | {fmt(d)} | {fmt(g)} | {fmt(t)} |\n")
+            out.append("| Suite | Perf | Vanilla | `subsonic` | `supersonic` |\n")
+            out.append("|---|---|---:|---:|---:|\n")
+            for name, perf, v, s, p in rows:
+                fmt = lambda x: f"{x:.2f} ({(x/v-1)*100:+.1f}%)" if x else "—"
+                out.append(f"| `{name}` | `{perf}` | {v:.2f} | {fmt(s)} | {fmt(p)} |\n")
 
     for sr in all_suites:
-        if sr.get("ablation"):
-            base_cps = sr["ablation"]["base"]["cps"]
-            ranked = sorted(sr["ablation"]["rows"], key=lambda x: x["cps"])
-            top3 = [f"`{r['module']}` ({base_cps - r['cps']:+.2f} CPS)" for r in ranked[:3]]
-            drops = [f"`{r['module']}` ({base_cps - r['cps']:+.2f} CPS)" for r in ranked if r["cps"] > base_cps + 0.25]
-            out.append(f"\n- **Top 3 modules (`{sr['name']}`):** {', '.join(top3)}\n")
-            if drops:
-                out.append(f"- **Candidates to review/remove:** {', '.join(drops)}\n")
+        for r in sr.get("runs", []):
+            if r["max_gap_s"] > 30.0:
+                out.append(f"\n- **STALL ALERT:** `{sr['name']}` `{r['gc_mode']}` `{r['mode']}` `r{r['rep']}` hit `maxGap={r['max_gap_s']:.1f}s`!\n")
+            if r["deflate_ratio"] > 2.5:
+                out.append(f"\n- **SAVE_AMP ALERT:** `{sr['name']}` `{r['gc_mode']}` `{r['mode']}` `r{r['rep']}` hit `deflate/full={r['deflate_ratio']:.2f}x`!\n")
     return "".join(out)
 
 
@@ -1042,26 +1222,51 @@ def flush_summary(all_suites, manifest_lines, raw_blocks):
         with open(env_path) as f:
             env_txt = f.read().strip()
     head = (
-        f"# Concorde v7.0 Worldgen Lab (`preset={PRESET}`, `r={RADIUS}`, `reps={REPS}`, `mwc={MAX_WORKING}`, `gc={gc_arg}`)\n"
+        f"# Concorde v8.0 Worldgen Lab (`preset={PRESET}`, `r={RADIUS}`, `reps={REPS}`, `mwc={MAX_WORKING}`, `gc={gc_arg}`)\n"
         f"**Environment:** `{env_txt.replace(chr(10), '` · `')}`\n"
     )
-    body = "".join(render_suite_md(sr) for sr in all_suites)
-    verdict = render_verdict(all_suites)
-    full_md = head + body + verdict
+    full_md = head + "".join(render_suite_md(sr) for sr in all_suites) + render_verdict(all_suites)
 
     with open(os.path.join(OUT_DIR, "summary.md"), "w") as f:
         f.write(full_md)
     with open(os.path.join(OUT_DIR, "results.json"), "w") as f:
         json.dump(all_suites, f, indent=2, default=str)
+    if raw_blocks:
+        with open(os.path.join(OUT_DIR, "raw_telemetry.txt"), "w") as f:
+            f.write("\n\n".join(raw_blocks))
 
     sp = os.environ.get("GITHUB_STEP_SUMMARY")
     if sp:
         with open(sp, "w") as f:
             f.write(full_md)
             if manifest_lines:
-                f.write("\n<details><summary>Pinned mods manifest (all suites)</summary>\n\n```\n" + "\n".join(sorted(set(manifest_lines))) + "\n```\n</details>\n")
+                f.write("\n<details><summary>Pinned mods manifest</summary>\n\n```\n" + "\n".join(sorted(set(manifest_lines))) + "\n```\n</details>\n")
             if raw_blocks:
-                f.write("\n<details><summary>Raw stats, diag & stages</summary>\n\n```\n" + "\n\n".join(raw_blocks[-120:]) + "\n```\n</details>\n")
+                f.write("\n<details><summary>Latest raw stats (full log in raw_telemetry.txt)</summary>\n\n```\n" + "\n\n".join(raw_blocks[-30:]) + "\n```\n</details>\n")
+
+
+def run_ablation_suite(suite_name, resolved, gc_mode, base_mode, toggles, ab_r):
+    pre = run_one(suite_name, resolved, gc_mode, 0, base_mode, radius=ab_r, tag_suffix="_abPRE")
+    rows = []
+    for k, val in toggles:
+        if not has_budget(240):
+            break
+        r0 = run_one(suite_name, resolved, gc_mode, 0, base_mode, radius=ab_r, prop_overrides={k: val}, tag_suffix=f"_ab_{k}_{val}")
+        r1 = run_one(suite_name, resolved, gc_mode, 1, base_mode, radius=ab_r, prop_overrides={k: val}, tag_suffix=f"_ab_{k}_{val}") if has_budget(240) else r0
+        rows.append({
+            "module": f"{k}={val}",
+            "time_s": statistics.median([r0["time_s"], r1["time_s"]]),
+            "cps": statistics.median([r0["cps"], r1["cps"]]),
+        })
+    post = run_one(suite_name, resolved, gc_mode, 1, base_mode, radius=ab_r, tag_suffix="_abPOST") if has_budget(240) else pre
+    base_cps = statistics.mean([pre["cps"], post["cps"]])
+    return {
+        "base_mode": base_mode,
+        "base_pre": pre["cps"],
+        "base_post": post["cps"],
+        "base": {"cps": base_cps, "time_s": statistics.mean([pre["time_s"], post["time_s"]])},
+        "rows": rows,
+    }
 
 
 def main():
@@ -1070,8 +1275,27 @@ def main():
     manifest_lines = []
     raw_blocks = []
     parity_mod = load_parity_module() if RUN_PARITY else None
-    parity_radius = 64 if len(suites) > 1 else 128
-    ablation_done = False
+    parity_radius = 64 if len(suites) > 1 or PRESET == "smoke" else 128
+    sub_ablation_done = False
+    jig_ablation_done = False
+
+    if PRESET == "soak_100k":
+        suite = suites[0]
+        resolved, auto_deps = resolve_suite_mods(suite["mods"], PERF_STACK_MAP.get(suite["perf"], []), [])
+        sr = {
+            "name": "soak_100k_mega", "perf": suite["perf"], "requested": suite["mods"],
+            "perf_slugs": PERF_STACK_MAP.get(suite["perf"], []), "auto_deps": auto_deps,
+            "hard_conflicts": [], "soft_warnings": [], "runs": [], "sweeps": [],
+            "stage_profiles": [], "ablation": None, "parity": None, "jfr": "", "error": None,
+        }
+        all_suites.append(sr)
+        res = run_one("soak_100k", resolved, GC_LIST[0], 0, "supersonic",
+                      radius=2528, mwc=MAX_WORKING, is_soak=True)
+        sr["runs"].append(res)
+        raw_blocks.append(f"--- soak_100k ---\n{res['stats']}\n{res['diag']}")
+        flush_summary(all_suites, manifest_lines, raw_blocks)
+        print("\n=== Concorde v8.0 100k Soak Complete ===", flush=True)
+        return
 
     for suite in suites:
         if not has_budget(240):
@@ -1081,18 +1305,10 @@ def main():
         perf_slugs = PERF_STACK_MAP.get(suite["perf"], [])
         hard, soft, auto_add = analyze_compat(suite["mods"], perf_slugs)
         sr = {
-            "name": suite["name"],
-            "perf": suite["perf"],
-            "requested": suite["mods"],
-            "perf_slugs": perf_slugs,
-            "auto_deps": [],
-            "hard_conflicts": hard,
-            "soft_warnings": soft,
-            "runs": [],
-            "stage_profiles": [],
-            "ablation": None,
-            "parity": None,
-            "error": None,
+            "name": suite["name"], "perf": suite["perf"], "requested": suite["mods"],
+            "perf_slugs": perf_slugs, "auto_deps": [], "hard_conflicts": hard,
+            "soft_warnings": soft, "runs": [], "sweeps": [], "stage_profiles": [],
+            "ablation": None, "parity": None, "jfr": "", "error": None,
         }
         all_suites.append(sr)
 
@@ -1117,37 +1333,53 @@ def main():
                         if not has_budget(180):
                             print("[BUDGET] Skipping remaining headline runs to save summary.", flush=True)
                             break
-                        res = run_one(suite["name"], resolved, gc_mode, rep, mode, radius=RADIUS)
+                        res = run_one(suite["name"], resolved, gc_mode, rep, mode, radius=RADIUS, mwc=MAX_WORKING)
                         sr["runs"].append(res)
                         if res["stats"] or res["diag"]:
                             raw_blocks.append(f"--- {suite['name']} {gc_mode} r{rep} {mode} ---\n{res['stats']}\n{res['diag']}")
                         flush_summary(all_suites, manifest_lines, raw_blocks)
 
+            if (MWC_LIST or THREADS_LIST) and "supersonic" in MODES and (len(suites) == 1 or suite["name"] in ("terratonic", "mega_structures")):
+                for mwc_val in (MWC_LIST or [MAX_WORKING]):
+                    for th_val in (THREADS_LIST or [0]):
+                        if not has_budget(240):
+                            break
+                        sw = run_one(suite["name"], resolved, GC_LIST[0], 0, "supersonic",
+                                     radius=min(RADIUS, 400), mwc=mwc_val,
+                                     prop_overrides={"parallelMaxThreads": str(th_val)},
+                                     tag_suffix=f"_mwc{mwc_val}_t{th_val}")
+                        sw["sweep_label"] = f"mwc={mwc_val},threads={th_val}"
+                        sr["sweeps"].append(sw)
+                        flush_summary(all_suites, manifest_lines, raw_blocks)
+
             if RUN_STAGE_PROFILE and has_budget(240):
-                for pm in [m for m in ("safe", "safe_dag") if m in MODES]:
+                for pm in [m for m in ("subsonic", "supersonic") if m in MODES]:
                     if not has_budget(240):
                         break
                     pr = run_one(suite["name"], resolved, GC_LIST[0], 0, pm,
-                                 radius=min(RADIUS, 320), stage_profiler=True, tag_suffix="_prof")
+                                 radius=min(RADIUS, 320), mwc=MAX_WORKING, stage_profiler=True, tag_suffix="_prof")
                     sr["stage_profiles"].append({"mode": pm, "cps": pr["cps"], "stages": pr["stages"]})
                     raw_blocks.append(f"--- STAGE {suite['name']} {pm} ---\n{pr['stages']}")
                     flush_summary(all_suites, manifest_lines, raw_blocks)
 
-            should_ablate = RUN_ABLATION and not ablation_done and (len(suites) == 1 or suite["name"] == "terratonic")
-            if should_ablate and has_budget(300):
-                ablation_done = True
-                ab_r = min(RADIUS, 320)
-                base_r = run_one(suite["name"], resolved, GC_LIST[0], 0, "safe",
-                                 radius=ab_r, tag_suffix="_abBASE")
-                ab_rows = []
-                for mod_key in ABLATION_TOGGLES:
-                    if not has_budget(180):
-                        break
-                    rr = run_one(suite["name"], resolved, GC_LIST[0], 0, "safe",
-                                 radius=ab_r, prop_overrides={mod_key: "false"}, tag_suffix=f"_no_{mod_key}")
-                    ab_rows.append({"module": mod_key, "time_s": rr["time_s"], "cps": rr["cps"]})
-                sr["ablation"] = {"base": {"time_s": base_r["time_s"], "cps": base_r["cps"]}, "rows": ab_rows}
+            if RUN_JFR and has_budget(300) and (len(suites) == 1 or suite["name"] == "terratonic"):
+                jr = run_one(suite["name"], resolved, GC_LIST[0], 0, "supersonic" if "supersonic" in MODES else "subsonic",
+                             radius=min(RADIUS, 320), mwc=MAX_WORKING, use_jfr=True, tag_suffix="_jfr")
+                sr["jfr"] = jr["jfr_summary"]
+                raw_blocks.append(f"--- JFR {suite['name']} ---\n{jr['jfr_summary']}")
                 flush_summary(all_suites, manifest_lines, raw_blocks)
+
+            if RUN_ABLATION and has_budget(420):
+                ab_r = min(RADIUS, 320)
+                if not sub_ablation_done and (len(suites) == 1 or suite["name"] == "terratonic"):
+                    sub_ablation_done = True
+                    sr["ablation"] = run_ablation_suite(suite["name"], resolved, GC_LIST[0], "subsonic", SUBSONIC_ABLATION_TOGGLES, ab_r)
+                    flush_summary(all_suites, manifest_lines, raw_blocks)
+                elif not jig_ablation_done and suite["name"] == "mega_structures":
+                    jig_ablation_done = True
+                    sr["ablation"] = run_ablation_suite(suite["name"], resolved, GC_LIST[0], "supersonic",
+                                                        MEGA_JIGSAW_TOGGLES + [("parallelStages", "false")], ab_r)
+                    flush_summary(all_suites, manifest_lines, raw_blocks)
 
             if RUN_PARITY and has_budget(240):
                 sr["parity"] = run_suite_parity(parity_mod, suite["name"], resolved, parity_radius)
@@ -1157,13 +1389,12 @@ def main():
             sr["error"] = f"{type(e).__name__}: {e}"
             print(f"[ERROR] Suite '{suite['name']}' failed: {sr['error']}", flush=True)
             flush_summary(all_suites, manifest_lines, raw_blocks)
-            # Fail-fast gate: if vanilla_only fails in an overnight suite, abort immediately!
             if suite["name"] == "vanilla_only" and len(suites) > 1:
-                print("\n[PREFLIGHT FAIL] vanilla_only failed. Aborting remaining overnight suites to save CI budget.", flush=True)
+                print("\n[PREFLIGHT FAIL] vanilla_only failed. Aborting remaining suites.", flush=True)
                 break
 
     flush_summary(all_suites, manifest_lines, raw_blocks)
-    print("\n=== Concorde v7.0 Worldgen Lab Complete ===", flush=True)
+    print("\n=== Concorde v8.0 Worldgen Lab Complete ===", flush=True)
 
 
 if __name__ == "__main__":

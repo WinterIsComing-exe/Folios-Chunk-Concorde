@@ -43,7 +43,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Pure-JVM Density Graph, ASM Hidden-Class Compiler, FastNoiseSampler,
- * Sound Interval Upper-Bound & BaseHeight Engine (Concorde v8.0 Phase B).
+ * Sound Interval Upper-Bound & BaseHeight Engine (Concorde v8.0 Phase B2).
  */
 public final class FoliosChunkConcorde4 {
     private FoliosChunkConcorde4() { }
@@ -112,6 +112,10 @@ public final class FoliosChunkConcorde4 {
             this.oct2 = oct2;
             this.inFac2 = inFac2;
             this.w2 = w2;
+        }
+
+        boolean isUnrolled() {
+            return fallback == null;
         }
 
         private record PerlinFlat(ImprovedNoiseAccess[] octs, double[] inFacs, double[] weights) { }
@@ -493,6 +497,7 @@ public final class FoliosChunkConcorde4 {
 
         NoiseRouter optimized = raw;
         int compiledTotal = 0;
+        int noiseTotal = 0, noiseUnrolled = 0;
         if (cfg.dfCse) {
             try {
                 IdentityHashMap<DensityFunction, DensityFunction> compMemo = new IdentityHashMap<>(512);
@@ -516,6 +521,10 @@ public final class FoliosChunkConcorde4 {
                         DfCompiler.compileRoot(rVeinG, pureSet, compMemo, noiseCache, compCount, 0)
                 );
                 compiledTotal = compCount[0];
+                noiseTotal = noiseCache.size();
+                for (FastNoiseSampler fns : noiseCache.values()) {
+                    if (fns != null && fns.isUnrolled()) noiseUnrolled++;
+                }
             } catch (Throwable t) {
                 if (!WARNED_COMPILE) {
                     WARNED_COMPILE = true;
@@ -525,6 +534,12 @@ public final class FoliosChunkConcorde4 {
                         rCont, rEros, rDepth, rRidges, rInit, rFinal, rVeinT, rVeinR, rVeinG);
             }
         }
+
+        FoliosChunkConcorde1.LOG.info(
+                "[Concorde v{}] DF compile: pure={}, deduped={}, compiled={}, fastNoise={}/{}, finalCls={}, hasBeard={}",
+                FoliosChunkConcorde1.MOD_VERSION, pureSet.size(), deduped[0], compiledTotal,
+                noiseUnrolled, noiseTotal, rFinal != null ? rFinal.getClass().getSimpleName() : "null",
+                finalHasBeardifier);
 
         return new RouterProfile(raw, optimized, rFinal, pureSet.isEmpty() ? null : pureSet,
                 jagged, initConstOrLow, opaqueFinal, finalHasBeardifier,
@@ -571,6 +586,14 @@ public final class FoliosChunkConcorde4 {
                             DensityFunction m = mapDag(child, doCse, flagsMap, visitMemo, splineMemo, cseTable, deduped, hasBeard, depth + 1);
                             if (m != child) chg = true;
                             args[i] = m;
+                        } else if (v instanceof Holder<?> h && h.isBound() && h.value() instanceof DensityFunction child) {
+                            DensityFunction m = mapDag(child, doCse, flagsMap, visitMemo, splineMemo, cseTable, deduped, hasBeard, depth + 1);
+                            if (m != child && h.kind() == Holder.Kind.DIRECT) {
+                                chg = true;
+                                args[i] = Holder.direct(m);
+                            } else {
+                                args[i] = v;
+                            }
                         } else {
                             args[i] = v;
                         }
@@ -679,14 +702,22 @@ public final class FoliosChunkConcorde4 {
                 int cf = flagsMap.getOrDefault(mapped, FLAG_OPAQUE | FLAG_CHUNK_BOUND);
                 combined |= (cf & (FLAG_OPAQUE | FLAG_CHUNK_BOUND));
             } else if (v instanceof Holder<?> h && sn.equals("HolderHolder")) {
-                args[i] = v;
                 if (!h.isBound()) {
+                    args[i] = v;
                     hasBeard[0] = true;
                     combined |= FLAG_OPAQUE | FLAG_CHUNK_BOUND;
                 } else if (h.value() instanceof DensityFunction wrapped) {
                     DensityFunction mapped = mapDag(wrapped, doCse, flagsMap, visitMemo, splineMemo, cseTable, deduped, hasBeard, depth + 1);
+                    if (mapped != wrapped && h.kind() == Holder.Kind.DIRECT) {
+                        childChanged = true;
+                        args[i] = Holder.direct(mapped);
+                    } else {
+                        args[i] = v;
+                    }
                     int cf = flagsMap.getOrDefault(mapped, FLAG_OPAQUE | FLAG_CHUNK_BOUND);
                     combined |= (cf & (FLAG_OPAQUE | FLAG_CHUNK_BOUND));
+                } else {
+                    args[i] = v;
                 }
             } else if (v instanceof DensityFunction.NoiseHolder nh) {
                 args[i] = v;
@@ -961,7 +992,7 @@ public final class FoliosChunkConcorde4 {
                 if (ci != null && ci.ctor != null && ci.accessors.length == 1) {
                     try {
                         Object rawH = ci.accessors[0].invoke(coord);
-                        if (rawH instanceof Holder<?> h && h.kind() == Holder.Kind.DIRECT && h.isBound()
+                        if (rawH instanceof Holder<?> h && h.isBound()
                                 && h.value() instanceof DensityFunction child) {
                             DensityFunction comp = compileRoot(child, pureSet, memo, noiseCache, compCount, depth + 1);
                             if (comp != child) {
@@ -997,6 +1028,7 @@ public final class FoliosChunkConcorde4 {
             if (rec != null && rec.ctor != null) {
                 Object[] args = new Object[rec.accessors.length];
                 boolean chg = false;
+                boolean isHolderHolder = fqn.startsWith("net.minecraft.") && cls.getSimpleName().equals("HolderHolder");
                 for (int i = 0; i < rec.accessors.length; i++) {
                     try {
                         Object v = rec.accessors[i].invoke(node);
@@ -1004,6 +1036,14 @@ public final class FoliosChunkConcorde4 {
                             DensityFunction c = compileRoot(child, pureSet, memo, noiseCache, compCount, depth + 1);
                             if (c != child) chg = true;
                             args[i] = c;
+                        } else if (v instanceof Holder<?> h && h.isBound() && h.value() instanceof DensityFunction child) {
+                            DensityFunction c = compileRoot(child, pureSet, memo, noiseCache, compCount, depth + 1);
+                            if (c != child && (isHolderHolder || h.kind() == Holder.Kind.DIRECT)) {
+                                chg = true;
+                                args[i] = Holder.direct(c);
+                            } else {
+                                args[i] = v;
+                            }
                         } else {
                             args[i] = v;
                         }
@@ -1502,7 +1542,6 @@ public final class FoliosChunkConcorde4 {
         RouterProfile prof = getOrCompile(rs);
         if (prof == null || prof.initialDensityConstantOrLow || cellH <= 0) return worldMaxY;
         if (!noStructures && prof.hasBeardifier) {
-            LAST_INTV_FAIL = "hasBeard";
             return worldMaxY;
         }
 
@@ -1552,7 +1591,6 @@ public final class FoliosChunkConcorde4 {
 
     private static double[] fallbackInterval(DensityFunction df, boolean noStructures) {
         if (!noStructures) {
-            LAST_INTV_FAIL = "struct:" + df.getClass().getSimpleName();
             return UNKNOWN_INTERVAL;
         }
         try {
@@ -1571,7 +1609,7 @@ public final class FoliosChunkConcorde4 {
                                          IdentityHashMap<DensityFunction, double[]> memo,
                                          int depth) {
         if (df == null || depth > 128) {
-            LAST_INTV_FAIL = "depth";
+            if (noStructures) LAST_INTV_FAIL = "depth";
             return UNKNOWN_INTERVAL;
         }
         double[] cached = memo.get(df);
@@ -1588,12 +1626,11 @@ public final class FoliosChunkConcorde4 {
                                             int depth) {
         Class<?> cls = df.getClass();
         if (!cls.getName().startsWith("net.minecraft.")) {
-            LAST_INTV_FAIL = "mod:" + cls.getSimpleName();
+            if (noStructures) LAST_INTV_FAIL = "mod:" + cls.getSimpleName();
             return UNKNOWN_INTERVAL;
         }
         String sn = cls.getSimpleName();
         if (sn.equals("BeardifierMarker") || sn.equals("Beardifier")) {
-            if (!noStructures) LAST_INTV_FAIL = "beard";
             return noStructures ? ZERO_INTERVAL : UNKNOWN_INTERVAL;
         }
         RecordInfo info = RECORD_INFO.get(cls);
@@ -1636,7 +1673,7 @@ public final class FoliosChunkConcorde4 {
                     if (v instanceof Holder<?> h && h.isBound() && h.value() instanceof DensityFunction w) {
                         return evalInterval(w, yMin, yMax, noStructures, memo, depth + 1);
                     }
-                    LAST_INTV_FAIL = "unboundHolder";
+                    if (noStructures) LAST_INTV_FAIL = "unboundHolder";
                     return UNKNOWN_INTERVAL;
                 }
                 case "Marker" -> {
@@ -1655,7 +1692,7 @@ public final class FoliosChunkConcorde4 {
                             || mType.equals("CACHE_ONCE") || mType.equals("CACHE_ALL_IN_CELL")) {
                         return evalInterval(wrapped, yMin, yMax, noStructures, memo, depth + 1);
                     }
-                    LAST_INTV_FAIL = "marker:" + mType;
+                    if (noStructures) LAST_INTV_FAIL = "marker:" + mType;
                     return UNKNOWN_INTERVAL;
                 }
                 case "Ap2" -> {
@@ -1765,7 +1802,7 @@ public final class FoliosChunkConcorde4 {
                 }
             }
         } catch (Throwable ignored) {
-            LAST_INTV_FAIL = "err:" + sn;
+            if (noStructures) LAST_INTV_FAIL = "err:" + sn;
             return UNKNOWN_INTERVAL;
         }
         return fallbackInterval(df, noStructures);

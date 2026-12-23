@@ -37,8 +37,6 @@ import net.minecraft.server.level.ChunkHolder;
 import net.minecraft.server.level.ChunkMap;
 import net.minecraft.server.level.GenerationChunkHolder;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.util.Mth;
-import net.minecraft.util.RandomSource;
 import net.minecraft.util.StaticCache2D;
 import net.minecraft.util.thread.BlockableEventLoop;
 import net.minecraft.util.valueproviders.IntProvider;
@@ -97,6 +95,7 @@ import net.minecraft.world.level.levelgen.structure.structures.NetherFortressStr
 import net.minecraft.world.level.levelgen.structure.structures.StrongholdStructure;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate;
+import net.minecraft.world.level.levelgen.synth.ImprovedNoise;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Mutable;
@@ -250,7 +249,7 @@ public final class FoliosChunkConcordeMixin {
     }
 
     /* =========================================================================
-     * 4. DYNAMIC-LIGHT-SAFE SECTION CULL (renamed checkDynamicLightBlocks!)
+     * 4. DYNAMIC-LIGHT-SAFE SECTION CULL
      * ========================================================================= */
     @Mixin(ChunkAccess.class)
     public abstract static class ChunkAccessLightMixin {
@@ -306,8 +305,14 @@ public final class FoliosChunkConcordeMixin {
     }
 
     /* =========================================================================
-     * 5. NOISE CHUNK & RANDOM STATE (@WrapMethod + @WrapOperation!)
+     * 5. NOISE & DENSITY ENGINE
      * ========================================================================= */
+    @Mixin(ImprovedNoise.class)
+    public interface ImprovedNoiseAccess {
+        @Invoker("noise")
+        double concorde$noise(double x, double y, double z, double yScale, double yMax);
+    }
+
     @Mixin(NoiseChunk.class)
     public interface NoiseChunkAccess {
         @Invoker("getInterpolatedState")
@@ -440,7 +445,7 @@ public final class FoliosChunkConcordeMixin {
     }
 
     /* =========================================================================
-     * 6. NOISE-GEN MIXINS (Zero double-acquire; aquifer postprocessing preserved!)
+     * 6. NOISE-GEN MIXINS (B1 Scratch-Buffer Slab + O(1) Solid Collapse!)
      * ========================================================================= */
     @Mixin(NoiseBasedChunkGenerator.class)
     public abstract static class NoiseGenBaseHeightMixin {
@@ -548,7 +553,25 @@ public final class FoliosChunkConcordeMixin {
             boolean useDirect = !ModFlags.HAS_LITHIUM;
             slab.ensureSections(numSecs);
             boolean[] dirty = slab.dirty;
+            boolean[] wasEmpty = slab.wasEmpty;
+            short[] nonEmpty = slab.nonEmpty;
+            short[] tickBlk = slab.tickBlk;
+            short[] tickFld = slab.tickFld;
+            BlockState[] firstState = slab.firstState;
+            boolean[] uniformSame = slab.uniformSame;
             Arrays.fill(dirty, 0, numSecs, false);
+            if (useDirect) {
+                for (int sy = 0; sy < numSecs; sy++) {
+                    LevelChunkSection s = chunk.getSection(sy);
+                    wasEmpty[sy] = (s != null && s.hasOnlyAir());
+                }
+                Arrays.fill(nonEmpty, 0, numSecs, (short) 0);
+                Arrays.fill(tickBlk, 0, numSecs, (short) 0);
+                Arrays.fill(tickFld, 0, numSecs, (short) 0);
+                Arrays.fill(firstState, 0, numSecs, null);
+                Arrays.fill(uniformSame, 0, numSecs, true);
+            }
+
             BlockState air = Blocks.AIR.defaultBlockState();
             boolean hitTopPlane = false;
             boolean checkTop = !usedIntervalProof && loopMaxCy < cellCountY - 1;
@@ -557,8 +580,7 @@ public final class FoliosChunkConcordeMixin {
             try {
                 hitTopPlane = concorde$runCellLoop(nc, chunk, cellMinY, cellCountXZ, cellW, cellH,
                         chunkMinX, chunkMinZ, worldMinY, worldMaxY,
-                        0, loopMaxCy, checkTop, defaultBlock, air, useDirect,
-                        slab.mpos, topWorld, topOcean, dirty);
+                        0, loopMaxCy, checkTop, defaultBlock, air, useDirect, slab);
             } finally {
                 NoiseBandEngine.clearActiveBand();
                 nc.stopInterpolation();
@@ -571,8 +593,7 @@ public final class FoliosChunkConcordeMixin {
                 try {
                     concorde$runCellLoop(topNc, chunk, cellMinY, cellCountXZ, cellW, cellH,
                             chunkMinX, chunkMinZ, worldMinY, worldMaxY,
-                            loopMaxCy + 1, cellCountY - 1, false, defaultBlock, air, useDirect,
-                            slab.mpos, topWorld, topOcean, dirty);
+                            loopMaxCy + 1, cellCountY - 1, false, defaultBlock, air, useDirect, slab);
                 } catch (Throwable t) {
                     ConcordeTelemetry.fallbackErrors.increment();
                 } finally {
@@ -581,11 +602,32 @@ public final class FoliosChunkConcordeMixin {
                 }
             }
 
-            // Recompute exact vanilla block/fluid counts on dirty direct-written sections (~16/chunk).
             if (useDirect) {
+                BlockState[][] secBufs = slab.secBufs;
                 for (int sy = 0; sy < numSecs; sy++) {
-                    if (dirty[sy]) {
-                        chunk.getSection(sy).recalcBlockCounts();
+                    if (!dirty[sy]) continue;
+                    LevelChunkSection sec = chunk.getSection(sy);
+                    if (wasEmpty[sy]) {
+                        if (nonEmpty[sy] == 4096 && uniformSame[sy] && firstState[sy] != null) {
+                            NoiseBandEngine.fillUniformSectionO1(
+                                    sec, firstState[sy], nonEmpty[sy], tickBlk[sy], tickFld[sy]);
+                            ConcordeTelemetry.noiseUniformSolid.increment();
+                        } else {
+                            BlockState[] buf = secBufs[sy];
+                            PalettedContainer<BlockState> pc = sec.getStates();
+                            for (int idx = 0; idx < 4096; idx++) {
+                                BlockState b = buf[idx];
+                                if (b != air) {
+                                    pc.getAndSetUnchecked(idx & 15, idx >> 8, (idx >> 4) & 15, b);
+                                }
+                            }
+                            LevelChunkSectionAccessor sacc = (LevelChunkSectionAccessor) sec;
+                            sacc.concorde$setNonEmptyBlockCount(nonEmpty[sy]);
+                            sacc.concorde$setTickingBlockCount(tickBlk[sy]);
+                            sacc.concorde$setTickingFluidCount(tickFld[sy]);
+                        }
+                    } else {
+                        sec.recalcBlockCounts();
                     }
                 }
             }
@@ -602,14 +644,25 @@ public final class FoliosChunkConcordeMixin {
                                                     int chunkMinX, int chunkMinZ, int worldMinY, int worldMaxY,
                                                     int loopMinCy, int loopMaxCy, boolean checkTopPlane,
                                                     BlockState defaultBlock, BlockState air, boolean useDirect,
-                                                    BlockPos.MutableBlockPos mpos,
-                                                    short[] topWorld, short[] topOcean, boolean[] dirty) {
+                                                    NoiseBandEngine.ChunkScratchSlab slab) {
             boolean hitTop = false;
             nc.initializeForFirstCellX();
             NoiseChunkAccess acc = (NoiseChunkAccess) (Object) nc;
             Aquifer aquifer = acc.concorde$getAquifer();
+            BlockPos.MutableBlockPos mpos = slab.mpos;
+            short[] topWorld = slab.topWorld;
+            short[] topOcean = slab.topOcean;
+            boolean[] dirty = slab.dirty;
+            boolean[] wasEmpty = slab.wasEmpty;
+            short[] nonEmpty = slab.nonEmpty;
+            short[] tickBlk = slab.tickBlk;
+            short[] tickFld = slab.tickFld;
+            BlockState[] firstState = slab.firstState;
+            boolean[] uniformSame = slab.uniformSame;
+            BlockState[][] secBufs = slab.secBufs;
+
             BlockState lastState = air;
-            boolean lastIsAir = true, lastBlocksMotion = false;
+            boolean lastIsAir = true, lastTickBlk = false, lastTickFld = false, lastBlocksMotion = false;
 
             for (int cx = 0; cx < cellCountXZ; cx++) {
                 nc.advanceCellX(cx);
@@ -617,6 +670,8 @@ public final class FoliosChunkConcordeMixin {
                     int lastSy = -1;
                     LevelChunkSection curSec = null;
                     PalettedContainer<BlockState> curPc = null;
+                    boolean curWasEmpty = false;
+                    BlockState[] curBuf = null;
                     int needWorld = 0xFFFF;
                     int needOcean = 0xFFFF;
                     for (int cy = loopMaxCy; cy >= loopMinCy; cy--) {
@@ -631,7 +686,14 @@ public final class FoliosChunkConcordeMixin {
                                 lastSy = sy;
                                 curSec = chunk.getSection(sy);
                                 if (useDirect) {
-                                    curPc = curSec.getStates();
+                                    curWasEmpty = wasEmpty[sy];
+                                    if (curWasEmpty) {
+                                        curPc = null;
+                                        curBuf = dirty[sy] ? secBufs[sy] : null;
+                                    } else {
+                                        curPc = curSec.getStates();
+                                        curBuf = null;
+                                    }
                                 }
                             }
                             int ly = wy & 15;
@@ -651,13 +713,31 @@ public final class FoliosChunkConcordeMixin {
                                         lastState = st;
                                         lastIsAir = (st == air || st.isAir());
                                         if (!lastIsAir) {
+                                            lastTickBlk = st.isRandomlyTicking();
+                                            lastTickFld = !st.getFluidState().isEmpty();
                                             lastBlocksMotion = st.blocksMotion();
                                         }
                                     }
                                     if (lastIsAir) continue;
                                     if (isTopRow) hitTop = true;
                                     if (useDirect) {
-                                        curPc.getAndSetUnchecked(lx, ly, lz, st);
+                                        if (curWasEmpty) {
+                                            if (curBuf == null) {
+                                                curBuf = dirty[sy] ? secBufs[sy] : slab.getOrInitSecBuf(sy, air);
+                                            }
+                                            curBuf[(ly << 8) | (lz << 4) | lx] = st;
+                                            BlockState fs0 = firstState[sy];
+                                            if (fs0 == null) {
+                                                firstState[sy] = st;
+                                            } else if (fs0 != st) {
+                                                uniformSame[sy] = false;
+                                            }
+                                            nonEmpty[sy]++;
+                                            if (lastTickBlk) tickBlk[sy]++;
+                                            if (lastTickFld) tickFld[sy]++;
+                                        } else {
+                                            curPc.getAndSetUnchecked(lx, ly, lz, st);
+                                        }
                                     } else {
                                         curSec.setBlockState(lx, ly, lz, st, false);
                                     }

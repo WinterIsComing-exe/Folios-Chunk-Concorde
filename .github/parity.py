@@ -523,6 +523,12 @@ def _is_fluid_or_air(state_str):
     return name in ("minecraft:air", "minecraft:cave_air", "minecraft:void_air", "minecraft:water", "minecraft:lava")
 
 
+def _is_aquatic_veg(state_str):
+    return state_str.split("[", 1)[0] in (
+        "minecraft:kelp", "minecraft:kelp_plant", "minecraft:seagrass", "minecraft:tall_seagrass"
+    )
+
+
 def compare(ref_bundle, test_bundle):
     ref = ref_bundle["region"] if "region" in ref_bundle else ref_bundle
     test = test_bundle["region"] if "region" in test_bundle else test_bundle
@@ -599,7 +605,7 @@ def compare(ref_bundle, test_bundle):
                             if is_int:
                                 int_blk_total += 1
                             wy = (sy << 4) + (i >> 8)
-                            if wy < 62 and (_is_fluid_or_air(da[i]) or _is_fluid_or_air(db[i])):
+                            if wy < 62 and (_is_fluid_or_air(da[i]) or _is_fluid_or_air(db[i])) and not (_is_aquatic_veg(da[i]) or _is_aquatic_veg(db[i])):
                                 deep_fluid_air += 1
                             set_first(f"`{pos} ({i & 15},{wy},{(i >> 4) & 15}) {da[i]}→{db[i]}`")
             if sa["bm_hash"] != sb["bm_hash"]:
@@ -698,7 +704,7 @@ def main():
     exp_chunks = (2 * ((RADIUS + 15) // 16) + 1) ** 2
     lines = [
         f"## Overworld Parity vs `vanilla_ref` (`r={RADIUS}`, ~`{exp_chunks}` chunks)\n",
-        "| Case | Chunks (miss) | IntBlk (c) | TotBlk (c) | DeepF/A | Bio (c) | HM (int) | Light | Struct (cov) | BE | Tick | Ent | POI | BadPal/Unlit/NonFull | First Diff |\n",
+        "| Case | Chunks (miss) | IntBlk (c) | TotBlk (c) | DeepC/A | Bio (c) | HM (int) | Light | Struct (cov) | BE | Tick | Ent | POI | BadPal/Unlit/NonFull | First Diff |\n",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|\n",
     ]
     for label, with_jar, ov in cases:

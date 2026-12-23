@@ -3,29 +3,46 @@ package com.folios.folioschunkconcorde;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde1.ConcordeConfig;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde1.ConcordeConfig.ConfigSnapshot;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde1.ConcordeTelemetry;
+import com.folios.folioschunkconcorde.mixin.FoliosChunkConcordeMixin.ImprovedNoiseAccess;
+import it.unimi.dsi.fastutil.doubles.DoubleList;
 import net.minecraft.core.Holder;
+import net.minecraft.util.CubicSpline;
+import net.minecraft.util.Mth;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.NoiseRouter;
 import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.synth.ImprovedNoise;
+import net.minecraft.world.level.levelgen.synth.NormalNoise;
+import net.minecraft.world.level.levelgen.synth.PerlinNoise;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.Label;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
 
+import java.lang.invoke.MethodHandles;
 import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.lang.reflect.RecordComponent;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Pure-JVM Density Graph, Sound Memoized Interval Upper-Bound & BaseHeight Engine (Concorde v8.0.0).
+ * Pure-JVM Density Graph, ASM Hidden-Class Compiler, FastNoiseSampler,
+ * Sound Interval Upper-Bound & BaseHeight Engine (Concorde v8.0 Phase B).
  */
 public final class FoliosChunkConcorde4 {
     private FoliosChunkConcorde4() { }
@@ -38,65 +55,165 @@ public final class FoliosChunkConcorde4 {
         int concorde$getGenId();
     }
 
+    public interface CompiledDfHandle {
+        DensityFunction[] concorde$deps();
+        DensityFunction concorde$withDeps(DensityFunction[] deps);
+    }
+
     private static final AtomicInteger NEXT_GEN_ID = new AtomicInteger(1);
     private static volatile int LAST_PURE_COUNT = 0;
+    private static volatile int LAST_DEDUPED_COUNT = 0;
+    private static volatile int LAST_COMPILED_COUNT = 0;
+    private static volatile String LAST_INTV_FAIL = "none";
+    private static volatile boolean WARNED_COMPILE = false;
+
     private static final int MAX_DAG_DEPTH = 256;
-    private static final double PRELIM_THRESHOLD = 25.0 / 64.0; // 0.390625
+    private static final double PRELIM_THRESHOLD = 25.0 / 64.0;
     private static final double[] UNKNOWN_INTERVAL = new double[]{Double.NEGATIVE_INFINITY, Double.POSITIVE_INFINITY};
     private static final double[] ZERO_INTERVAL = new double[]{0.0, 0.0};
 
-    public static int nextGenId() {
-        return NEXT_GEN_ID.getAndIncrement();
-    }
+    public static int nextGenId() { return NEXT_GEN_ID.getAndIncrement(); }
+    public static int lastPureCount() { return LAST_PURE_COUNT; }
+    public static int lastDedupedCount() { return LAST_DEDUPED_COUNT; }
+    public static int lastCompiledCount() { return LAST_COMPILED_COUNT; }
+    public static String lastIntvFail() { return LAST_INTV_FAIL; }
 
-    public static int lastPureCount() {
-        return LAST_PURE_COUNT;
+    /* =========================================================================
+     * 1. FAST NOISE SAMPLER (Bit-exact IEEE-754 NormalNoise unroll!)
+     * ========================================================================= */
+    public static final class FastNoiseSampler {
+        private static final double INPUT_FACTOR = 1.0181268882175227D;
+        private static final Field F_NN_FIRST = FoliosChunkConcorde1.findField(NormalNoise.class, "first");
+        private static final Field F_NN_SECOND = FoliosChunkConcorde1.findField(NormalNoise.class, "second");
+        private static final Field F_NN_FACTOR = FoliosChunkConcorde1.findField(NormalNoise.class, "valueFactor");
+        private static final Field F_PN_LEVELS = FoliosChunkConcorde1.findField(PerlinNoise.class, "noiseLevels");
+        private static final Field F_PN_AMPS = FoliosChunkConcorde1.findField(PerlinNoise.class, "amplitudes");
+        private static final Field F_PN_INFAC = FoliosChunkConcorde1.findField(PerlinNoise.class, "lowestFreqInputFactor");
+        private static final Field F_PN_VALFAC = FoliosChunkConcorde1.findField(PerlinNoise.class, "lowestFreqValueFactor");
+
+        private final NormalNoise fallback;
+        private final double nnFactor;
+        private final ImprovedNoiseAccess[] oct1;
+        private final double[] inFac1;
+        private final double[] w1;
+        private final ImprovedNoiseAccess[] oct2;
+        private final double[] inFac2;
+        private final double[] w2;
+
+        private FastNoiseSampler(NormalNoise fallback, double nnFactor,
+                                 ImprovedNoiseAccess[] oct1, double[] inFac1, double[] w1,
+                                 ImprovedNoiseAccess[] oct2, double[] inFac2, double[] w2) {
+            this.fallback = fallback;
+            this.nnFactor = nnFactor;
+            this.oct1 = oct1;
+            this.inFac1 = inFac1;
+            this.w1 = w1;
+            this.oct2 = oct2;
+            this.inFac2 = inFac2;
+            this.w2 = w2;
+        }
+
+        private record PerlinFlat(ImprovedNoiseAccess[] octs, double[] inFacs, double[] weights) { }
+
+        private static PerlinFlat flattenPerlin(PerlinNoise pn) throws Throwable {
+            if (pn == null || F_PN_LEVELS == null || F_PN_AMPS == null || F_PN_INFAC == null || F_PN_VALFAC == null) {
+                return null;
+            }
+            ImprovedNoise[] levels = (ImprovedNoise[]) F_PN_LEVELS.get(pn);
+            DoubleList amps = (DoubleList) F_PN_AMPS.get(pn);
+            double d1 = F_PN_INFAC.getDouble(pn);
+            double d2 = F_PN_VALFAC.getDouble(pn);
+            if (levels == null || amps == null) return null;
+
+            List<ImprovedNoiseAccess> octList = new ArrayList<>(levels.length);
+            List<Double> inList = new ArrayList<>(levels.length);
+            List<Double> wList = new ArrayList<>(levels.length);
+            for (int i = 0; i < levels.length; i++) {
+                ImprovedNoise oct = levels[i];
+                if (oct != null) {
+                    if (!((Object) oct instanceof ImprovedNoiseAccess acc)) return null;
+                    octList.add(acc);
+                    inList.add(d1);
+                    wList.add(amps.getDouble(i) * d2);
+                }
+                d1 *= 2.0;
+                d2 /= 2.0;
+            }
+            double[] inf = new double[inList.size()];
+            double[] ws = new double[wList.size()];
+            for (int i = 0; i < inf.length; i++) {
+                inf[i] = inList.get(i);
+                ws[i] = wList.get(i);
+            }
+            return new PerlinFlat(octList.toArray(new ImprovedNoiseAccess[0]), inf, ws);
+        }
+
+        public static FastNoiseSampler of(NormalNoise nn) {
+            if (nn == null) return null;
+            try {
+                if (nn.getClass() != NormalNoise.class || F_NN_FIRST == null || F_NN_SECOND == null || F_NN_FACTOR == null) {
+                    return new FastNoiseSampler(nn, 1.0, null, null, null, null, null, null);
+                }
+                PerlinNoise p1 = (PerlinNoise) F_NN_FIRST.get(nn);
+                PerlinNoise p2 = (PerlinNoise) F_NN_SECOND.get(nn);
+                double fac = F_NN_FACTOR.getDouble(nn);
+                PerlinFlat f1 = flattenPerlin(p1);
+                PerlinFlat f2 = flattenPerlin(p2);
+                if (f1 == null || f2 == null) {
+                    return new FastNoiseSampler(nn, 1.0, null, null, null, null, null, null);
+                }
+                return new FastNoiseSampler(null, fac, f1.octs, f1.inFacs, f1.weights, f2.octs, f2.inFacs, f2.weights);
+            } catch (Throwable ignored) {
+                return new FastNoiseSampler(nn, 1.0, null, null, null, null, null, null);
+            }
+        }
+
+        private static double wrapFast(double v) {
+            if (v > -1.6777215E7 && v < 1.6777215E7) return v;
+            return v - (double) Mth.lfloor(v / 3.3554432E7 + 0.5) * 3.3554432E7;
+        }
+
+        public double sample(double x, double y, double z) {
+            if (fallback != null) {
+                return fallback.getValue(x, y, z);
+            }
+            double s1 = 0.0;
+            for (int i = 0; i < oct1.length; i++) {
+                double f = inFac1[i];
+                s1 += w1[i] * oct1[i].concorde$noise(wrapFast(x * f), wrapFast(y * f), wrapFast(z * f), 0.0, 0.0);
+            }
+            double sx = x * INPUT_FACTOR;
+            double sy = y * INPUT_FACTOR;
+            double sz = z * INPUT_FACTOR;
+            double s2 = 0.0;
+            for (int i = 0; i < oct2.length; i++) {
+                double f = inFac2[i];
+                s2 += w2[i] * oct2[i].concorde$noise(wrapFast(sx * f), wrapFast(sy * f), wrapFast(sz * f), 0.0, 0.0);
+            }
+            return (s1 + s2) * nnFactor;
+        }
     }
 
     /* =========================================================================
-     * 1. CONSERVATIVE FQN + NOISEHOLDER PURITY CLASSIFICATION
+     * 2. PURITY, RECORD INFO & STRUCTURAL KEYS
      * ========================================================================= */
     private static final int FLAG_PURE        = 1;
     private static final int FLAG_CHUNK_BOUND = 1 << 1;
     private static final int FLAG_OPAQUE      = 1 << 2;
 
     private static final Set<String> PURE_VANILLA_CLASSES = Set.of(
-            "Constant",
-            "Ap2",
-            "Mapped",
-            "Clamp",
-            "RangeChoice",
-            "Spline",
-            "YClampedGradient",
-            "ShiftA",
-            "ShiftB",
-            "Shift",
-            "Noise",
-            "ShiftedNoise",
-            "WeirdScaledSampler",
-            "MulOrAdd",
-            "EndIslandDensityFunction"
+            "Constant", "Ap2", "Mapped", "Clamp", "RangeChoice", "Spline",
+            "YClampedGradient", "ShiftA", "ShiftB", "Shift",
+            "Noise", "ShiftedNoise", "WeirdScaledSampler", "MulOrAdd", "EndIslandDensityFunction"
     );
 
-    // Strictly zero-DensityFunction-child leaves only!
-    // ShiftedNoise (shiftX/Y/Z) and WeirdScaledSampler (input) MUST traverse their DF children.
     private static final Set<String> TRUE_LEAF_CLASSES = Set.of(
-            "Constant",
-            "YClampedGradient",
-            "ShiftA",
-            "ShiftB",
-            "Shift",
-            "Noise"
+            "Constant", "YClampedGradient", "ShiftA", "ShiftB", "Shift", "Noise"
     );
 
     private static final Set<String> CHUNK_BOUND_CLASSES = Set.of(
-            "Marker",
-            "BlendAlpha",
-            "BlendOffset",
-            "BlendDensity",
-            "BeardifierMarker",
-            "Beardifier",
-            "HolderHolder"
+            "Marker", "BlendAlpha", "BlendOffset", "BlendDensity",
+            "BeardifierMarker", "Beardifier", "HolderHolder"
     );
 
     private static final class RecordInfo {
@@ -110,9 +227,7 @@ public final class FoliosChunkConcorde4 {
             Class<?>[] paramTypes = new Class<?>[components.length];
             for (int i = 0; i < components.length; i++) {
                 Method acc = components[i].getAccessor();
-                try {
-                    acc.setAccessible(true);
-                } catch (Throwable ignored) { }
+                try { acc.setAccessible(true); } catch (Throwable ignored) { }
                 this.accessors[i] = acc;
                 paramTypes[i] = components[i].getType();
             }
@@ -126,9 +241,26 @@ public final class FoliosChunkConcorde4 {
     }
 
     private static final ClassValue<RecordInfo> RECORD_INFO = new ClassValue<>() {
-        @Override
-        protected RecordInfo computeValue(Class<?> type) {
+        @Override protected RecordInfo computeValue(Class<?> type) {
             return type.isRecord() ? new RecordInfo(type) : null;
+        }
+    };
+
+    private static final ClassValue<Field[]> DF_FIELDS = new ClassValue<>() {
+        @Override protected Field[] computeValue(Class<?> type) {
+            List<Field> list = new ArrayList<>(4);
+            for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass()) {
+                for (Field f : c.getDeclaredFields()) {
+                    if (Modifier.isStatic(f.getModifiers())) continue;
+                    Class<?> ft = f.getType();
+                    if (DensityFunction.class.isAssignableFrom(ft)
+                            || ft == Object.class
+                            || Holder.class.isAssignableFrom(ft)) {
+                        try { f.setAccessible(true); list.add(f); } catch (Throwable ignored) { }
+                    }
+                }
+            }
+            return list.toArray(new Field[0]);
         }
     };
 
@@ -141,9 +273,7 @@ public final class FoliosChunkConcorde4 {
             this.cls = cls;
             this.parts = parts;
             int h = cls.hashCode();
-            for (Object p : parts) {
-                h = 31 * h + partHash(p);
-            }
+            for (Object p : parts) h = 31 * h + partHash(p);
             this.hash = h;
         }
 
@@ -188,7 +318,6 @@ public final class FoliosChunkConcorde4 {
             if (!(o instanceof NoiseKey k)) return false;
             return Objects.equals(noiseData, k.noiseData) && noiseInstance == k.noiseInstance;
         }
-
         @Override
         public int hashCode() {
             return 31 * Objects.hashCode(noiseData) + System.identityHashCode(noiseInstance);
@@ -218,13 +347,14 @@ public final class FoliosChunkConcorde4 {
     }
 
     /* =========================================================================
-     * 2. ROUTER PROFILE (Single-flight compile + rawRouter preservation + O(V+E) DAG walk)
+     * 3. ROUTER PROFILE, O(V+E) MAPDAG & SPLINE REBUILD
      * ========================================================================= */
     private record UpperAirKey(int worldMaxY, int cellH, boolean noStructures, int provedY) { }
 
     public static final class RouterProfile {
         public final NoiseRouter rawRouter;
         public final NoiseRouter optimizedRouter;
+        public final DensityFunction astFinalDensity;
         public final Set<DensityFunction> pureNodes;
         public final boolean hasAggressiveJaggedness;
         public final boolean initialDensityConstantOrLow;
@@ -232,17 +362,19 @@ public final class FoliosChunkConcorde4 {
         public final boolean hasBeardifier;
         public final int dedupedCount;
         public final int pureCount;
+        public final int compiledCount;
         public final int configVersion;
 
         volatile UpperAirKey cachedUpperNoStruct;
         volatile UpperAirKey cachedUpperWithStruct;
 
-        RouterProfile(NoiseRouter rawRouter, NoiseRouter optimizedRouter,
+        RouterProfile(NoiseRouter rawRouter, NoiseRouter optimizedRouter, DensityFunction astFinalDensity,
                       Set<DensityFunction> pureNodes, boolean hasAggressiveJaggedness,
                       boolean initialDensityConstantOrLow, boolean hasOpaqueFinalDensity,
-                      boolean hasBeardifier, int dedupedCount, int pureCount, int configVersion) {
+                      boolean hasBeardifier, int dedupedCount, int pureCount, int compiledCount, int configVersion) {
             this.rawRouter = rawRouter;
             this.optimizedRouter = optimizedRouter;
+            this.astFinalDensity = astFinalDensity;
             this.pureNodes = pureNodes;
             this.hasAggressiveJaggedness = hasAggressiveJaggedness;
             this.initialDensityConstantOrLow = initialDensityConstantOrLow;
@@ -250,6 +382,7 @@ public final class FoliosChunkConcorde4 {
             this.hasBeardifier = hasBeardifier;
             this.dedupedCount = dedupedCount;
             this.pureCount = pureCount;
+            this.compiledCount = compiledCount;
             this.configVersion = configVersion;
         }
     }
@@ -286,6 +419,8 @@ public final class FoliosChunkConcorde4 {
                 RouterProfile compiled = compileRouter(raw, cfg);
                 duck.concorde$setProfile(compiled);
                 if (compiled.pureCount > LAST_PURE_COUNT) LAST_PURE_COUNT = compiled.pureCount;
+                if (compiled.dedupedCount > LAST_DEDUPED_COUNT) LAST_DEDUPED_COUNT = compiled.dedupedCount;
+                if (compiled.compiledCount > LAST_COMPILED_COUNT) LAST_COMPILED_COUNT = compiled.compiledCount;
                 return compiled;
             } finally {
                 TL_COMPILING.set(Boolean.FALSE);
@@ -294,19 +429,14 @@ public final class FoliosChunkConcorde4 {
     }
 
     public static RouterProfile getProfileSnapshot(RandomState rs) {
-        if (rs == null) return null;
-        return getOrCompile(rs);
-    }
-
-    public static Set<DensityFunction> pureNodesOf(RandomState rs) {
-        ConfigSnapshot cfg = ConcordeConfig.current();
-        if (!cfg.enabled || !cfg.wrapShortCircuit || rs == null) return null;
-        RouterProfile p = getOrCompile(rs);
-        return p != null ? p.pureNodes : null;
+        return rs == null ? null : getOrCompile(rs);
     }
 
     public static void clearCaches() {
         LAST_PURE_COUNT = 0;
+        LAST_DEDUPED_COUNT = 0;
+        LAST_COMPILED_COUNT = 0;
+        LAST_INTV_FAIL = "none";
     }
 
     private static RouterProfile compileRouter(NoiseRouter raw, ConfigSnapshot cfg) {
@@ -315,39 +445,42 @@ public final class FoliosChunkConcorde4 {
         IdentityHashMap<Object, Integer> splineMemo = new IdentityHashMap<>(128);
         Map<StructuralKey, DensityFunction> cseTable = cfg.dfCse ? new HashMap<>(512) : null;
         int[] deduped = new int[1];
-        boolean[] hasBeard = new boolean[1];
 
-        NoiseRouter optimized = raw;
+        DensityFunction rBarrier, rFlood, rSpread, rLava, rTemp, rVeg, rCont, rEros, rDepth, rRidges;
+        DensityFunction rInit, rFinal, rVeinT, rVeinR, rVeinG;
+        boolean[] finalBeard = new boolean[1];
+
         try {
             boolean cse = cfg.dfCse;
-            DensityFunction rBarrier = mapDag(raw.barrierNoise(), cse, flagsMap, visitMemo, splineMemo, cseTable, deduped, hasBeard, 0);
-            DensityFunction rFlood = mapDag(raw.fluidLevelFloodednessNoise(), cse, flagsMap, visitMemo, splineMemo, cseTable, deduped, hasBeard, 0);
-            DensityFunction rSpread = mapDag(raw.fluidLevelSpreadNoise(), cse, flagsMap, visitMemo, splineMemo, cseTable, deduped, hasBeard, 0);
-            DensityFunction rLava = mapDag(raw.lavaNoise(), cse, flagsMap, visitMemo, splineMemo, cseTable, deduped, hasBeard, 0);
-            DensityFunction rTemp = mapDag(raw.temperature(), cse, flagsMap, visitMemo, splineMemo, cseTable, deduped, hasBeard, 0);
-            DensityFunction rVeg = mapDag(raw.vegetation(), cse, flagsMap, visitMemo, splineMemo, cseTable, deduped, hasBeard, 0);
-            DensityFunction rCont = mapDag(raw.continents(), cse, flagsMap, visitMemo, splineMemo, cseTable, deduped, hasBeard, 0);
-            DensityFunction rEros = mapDag(raw.erosion(), cse, flagsMap, visitMemo, splineMemo, cseTable, deduped, hasBeard, 0);
-            DensityFunction rDepth = mapDag(raw.depth(), cse, flagsMap, visitMemo, splineMemo, cseTable, deduped, hasBeard, 0);
-            DensityFunction rRidges = mapDag(raw.ridges(), cse, flagsMap, visitMemo, splineMemo, cseTable, deduped, hasBeard, 0);
-            DensityFunction rInit = mapDag(raw.initialDensityWithoutJaggedness(), cse, flagsMap, visitMemo, splineMemo, cseTable, deduped, hasBeard, 0);
-            // Reset beardifier tracker strictly around finalDensity so unrelated roots don't force bail.
-            boolean[] finalBeard = new boolean[1];
-            DensityFunction rFinal = mapDag(raw.finalDensity(), cse, flagsMap, visitMemo, splineMemo, cseTable, deduped, finalBeard, 0);
-            hasBeard[0] = finalBeard[0];
-            DensityFunction rVeinT = mapDag(raw.veinToggle(), cse, flagsMap, visitMemo, splineMemo, cseTable, deduped, new boolean[1], 0);
-            DensityFunction rVeinR = mapDag(raw.veinRidged(), cse, flagsMap, visitMemo, splineMemo, cseTable, deduped, new boolean[1], 0);
-            DensityFunction rVeinG = mapDag(raw.veinGap(), cse, flagsMap, visitMemo, splineMemo, cseTable, deduped, new boolean[1], 0);
-
-            if (cse) {
-                optimized = new NoiseRouter(rBarrier, rFlood, rSpread, rLava, rTemp, rVeg,
-                        rCont, rEros, rDepth, rRidges, rInit, rFinal, rVeinT, rVeinR, rVeinG);
-            }
+            boolean[] bSink = new boolean[1];
+            rBarrier = mapDag(raw.barrierNoise(), cse, flagsMap, visitMemo, splineMemo, cseTable, deduped, bSink, 0);
+            rFlood = mapDag(raw.fluidLevelFloodednessNoise(), cse, flagsMap, visitMemo, splineMemo, cseTable, deduped, bSink, 0);
+            rSpread = mapDag(raw.fluidLevelSpreadNoise(), cse, flagsMap, visitMemo, splineMemo, cseTable, deduped, bSink, 0);
+            rLava = mapDag(raw.lavaNoise(), cse, flagsMap, visitMemo, splineMemo, cseTable, deduped, bSink, 0);
+            rTemp = mapDag(raw.temperature(), cse, flagsMap, visitMemo, splineMemo, cseTable, deduped, bSink, 0);
+            rVeg = mapDag(raw.vegetation(), cse, flagsMap, visitMemo, splineMemo, cseTable, deduped, bSink, 0);
+            rCont = mapDag(raw.continents(), cse, flagsMap, visitMemo, splineMemo, cseTable, deduped, bSink, 0);
+            rEros = mapDag(raw.erosion(), cse, flagsMap, visitMemo, splineMemo, cseTable, deduped, bSink, 0);
+            rDepth = mapDag(raw.depth(), cse, flagsMap, visitMemo, splineMemo, cseTable, deduped, bSink, 0);
+            rRidges = mapDag(raw.ridges(), cse, flagsMap, visitMemo, splineMemo, cseTable, deduped, bSink, 0);
+            rInit = mapDag(raw.initialDensityWithoutJaggedness(), cse, flagsMap, visitMemo, splineMemo, cseTable, deduped, bSink, 0);
+            rFinal = mapDag(raw.finalDensity(), cse, flagsMap, visitMemo, splineMemo, cseTable, deduped, finalBeard, 0);
+            rVeinT = mapDag(raw.veinToggle(), cse, flagsMap, visitMemo, splineMemo, cseTable, deduped, bSink, 0);
+            rVeinR = mapDag(raw.veinRidged(), cse, flagsMap, visitMemo, splineMemo, cseTable, deduped, bSink, 0);
+            rVeinG = mapDag(raw.veinGap(), cse, flagsMap, visitMemo, splineMemo, cseTable, deduped, bSink, 0);
         } catch (Throwable t) {
             ConcordeTelemetry.fallbackErrors.increment();
             FoliosChunkConcorde1.LOG.warn("[Concorde v8] DensityGraph compile fallback: {}", t.toString());
-            return new RouterProfile(raw, raw, null, true, true, true, true, 0, 0, cfg.version);
+            return new RouterProfile(raw, raw, raw.finalDensity(), null, true, true, true, true, 0, 0, 0, cfg.version);
         }
+
+        double finalMax = safeMax(rFinal);
+        double initMax = safeMax(rInit);
+        boolean jagged = (finalMax - initMax > 0.25) || finalMax > 2.5;
+        boolean initConstOrLow = !Double.isFinite(initMax) || initMax <= PRELIM_THRESHOLD;
+        int finalFlags = flagsMap.getOrDefault(rFinal, FLAG_OPAQUE | FLAG_CHUNK_BOUND);
+        boolean opaqueFinal = (finalFlags & FLAG_OPAQUE) != 0;
+        boolean finalHasBeardifier = finalBeard[0] || opaqueFinal;
 
         Set<DensityFunction> pureSet = Collections.newSetFromMap(new IdentityHashMap<>(flagsMap.size()));
         for (Map.Entry<DensityFunction, Integer> e : flagsMap.entrySet()) {
@@ -357,18 +490,44 @@ public final class FoliosChunkConcorde4 {
             }
         }
 
-        double finalMax = safeMax(optimized.finalDensity());
-        double initMax = safeMax(optimized.initialDensityWithoutJaggedness());
-        boolean jagged = (finalMax - initMax > 0.25) || finalMax > 2.5;
-        boolean initConstOrLow = !Double.isFinite(initMax) || initMax <= PRELIM_THRESHOLD;
-        int finalFlags = flagsMap.getOrDefault(optimized.finalDensity(), FLAG_OPAQUE | FLAG_CHUNK_BOUND);
-        boolean opaqueFinal = (finalFlags & FLAG_OPAQUE) != 0;
-        // Conservatively treat opaque finalDensity as potentially containing Beardifier unless proven otherwise.
-        boolean finalHasBeardifier = hasBeard[0] || opaqueFinal;
+        NoiseRouter optimized = raw;
+        int compiledTotal = 0;
+        if (cfg.dfCse) {
+            try {
+                IdentityHashMap<DensityFunction, DensityFunction> compMemo = new IdentityHashMap<>(512);
+                IdentityHashMap<NormalNoise, FastNoiseSampler> noiseCache = new IdentityHashMap<>(64);
+                int[] compCount = new int[1];
+                optimized = new NoiseRouter(
+                        DfCompiler.compileRoot(rBarrier, pureSet, compMemo, noiseCache, compCount, 0),
+                        DfCompiler.compileRoot(rFlood, pureSet, compMemo, noiseCache, compCount, 0),
+                        DfCompiler.compileRoot(rSpread, pureSet, compMemo, noiseCache, compCount, 0),
+                        DfCompiler.compileRoot(rLava, pureSet, compMemo, noiseCache, compCount, 0),
+                        DfCompiler.compileRoot(rTemp, pureSet, compMemo, noiseCache, compCount, 0),
+                        DfCompiler.compileRoot(rVeg, pureSet, compMemo, noiseCache, compCount, 0),
+                        DfCompiler.compileRoot(rCont, pureSet, compMemo, noiseCache, compCount, 0),
+                        DfCompiler.compileRoot(rEros, pureSet, compMemo, noiseCache, compCount, 0),
+                        DfCompiler.compileRoot(rDepth, pureSet, compMemo, noiseCache, compCount, 0),
+                        DfCompiler.compileRoot(rRidges, pureSet, compMemo, noiseCache, compCount, 0),
+                        DfCompiler.compileRoot(rInit, pureSet, compMemo, noiseCache, compCount, 0),
+                        DfCompiler.compileRoot(rFinal, pureSet, compMemo, noiseCache, compCount, 0),
+                        DfCompiler.compileRoot(rVeinT, pureSet, compMemo, noiseCache, compCount, 0),
+                        DfCompiler.compileRoot(rVeinR, pureSet, compMemo, noiseCache, compCount, 0),
+                        DfCompiler.compileRoot(rVeinG, pureSet, compMemo, noiseCache, compCount, 0)
+                );
+                compiledTotal = compCount[0];
+            } catch (Throwable t) {
+                if (!WARNED_COMPILE) {
+                    WARNED_COMPILE = true;
+                    FoliosChunkConcorde1.LOG.warn("[Concorde v8] ASM DF compiler fallback to AST CSE: {}", t.toString());
+                }
+                optimized = new NoiseRouter(rBarrier, rFlood, rSpread, rLava, rTemp, rVeg,
+                        rCont, rEros, rDepth, rRidges, rInit, rFinal, rVeinT, rVeinR, rVeinG);
+            }
+        }
 
-        if (deduped[0] > 0) ConcordeTelemetry.dfNodesDeduped.add(deduped[0]);
-        return new RouterProfile(raw, optimized, pureSet.isEmpty() ? null : pureSet,
-                jagged, initConstOrLow, opaqueFinal, finalHasBeardifier, deduped[0], pureSet.size(), cfg.version);
+        return new RouterProfile(raw, optimized, rFinal, pureSet.isEmpty() ? null : pureSet,
+                jagged, initConstOrLow, opaqueFinal, finalHasBeardifier,
+                deduped[0], pureSet.size(), compiledTotal, cfg.version);
     }
 
     private static DensityFunction mapDag(DensityFunction node, boolean doCse,
@@ -398,9 +557,45 @@ public final class FoliosChunkConcorde4 {
         String fqn = cls.getName();
         if (!fqn.startsWith("net.minecraft.")) {
             hasBeard[0] = true;
-            flagsMap.put(node, FLAG_OPAQUE | FLAG_CHUNK_BOUND);
             visitMemo.put(node, node);
-            return node;
+            RecordInfo modRec = RECORD_INFO.get(cls);
+            DensityFunction outNode = node;
+            if (modRec != null) {
+                Object[] args = new Object[modRec.accessors.length];
+                boolean chg = false;
+                for (int i = 0; i < modRec.accessors.length; i++) {
+                    try {
+                        Object v = modRec.accessors[i].invoke(node);
+                        if (v instanceof DensityFunction child) {
+                            DensityFunction m = mapDag(child, doCse, flagsMap, visitMemo, splineMemo, cseTable, deduped, hasBeard, depth + 1);
+                            if (m != child) chg = true;
+                            args[i] = m;
+                        } else {
+                            args[i] = v;
+                        }
+                    } catch (Throwable ignored) { }
+                }
+                if (doCse && chg && modRec.ctor != null) {
+                    try { outNode = (DensityFunction) modRec.ctor.newInstance(args); }
+                    catch (Throwable ignored) { outNode = node; }
+                }
+            } else {
+                Field[] dfs = DF_FIELDS.get(cls);
+                for (Field f : dfs) {
+                    try {
+                        Object v = f.get(node);
+                        if (v instanceof DensityFunction child) {
+                            mapDag(child, doCse, flagsMap, visitMemo, splineMemo, cseTable, deduped, hasBeard, depth + 1);
+                        } else if (v instanceof Holder<?> h && h.isBound() && h.value() instanceof DensityFunction child) {
+                            mapDag(child, doCse, flagsMap, visitMemo, splineMemo, cseTable, deduped, hasBeard, depth + 1);
+                        }
+                    } catch (Throwable ignored) { }
+                }
+            }
+            flagsMap.put(outNode, FLAG_OPAQUE | FLAG_CHUNK_BOUND);
+            visitMemo.put(node, outNode);
+            if (outNode != node) visitMemo.put(outNode, outNode);
+            return outNode;
         }
 
         String sn = cls.getSimpleName();
@@ -504,7 +699,14 @@ public final class FoliosChunkConcorde4 {
         }
 
         DensityFunction rebuilt = node;
-        if (doCse && childChanged && info.ctor != null && !sn.equals("Spline")) {
+        if (doCse && sn.equals("Spline") && info.ctor != null && args[0] instanceof CubicSpline<?, ?> cs) {
+            @SuppressWarnings("unchecked")
+            CubicSpline<Object, Object> mappedSpline = rebuildCubicSpline((CubicSpline<Object, Object>) cs, visitMemo);
+            if (mappedSpline != cs) {
+                try { rebuilt = (DensityFunction) info.ctor.newInstance(mappedSpline); }
+                catch (Throwable ignored) { rebuilt = node; }
+            }
+        } else if (doCse && childChanged && info.ctor != null && !sn.equals("Spline")) {
             try {
                 rebuilt = (DensityFunction) info.ctor.newInstance(args);
             } catch (Throwable ignored) {
@@ -534,6 +736,30 @@ public final class FoliosChunkConcorde4 {
         return result;
     }
 
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static <C, I extends net.minecraft.util.ToFloatFunction<C>> CubicSpline<C, I> rebuildCubicSpline(
+            CubicSpline<C, I> cs, Map<DensityFunction, DensityFunction> replMap) {
+        try {
+            return cs.mapAll((CubicSpline.CoordinateVisitor<I>) coord -> {
+                RecordInfo cInfo = RECORD_INFO.get(coord.getClass());
+                if (cInfo == null || cInfo.ctor == null || cInfo.accessors.length != 1) return coord;
+                try {
+                    Object rawH = cInfo.accessors[0].invoke(coord);
+                    if (rawH instanceof Holder<?> h && h.kind() == Holder.Kind.DIRECT && h.isBound()
+                            && h.value() instanceof DensityFunction df) {
+                        DensityFunction mapped = replMap.get(df);
+                        if (mapped != null && mapped != df) {
+                            return (I) cInfo.ctor.newInstance(Holder.direct(mapped));
+                        }
+                    }
+                } catch (Throwable ignored) { }
+                return coord;
+            });
+        } catch (Throwable ignored) {
+            return cs;
+        }
+    }
+
     private static int inspectSplineObject(Object obj, boolean doCse,
                                            IdentityHashMap<DensityFunction, Integer> flagsMap,
                                            IdentityHashMap<DensityFunction, DensityFunction> visitMemo,
@@ -549,7 +775,6 @@ public final class FoliosChunkConcorde4 {
 
         int res;
         if (obj instanceof DensityFunction df) {
-            // Use the returned mapped DF (not the un-mapped df key!) when reading flagsMap!
             DensityFunction mapped = mapDag(df, doCse, flagsMap, visitMemo, splineMemo, cseTable, deduped, hasBeard, depth + 1);
             res = flagsMap.getOrDefault(mapped, FLAG_OPAQUE | FLAG_CHUNK_BOUND) & (FLAG_OPAQUE | FLAG_CHUNK_BOUND);
         } else if (obj instanceof Holder<?> holder) {
@@ -583,7 +808,6 @@ public final class FoliosChunkConcorde4 {
                             if (v instanceof List<?> list) {
                                 for (int j = 0; j < list.size(); j++) {
                                     flags |= inspectSplineObject(list.get(j), doCse, flagsMap, visitMemo, splineMemo, cseTable, deduped, hasBeard, depth + 1);
-                                    if ((flags & FLAG_OPAQUE) != 0) break;
                                 }
                             } else if (v != null && (v instanceof DensityFunction
                                     || v instanceof Holder<?>
@@ -594,10 +818,8 @@ public final class FoliosChunkConcorde4 {
                                 int arrLen = Array.getLength(v);
                                 for (int j = 0; j < arrLen; j++) {
                                     flags |= inspectSplineObject(Array.get(v, j), doCse, flagsMap, visitMemo, splineMemo, cseTable, deduped, hasBeard, depth + 1);
-                                    if ((flags & FLAG_OPAQUE) != 0) break;
                                 }
                             }
-                            if ((flags & FLAG_OPAQUE) != 0) break;
                         } catch (Throwable ignored) {
                             hasBeard[0] = true;
                             flags = FLAG_OPAQUE | FLAG_CHUNK_BOUND;
@@ -612,6 +834,636 @@ public final class FoliosChunkConcorde4 {
         return res;
     }
 
+    /* =========================================================================
+     * 4. PURE-JVM ASM HIDDEN-CLASS DENSITYFUNCTION COMPILER
+     * ========================================================================= */
+    public static DensityFunction compiledMapAll(CompiledDfHandle self, DensityFunction.Visitor visitor) {
+        DensityFunction[] oldDeps = self.concorde$deps();
+        if (oldDeps == null || oldDeps.length == 0) {
+            return visitor.apply((DensityFunction) self);
+        }
+        boolean changed = false;
+        DensityFunction[] nextDeps = new DensityFunction[oldDeps.length];
+        for (int i = 0; i < oldDeps.length; i++) {
+            DensityFunction m = oldDeps[i].mapAll(visitor);
+            nextDeps[i] = m;
+            if (m != oldDeps[i]) changed = true;
+        }
+        DensityFunction out = changed ? self.concorde$withDeps(nextDeps) : (DensityFunction) self;
+        return visitor.apply(out);
+    }
+
+    private static final class DfCompiler implements Opcodes {
+        private static final int MAX_ISLAND_NODES = 85;
+        private static final String PKG_INTERNAL = "com/folios/folioschunkconcorde";
+        private static final String DF_INTERNAL = "net/minecraft/world/level/levelgen/DensityFunction";
+        private static final String DF_DESC = "L" + DF_INTERNAL + ";";
+        private static final String CTX_INTERNAL = DF_INTERNAL + "$FunctionContext";
+        private static final String CTX_DESC = "L" + CTX_INTERNAL + ";";
+        private static final String CP_INTERNAL = DF_INTERNAL + "$ContextProvider";
+        private static final String CP_DESC = "L" + CP_INTERNAL + ";";
+        private static final String VIS_INTERNAL = DF_INTERNAL + "$Visitor";
+        private static final String VIS_DESC = "L" + VIS_INTERNAL + ";";
+        private static final String HANDLE_INTERNAL = PKG_INTERNAL + "/FoliosChunkConcorde4$CompiledDfHandle";
+        private static final String SAMPLER_INTERNAL = PKG_INTERNAL + "/FoliosChunkConcorde4$FastNoiseSampler";
+        private static final String SAMPLER_DESC = "L" + SAMPLER_INTERNAL + ";";
+        private static final String CONC4_INTERNAL = PKG_INTERNAL + "/FoliosChunkConcorde4";
+
+        private static final AtomicInteger CLASS_SEQ = new AtomicInteger(1);
+
+        private static boolean isCompilableOp(DensityFunction n) {
+            if (n == null) return false;
+            Class<?> cls = n.getClass();
+            if (!cls.getName().startsWith("net.minecraft.")) return false;
+            String sn = cls.getSimpleName();
+            if (!sn.equals("Constant") && !sn.equals("YClampedGradient") && !sn.equals("Clamp")
+                    && !sn.equals("Mapped") && !sn.equals("Ap2") && !sn.equals("MulOrAdd")
+                    && !sn.equals("RangeChoice") && !sn.equals("Noise") && !sn.equals("ShiftedNoise")) {
+                return false;
+            }
+            return RECORD_INFO.get(cls) != null;
+        }
+
+        private static boolean isSimpleConst(DensityFunction n) {
+            String sn = n.getClass().getSimpleName();
+            return sn.equals("Constant") || sn.equals("YClampedGradient");
+        }
+
+        static DensityFunction compileRoot(DensityFunction node,
+                                           Set<DensityFunction> pureSet,
+                                           IdentityHashMap<DensityFunction, DensityFunction> memo,
+                                           IdentityHashMap<NormalNoise, FastNoiseSampler> noiseCache,
+                                           int[] compCount, int depth) {
+            if (node == null || depth > MAX_DAG_DEPTH) return node;
+            DensityFunction cached = memo.get(node);
+            if (cached != null) return cached;
+
+            if (!isCompilableOp(node)) {
+                DensityFunction out = compileNonIslandChildren(node, pureSet, memo, noiseCache, compCount, depth);
+                memo.put(node, out);
+                if (out != node) memo.put(out, out);
+                return out;
+            }
+
+            IdentityHashMap<DensityFunction, Integer> refCounts = new IdentityHashMap<>(32);
+            IdentityHashMap<DensityFunction, Integer> uncondCounts = new IdentityHashMap<>(32);
+            List<DensityFunction> depsList = new ArrayList<>(8);
+            IdentityHashMap<DensityFunction, Integer> depIdx = new IdentityHashMap<>(8);
+            List<FastNoiseSampler> noiseList = new ArrayList<>(8);
+            IdentityHashMap<NormalNoise, Integer> noiseIdx = new IdentityHashMap<>(8);
+            boolean[] usesCoords = new boolean[1];
+            int[] nodeCounter = new int[1];
+
+            scanIsland(node, true, refCounts, uncondCounts, depsList, depIdx, noiseList, noiseIdx,
+                    usesCoords, nodeCounter, pureSet, memo, noiseCache, compCount, depth);
+
+            if (nodeCounter[0] < 3) {
+                DensityFunction out = compileNonIslandChildren(node, pureSet, memo, noiseCache, compCount, depth);
+                memo.put(node, out);
+                return out;
+            }
+
+            try {
+                DensityFunction compiled = emitHiddenClass(
+                        node, refCounts, uncondCounts, depsList, depIdx, noiseList, noiseIdx, usesCoords[0]);
+                if (depsList.isEmpty()) {
+                    pureSet.add(compiled);
+                }
+                compCount[0]++;
+                memo.put(node, compiled);
+                memo.put(compiled, compiled);
+                return compiled;
+            } catch (Throwable t) {
+                if (!WARNED_COMPILE) {
+                    WARNED_COMPILE = true;
+                    FoliosChunkConcorde1.LOG.warn("[Concorde v8] Hidden-class emit fallback for {}: {}",
+                            node.getClass().getSimpleName(), t.toString());
+                }
+                memo.put(node, node);
+                return node;
+            }
+        }
+
+        private static DensityFunction compileNonIslandChildren(DensityFunction node,
+                                                                Set<DensityFunction> pureSet,
+                                                                IdentityHashMap<DensityFunction, DensityFunction> memo,
+                                                                IdentityHashMap<NormalNoise, FastNoiseSampler> noiseCache,
+                                                                int[] compCount, int depth) {
+            Class<?> cls = node.getClass();
+            String fqn = cls.getName();
+            if (fqn.startsWith("net.minecraft.") && cls.getSimpleName().equals("Spline")) {
+                RecordInfo info = RECORD_INFO.get(cls);
+                if (info == null || info.ctor == null) return node;
+                try {
+                    @SuppressWarnings("unchecked")
+                    CubicSpline<Object, Object> cs = (CubicSpline<Object, Object>) info.accessors[0].invoke(node);
+                    IdentityHashMap<DensityFunction, DensityFunction> localRepl = new IdentityHashMap<>(8);
+                    cs.mapAll(coord -> {
+                        RecordInfo ci = RECORD_INFO.get(coord.getClass());
+                        if (ci != null && ci.accessors.length == 1) {
+                            try {
+                                Object rawH = ci.accessors[0].invoke(coord);
+                                if (rawH instanceof Holder<?> h && h.kind() == Holder.Kind.DIRECT && h.isBound()
+                                        && h.value() instanceof DensityFunction child) {
+                                    DensityFunction comp = compileRoot(child, pureSet, memo, noiseCache, compCount, depth + 1);
+                                    localRepl.put(child, comp);
+                                }
+                            } catch (Throwable ignored) { }
+                        }
+                        return coord;
+                    });
+                    CubicSpline<Object, Object> rebuiltCs = rebuildCubicSpline(cs, localRepl);
+                    if (rebuiltCs != cs) return (DensityFunction) info.ctor.newInstance(rebuiltCs);
+                } catch (Throwable ignored) { }
+                return node;
+            }
+
+            RecordInfo rec = RECORD_INFO.get(cls);
+            if (rec != null && rec.ctor != null) {
+                Object[] args = new Object[rec.accessors.length];
+                boolean chg = false;
+                for (int i = 0; i < rec.accessors.length; i++) {
+                    try {
+                        Object v = rec.accessors[i].invoke(node);
+                        if (v instanceof DensityFunction child) {
+                            DensityFunction c = compileRoot(child, pureSet, memo, noiseCache, compCount, depth + 1);
+                            if (c != child) chg = true;
+                            args[i] = c;
+                        } else {
+                            args[i] = v;
+                        }
+                    } catch (Throwable ignored) {
+                        return node;
+                    }
+                }
+                if (chg) {
+                    try { return (DensityFunction) rec.ctor.newInstance(args); }
+                    catch (Throwable ignored) { }
+                }
+            }
+            return node;
+        }
+
+        private static void addDep(DensityFunction child, List<DensityFunction> depsList,
+                                   IdentityHashMap<DensityFunction, Integer> depIdx,
+                                   Set<DensityFunction> pureSet,
+                                   IdentityHashMap<DensityFunction, DensityFunction> memo,
+                                   IdentityHashMap<NormalNoise, FastNoiseSampler> noiseCache,
+                                   int[] compCount, int depth) {
+            if (!depIdx.containsKey(child)) {
+                DensityFunction compiledChild = compileRoot(child, pureSet, memo, noiseCache, compCount, depth + 1);
+                int idx = depsList.size();
+                depsList.add(compiledChild);
+                depIdx.put(child, idx);
+            }
+        }
+
+        private static void scanIsland(DensityFunction n, boolean uncond,
+                                       IdentityHashMap<DensityFunction, Integer> refCounts,
+                                       IdentityHashMap<DensityFunction, Integer> uncondCounts,
+                                       List<DensityFunction> depsList,
+                                       IdentityHashMap<DensityFunction, Integer> depIdx,
+                                       List<FastNoiseSampler> noiseList,
+                                       IdentityHashMap<NormalNoise, Integer> noiseIdx,
+                                       boolean[] usesCoords, int[] nodeCounter,
+                                       Set<DensityFunction> pureSet,
+                                       IdentityHashMap<DensityFunction, DensityFunction> memo,
+                                       IdentityHashMap<NormalNoise, FastNoiseSampler> noiseCache,
+                                       int[] compCount, int depth) {
+            if (depIdx.containsKey(n)) return;
+            if (!isCompilableOp(n) || (!isSimpleConst(n) && nodeCounter[0] >= MAX_ISLAND_NODES)) {
+                addDep(n, depsList, depIdx, pureSet, memo, noiseCache, compCount, depth);
+                return;
+            }
+            int rc = refCounts.getOrDefault(n, 0);
+            refCounts.put(n, rc + 1);
+            if (uncond) uncondCounts.put(n, uncondCounts.getOrDefault(n, 0) + 1);
+            if (rc > 0) return;
+
+            nodeCounter[0]++;
+            String sn = n.getClass().getSimpleName();
+            RecordInfo info = RECORD_INFO.get(n.getClass());
+            try {
+                switch (sn) {
+                    case "YClampedGradient" -> usesCoords[0] = true;
+                    case "Noise" -> {
+                        usesCoords[0] = true;
+                        DensityFunction.NoiseHolder nh = (DensityFunction.NoiseHolder) info.accessors[0].invoke(n);
+                        if (nh.noise() == null) {
+                            refCounts.remove(n);
+                            nodeCounter[0]--;
+                            addDep(n, depsList, depIdx, pureSet, memo, noiseCache, compCount, depth);
+                            return;
+                        }
+                        if (!noiseIdx.containsKey(nh.noise())) {
+                            noiseIdx.put(nh.noise(), noiseList.size());
+                            noiseList.add(noiseCache.computeIfAbsent(nh.noise(), FastNoiseSampler::of));
+                        }
+                    }
+                    case "ShiftedNoise" -> {
+                        usesCoords[0] = true;
+                        DensityFunction.NoiseHolder nh = (DensityFunction.NoiseHolder) info.accessors[5].invoke(n);
+                        if (nh.noise() == null) {
+                            refCounts.remove(n);
+                            nodeCounter[0]--;
+                            addDep(n, depsList, depIdx, pureSet, memo, noiseCache, compCount, depth);
+                            return;
+                        }
+                        if (!noiseIdx.containsKey(nh.noise())) {
+                            noiseIdx.put(nh.noise(), noiseList.size());
+                            noiseList.add(noiseCache.computeIfAbsent(nh.noise(), FastNoiseSampler::of));
+                        }
+                        for (int i = 0; i < 3; i++) {
+                            DensityFunction ch = (DensityFunction) info.accessors[i].invoke(n);
+                            scanIsland(ch, uncond, refCounts, uncondCounts, depsList, depIdx, noiseList, noiseIdx,
+                                    usesCoords, nodeCounter, pureSet, memo, noiseCache, compCount, depth);
+                        }
+                    }
+                    case "Clamp", "Mapped", "MulOrAdd" -> {
+                        int dfIdx = (sn.equals("Clamp")) ? 0 : 1;
+                        DensityFunction ch = (DensityFunction) info.accessors[dfIdx].invoke(n);
+                        scanIsland(ch, uncond, refCounts, uncondCounts, depsList, depIdx, noiseList, noiseIdx,
+                                usesCoords, nodeCounter, pureSet, memo, noiseCache, compCount, depth);
+                    }
+                    case "Ap2" -> {
+                        String type = String.valueOf(info.accessors[0].invoke(n));
+                        DensityFunction a = (DensityFunction) info.accessors[1].invoke(n);
+                        DensityFunction b = (DensityFunction) info.accessors[2].invoke(n);
+                        scanIsland(a, uncond, refCounts, uncondCounts, depsList, depIdx, noiseList, noiseIdx,
+                                usesCoords, nodeCounter, pureSet, memo, noiseCache, compCount, depth);
+                        scanIsland(b, uncond && !type.equals("MUL"), refCounts, uncondCounts, depsList, depIdx, noiseList, noiseIdx,
+                                usesCoords, nodeCounter, pureSet, memo, noiseCache, compCount, depth);
+                    }
+                    case "RangeChoice" -> {
+                        DensityFunction in = (DensityFunction) info.accessors[0].invoke(n);
+                        DensityFunction whenIn = (DensityFunction) info.accessors[3].invoke(n);
+                        DensityFunction whenOut = (DensityFunction) info.accessors[4].invoke(n);
+                        scanIsland(in, uncond, refCounts, uncondCounts, depsList, depIdx, noiseList, noiseIdx,
+                                usesCoords, nodeCounter, pureSet, memo, noiseCache, compCount, depth);
+                        scanIsland(whenIn, false, refCounts, uncondCounts, depsList, depIdx, noiseList, noiseIdx,
+                                usesCoords, nodeCounter, pureSet, memo, noiseCache, compCount, depth);
+                        scanIsland(whenOut, false, refCounts, uncondCounts, depsList, depIdx, noiseList, noiseIdx,
+                                usesCoords, nodeCounter, pureSet, memo, noiseCache, compCount, depth);
+                    }
+                }
+            } catch (Throwable t) {
+                refCounts.remove(n);
+                nodeCounter[0]--;
+                addDep(n, depsList, depIdx, pureSet, memo, noiseCache, compCount, depth);
+            }
+        }
+
+        private static DensityFunction emitHiddenClass(
+                DensityFunction root,
+                IdentityHashMap<DensityFunction, Integer> refCounts,
+                IdentityHashMap<DensityFunction, Integer> uncondCounts,
+                List<DensityFunction> depsList,
+                IdentityHashMap<DensityFunction, Integer> depIdx,
+                List<FastNoiseSampler> noiseList,
+                IdentityHashMap<NormalNoise, Integer> noiseIdx,
+                boolean usesCoords) throws Throwable {
+
+            String clsName = PKG_INTERNAL + "/ConcordeDf$" + CLASS_SEQ.getAndIncrement();
+            ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS) {
+                @Override
+                protected String getCommonSuperClass(String type1, String type2) {
+                    try {
+                        ClassLoader cl = FoliosChunkConcorde4.class.getClassLoader();
+                        Class<?> c = Class.forName(type1.replace('/', '.'), false, cl);
+                        Class<?> d = Class.forName(type2.replace('/', '.'), false, cl);
+                        if (c.isAssignableFrom(d)) return type1;
+                        if (d.isAssignableFrom(c)) return type2;
+                        if (c.isInterface() || d.isInterface()) return "java/lang/Object";
+                        do { c = c.getSuperclass(); } while (c != null && !c.isAssignableFrom(d));
+                        return c == null ? "java/lang/Object" : c.getName().replace('.', '/');
+                    } catch (Throwable ignored) {
+                        return "java/lang/Object";
+                    }
+                }
+            };
+
+            cw.visit(V21, ACC_PUBLIC | ACC_FINAL | ACC_SUPER, clsName, null, "java/lang/Object",
+                    new String[]{DF_INTERNAL, HANDLE_INTERNAL});
+
+            cw.visitField(ACC_PRIVATE | ACC_FINAL, "template", DF_DESC, null, null).visitEnd();
+            cw.visitField(ACC_PRIVATE | ACC_FINAL, "deps", "[" + DF_DESC, null, null).visitEnd();
+            cw.visitField(ACC_PRIVATE | ACC_FINAL, "noises", "[" + SAMPLER_DESC, null, null).visitEnd();
+
+            MethodVisitor mv = cw.visitMethod(ACC_PUBLIC, "<init>",
+                    "(" + DF_DESC + "[" + DF_DESC + "[" + SAMPLER_DESC + ")V", null, null);
+            mv.visitCode();
+            mv.visitVarInsn(ALOAD, 0);
+            mv.visitMethodInsn(INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
+            mv.visitVarInsn(ALOAD, 0); mv.visitVarInsn(ALOAD, 1); mv.visitFieldInsn(PUTFIELD, clsName, "template", DF_DESC);
+            mv.visitVarInsn(ALOAD, 0); mv.visitVarInsn(ALOAD, 2); mv.visitFieldInsn(PUTFIELD, clsName, "deps", "[" + DF_DESC);
+            mv.visitVarInsn(ALOAD, 0); mv.visitVarInsn(ALOAD, 3); mv.visitFieldInsn(PUTFIELD, clsName, "noises", "[" + SAMPLER_DESC);
+            mv.visitInsn(RETURN);
+            mv.visitMaxs(0, 0);
+            mv.visitEnd();
+
+            mv = cw.visitMethod(ACC_PUBLIC, "concorde$deps", "()[" + DF_DESC, null, null);
+            mv.visitCode();
+            mv.visitVarInsn(ALOAD, 0);
+            mv.visitFieldInsn(GETFIELD, clsName, "deps", "[" + DF_DESC);
+            mv.visitInsn(ARETURN);
+            mv.visitMaxs(0, 0);
+            mv.visitEnd();
+
+            mv = cw.visitMethod(ACC_PUBLIC, "concorde$withDeps", "([" + DF_DESC + ")" + DF_DESC, null, null);
+            mv.visitCode();
+            mv.visitTypeInsn(NEW, clsName);
+            mv.visitInsn(DUP);
+            mv.visitVarInsn(ALOAD, 0); mv.visitFieldInsn(GETFIELD, clsName, "template", DF_DESC);
+            mv.visitVarInsn(ALOAD, 1);
+            mv.visitVarInsn(ALOAD, 0); mv.visitFieldInsn(GETFIELD, clsName, "noises", "[" + SAMPLER_DESC);
+            mv.visitMethodInsn(INVOKESPECIAL, clsName, "<init>",
+                    "(" + DF_DESC + "[" + DF_DESC + "[" + SAMPLER_DESC + ")V", false);
+            mv.visitInsn(ARETURN);
+            mv.visitMaxs(0, 0);
+            mv.visitEnd();
+
+            mv = cw.visitMethod(ACC_PUBLIC, "fillArray", "([D" + CP_DESC + ")V", null, null);
+            mv.visitCode();
+            mv.visitVarInsn(ALOAD, 2);
+            mv.visitVarInsn(ALOAD, 1);
+            mv.visitVarInsn(ALOAD, 0);
+            mv.visitMethodInsn(INVOKEINTERFACE, CP_INTERNAL, "fillAllDirectly", "([D" + DF_DESC + ")V", true);
+            mv.visitInsn(RETURN);
+            mv.visitMaxs(0, 0);
+            mv.visitEnd();
+
+            mv = cw.visitMethod(ACC_PUBLIC, "mapAll", "(" + VIS_DESC + ")" + DF_DESC, null, null);
+            mv.visitCode();
+            mv.visitVarInsn(ALOAD, 0);
+            mv.visitVarInsn(ALOAD, 1);
+            mv.visitMethodInsn(INVOKESTATIC, CONC4_INTERNAL, "compiledMapAll",
+                    "(L" + HANDLE_INTERNAL + ";" + VIS_DESC + ")" + DF_DESC, false);
+            mv.visitInsn(ARETURN);
+            mv.visitMaxs(0, 0);
+            mv.visitEnd();
+
+            double minV = root.minValue();
+            double maxV = root.maxValue();
+            mv = cw.visitMethod(ACC_PUBLIC, "minValue", "()D", null, null);
+            mv.visitCode(); mv.visitLdcInsn(minV); mv.visitInsn(DRETURN); mv.visitMaxs(0, 0); mv.visitEnd();
+
+            mv = cw.visitMethod(ACC_PUBLIC, "maxValue", "()D", null, null);
+            mv.visitCode(); mv.visitLdcInsn(maxV); mv.visitInsn(DRETURN); mv.visitMaxs(0, 0); mv.visitEnd();
+
+            mv = cw.visitMethod(ACC_PUBLIC, "codec", "()Lnet/minecraft/util/KeyDispatchDataCodec;", null, null);
+            mv.visitCode();
+            mv.visitVarInsn(ALOAD, 0);
+            mv.visitFieldInsn(GETFIELD, clsName, "template", DF_DESC);
+            mv.visitMethodInsn(INVOKEINTERFACE, DF_INTERNAL, "codec",
+                    "()Lnet/minecraft/util/KeyDispatchDataCodec;", true);
+            mv.visitInsn(ARETURN);
+            mv.visitMaxs(0, 0);
+            mv.visitEnd();
+
+            mv = cw.visitMethod(ACC_PUBLIC, "compute", "(" + CTX_DESC + ")D", null, null);
+            mv.visitCode();
+            int nextSlot = 2;
+            if (usesCoords) {
+                mv.visitVarInsn(ALOAD, 1); mv.visitMethodInsn(INVOKEINTERFACE, CTX_INTERNAL, "blockX", "()I", true); mv.visitVarInsn(ISTORE, 2);
+                mv.visitVarInsn(ALOAD, 1); mv.visitMethodInsn(INVOKEINTERFACE, CTX_INTERNAL, "blockY", "()I", true); mv.visitVarInsn(ISTORE, 3);
+                mv.visitVarInsn(ALOAD, 1); mv.visitMethodInsn(INVOKEINTERFACE, CTX_INTERNAL, "blockZ", "()I", true); mv.visitVarInsn(ISTORE, 4);
+                nextSlot = 5;
+            }
+            IdentityHashMap<DensityFunction, Integer> cseSlots = new IdentityHashMap<>(16);
+            int[] slotBox = { nextSlot };
+            emitEval(mv, clsName, root, refCounts, uncondCounts, cseSlots, slotBox, depIdx, noiseIdx);
+            mv.visitInsn(DRETURN);
+            mv.visitMaxs(0, 0);
+            mv.visitEnd();
+
+            cw.visitEnd();
+            byte[] bytes = cw.toByteArray();
+            MethodHandles.Lookup lookup = MethodHandles.lookup().defineHiddenClass(
+                    bytes, true, MethodHandles.Lookup.ClassOption.NESTMATE);
+            Class<?> hidden = lookup.lookupClass();
+            Constructor<?> ctor = hidden.getDeclaredConstructor(
+                    DensityFunction.class, DensityFunction[].class, FastNoiseSampler[].class);
+            DensityFunction[] depsArr = depsList.toArray(new DensityFunction[0]);
+            FastNoiseSampler[] noiseArr = noiseList.toArray(new FastNoiseSampler[0]);
+            return (DensityFunction) ctor.newInstance(root, depsArr, noiseArr);
+        }
+
+        private static void emitEval(MethodVisitor mv, String clsName, DensityFunction n,
+                                     IdentityHashMap<DensityFunction, Integer> refCounts,
+                                     IdentityHashMap<DensityFunction, Integer> uncondCounts,
+                                     IdentityHashMap<DensityFunction, Integer> cseSlots,
+                                     int[] nextSlot,
+                                     IdentityHashMap<DensityFunction, Integer> depIdx,
+                                     IdentityHashMap<NormalNoise, Integer> noiseIdx) throws Throwable {
+            Integer existingSlot = cseSlots.get(n);
+            if (existingSlot != null) {
+                mv.visitVarInsn(DLOAD, existingSlot);
+                return;
+            }
+            boolean storeSlot = refCounts.getOrDefault(n, 0) >= 2 && uncondCounts.getOrDefault(n, 0) >= 1;
+            Integer dIdx = depIdx.get(n);
+            if (dIdx != null) {
+                mv.visitVarInsn(ALOAD, 0);
+                mv.visitFieldInsn(GETFIELD, clsName, "deps", "[" + DF_DESC);
+                mv.visitLdcInsn(dIdx);
+                mv.visitInsn(AALOAD);
+                mv.visitVarInsn(ALOAD, 1);
+                mv.visitMethodInsn(INVOKEINTERFACE, DF_INTERNAL, "compute", "(" + CTX_DESC + ")D", true);
+                if (storeSlot) {
+                    int s = nextSlot[0]; nextSlot[0] += 2;
+                    mv.visitInsn(DUP2); mv.visitVarInsn(DSTORE, s); cseSlots.put(n, s);
+                }
+                return;
+            }
+
+            String sn = n.getClass().getSimpleName();
+            RecordInfo info = RECORD_INFO.get(n.getClass());
+            switch (sn) {
+                case "Constant" -> {
+                    double v = ((Number) info.accessors[0].invoke(n)).doubleValue();
+                    mv.visitLdcInsn(v);
+                }
+                case "YClampedGradient" -> {
+                    int fromY = ((Number) info.accessors[0].invoke(n)).intValue();
+                    int toY = ((Number) info.accessors[1].invoke(n)).intValue();
+                    double fromV = ((Number) info.accessors[2].invoke(n)).doubleValue();
+                    double toV = ((Number) info.accessors[3].invoke(n)).doubleValue();
+                    if (fromV == toV || fromY == toY) {
+                        mv.visitLdcInsn(fromV);
+                    } else {
+                        mv.visitVarInsn(ILOAD, 3);
+                        mv.visitInsn(I2D);
+                        mv.visitLdcInsn((double) fromY);
+                        mv.visitLdcInsn((double) toY);
+                        mv.visitLdcInsn(fromV);
+                        mv.visitLdcInsn(toV);
+                        mv.visitMethodInsn(INVOKESTATIC, "net/minecraft/util/Mth", "clampedMap", "(DDDDD)D", false);
+                    }
+                }
+                case "Clamp" -> {
+                    DensityFunction in = (DensityFunction) info.accessors[0].invoke(n);
+                    double lo = ((Number) info.accessors[1].invoke(n)).doubleValue();
+                    double hi = ((Number) info.accessors[2].invoke(n)).doubleValue();
+                    emitEval(mv, clsName, in, refCounts, uncondCounts, cseSlots, nextSlot, depIdx, noiseIdx);
+                    mv.visitLdcInsn(lo);
+                    mv.visitMethodInsn(INVOKESTATIC, "java/lang/Math", "max", "(DD)D", false);
+                    mv.visitLdcInsn(hi);
+                    mv.visitMethodInsn(INVOKESTATIC, "java/lang/Math", "min", "(DD)D", false);
+                }
+                case "Mapped" -> {
+                    String type = String.valueOf(info.accessors[0].invoke(n));
+                    DensityFunction in = (DensityFunction) info.accessors[1].invoke(n);
+                    emitEval(mv, clsName, in, refCounts, uncondCounts, cseSlots, nextSlot, depIdx, noiseIdx);
+                    switch (type) {
+                        case "ABS" -> mv.visitMethodInsn(INVOKESTATIC, "java/lang/Math", "abs", "(D)D", false);
+                        case "SQUARE" -> { mv.visitInsn(DUP2); mv.visitInsn(DMUL); }
+                        case "CUBE" -> {
+                            mv.visitInsn(DUP2); mv.visitInsn(DUP2); mv.visitInsn(DMUL); mv.visitInsn(DMUL);
+                        }
+                        case "HALF_NEGATIVE" -> {
+                            Label done = new Label();
+                            mv.visitInsn(DUP2); mv.visitInsn(DCONST_0); mv.visitInsn(DCMPL);
+                            mv.visitJumpInsn(IFGT, done);
+                            mv.visitLdcInsn(0.5D); mv.visitInsn(DMUL);
+                            mv.visitLabel(done);
+                        }
+                        case "QUARTER_NEGATIVE" -> {
+                            Label done = new Label();
+                            mv.visitInsn(DUP2); mv.visitInsn(DCONST_0); mv.visitInsn(DCMPL);
+                            mv.visitJumpInsn(IFGT, done);
+                            mv.visitLdcInsn(0.25D); mv.visitInsn(DMUL);
+                            mv.visitLabel(done);
+                        }
+                        case "SQUEEZE" -> {
+                            mv.visitLdcInsn(-1.0D);
+                            mv.visitMethodInsn(INVOKESTATIC, "java/lang/Math", "max", "(DD)D", false);
+                            mv.visitLdcInsn(1.0D);
+                            mv.visitMethodInsn(INVOKESTATIC, "java/lang/Math", "min", "(DD)D", false);
+                            mv.visitInsn(DUP2);
+                            mv.visitLdcInsn(2.0D); mv.visitInsn(DDIV);
+                            mv.visitInsn(DUP2_X2); mv.visitInsn(POP2);
+                            mv.visitInsn(DUP2); mv.visitInsn(DUP2); mv.visitInsn(DMUL); mv.visitInsn(DMUL);
+                            mv.visitLdcInsn(24.0D); mv.visitInsn(DDIV);
+                            mv.visitInsn(DSUB);
+                        }
+                        default -> throw new IllegalStateException("Unsupported Mapped type: " + type);
+                    }
+                }
+                case "MulOrAdd" -> {
+                    String type = String.valueOf(info.accessors[0].invoke(n));
+                    DensityFunction in = (DensityFunction) info.accessors[1].invoke(n);
+                    double arg = ((Number) info.accessors[4].invoke(n)).doubleValue();
+                    emitEval(mv, clsName, in, refCounts, uncondCounts, cseSlots, nextSlot, depIdx, noiseIdx);
+                    mv.visitLdcInsn(arg);
+                    mv.visitInsn(type.equals("ADD") ? DADD : DMUL);
+                }
+                case "Ap2" -> {
+                    String type = String.valueOf(info.accessors[0].invoke(n));
+                    DensityFunction a = (DensityFunction) info.accessors[1].invoke(n);
+                    DensityFunction b = (DensityFunction) info.accessors[2].invoke(n);
+                    emitEval(mv, clsName, a, refCounts, uncondCounts, cseSlots, nextSlot, depIdx, noiseIdx);
+                    switch (type) {
+                        case "ADD" -> {
+                            emitEval(mv, clsName, b, refCounts, uncondCounts, cseSlots, nextSlot, depIdx, noiseIdx);
+                            mv.visitInsn(DADD);
+                        }
+                        case "MIN" -> {
+                            emitEval(mv, clsName, b, refCounts, uncondCounts, cseSlots, nextSlot, depIdx, noiseIdx);
+                            mv.visitMethodInsn(INVOKESTATIC, "java/lang/Math", "min", "(DD)D", false);
+                        }
+                        case "MAX" -> {
+                            emitEval(mv, clsName, b, refCounts, uncondCounts, cseSlots, nextSlot, depIdx, noiseIdx);
+                            mv.visitMethodInsn(INVOKESTATIC, "java/lang/Math", "max", "(DD)D", false);
+                        }
+                        case "MUL" -> {
+                            Label notZero = new Label(), done = new Label();
+                            mv.visitInsn(DUP2); mv.visitInsn(DCONST_0); mv.visitInsn(DCMPL);
+                            mv.visitJumpInsn(IFNE, notZero);
+                            mv.visitInsn(POP2);
+                            mv.visitInsn(DCONST_0);
+                            mv.visitJumpInsn(GOTO, done);
+                            mv.visitLabel(notZero);
+                            emitEval(mv, clsName, b, refCounts, uncondCounts, cseSlots, nextSlot, depIdx, noiseIdx);
+                            mv.visitInsn(DMUL);
+                            mv.visitLabel(done);
+                        }
+                        default -> throw new IllegalStateException("Unsupported Ap2 type: " + type);
+                    }
+                }
+                case "RangeChoice" -> {
+                    DensityFunction in = (DensityFunction) info.accessors[0].invoke(n);
+                    double minInc = ((Number) info.accessors[1].invoke(n)).doubleValue();
+                    double maxExc = ((Number) info.accessors[2].invoke(n)).doubleValue();
+                    DensityFunction whenIn = (DensityFunction) info.accessors[3].invoke(n);
+                    DensityFunction whenOut = (DensityFunction) info.accessors[4].invoke(n);
+                    Label outRangePop = new Label(), outRange = new Label(), done = new Label();
+                    emitEval(mv, clsName, in, refCounts, uncondCounts, cseSlots, nextSlot, depIdx, noiseIdx);
+                    mv.visitInsn(DUP2);
+                    mv.visitLdcInsn(minInc); mv.visitInsn(DCMPG);
+                    mv.visitJumpInsn(IFLT, outRangePop);
+                    mv.visitLdcInsn(maxExc); mv.visitInsn(DCMPL);
+                    mv.visitJumpInsn(IFGE, outRange);
+                    emitEval(mv, clsName, whenIn, refCounts, uncondCounts, cseSlots, nextSlot, depIdx, noiseIdx);
+                    mv.visitJumpInsn(GOTO, done);
+                    mv.visitLabel(outRangePop);
+                    mv.visitInsn(POP2);
+                    mv.visitLabel(outRange);
+                    emitEval(mv, clsName, whenOut, refCounts, uncondCounts, cseSlots, nextSlot, depIdx, noiseIdx);
+                    mv.visitLabel(done);
+                }
+                case "Noise" -> {
+                    DensityFunction.NoiseHolder nh = (DensityFunction.NoiseHolder) info.accessors[0].invoke(n);
+                    double xzS = ((Number) info.accessors[1].invoke(n)).doubleValue();
+                    double yS = ((Number) info.accessors[2].invoke(n)).doubleValue();
+                    int ni = noiseIdx.get(nh.noise());
+                    mv.visitVarInsn(ALOAD, 0);
+                    mv.visitFieldInsn(GETFIELD, clsName, "noises", "[" + SAMPLER_DESC);
+                    mv.visitLdcInsn(ni);
+                    mv.visitInsn(AALOAD);
+                    mv.visitVarInsn(ILOAD, 2); mv.visitInsn(I2D); mv.visitLdcInsn(xzS); mv.visitInsn(DMUL);
+                    mv.visitVarInsn(ILOAD, 3); mv.visitInsn(I2D); mv.visitLdcInsn(yS); mv.visitInsn(DMUL);
+                    mv.visitVarInsn(ILOAD, 4); mv.visitInsn(I2D); mv.visitLdcInsn(xzS); mv.visitInsn(DMUL);
+                    mv.visitMethodInsn(INVOKEVIRTUAL, SAMPLER_INTERNAL, "sample", "(DDD)D", false);
+                }
+                case "ShiftedNoise" -> {
+                    DensityFunction sx = (DensityFunction) info.accessors[0].invoke(n);
+                    DensityFunction sy = (DensityFunction) info.accessors[1].invoke(n);
+                    DensityFunction sz = (DensityFunction) info.accessors[2].invoke(n);
+                    double xzS = ((Number) info.accessors[3].invoke(n)).doubleValue();
+                    double yS = ((Number) info.accessors[4].invoke(n)).doubleValue();
+                    DensityFunction.NoiseHolder nh = (DensityFunction.NoiseHolder) info.accessors[5].invoke(n);
+                    int ni = noiseIdx.get(nh.noise());
+                    mv.visitVarInsn(ALOAD, 0);
+                    mv.visitFieldInsn(GETFIELD, clsName, "noises", "[" + SAMPLER_DESC);
+                    mv.visitLdcInsn(ni);
+                    mv.visitInsn(AALOAD);
+                    mv.visitVarInsn(ILOAD, 2); mv.visitInsn(I2D); mv.visitLdcInsn(xzS); mv.visitInsn(DMUL);
+                    emitEval(mv, clsName, sx, refCounts, uncondCounts, cseSlots, nextSlot, depIdx, noiseIdx);
+                    mv.visitInsn(DADD);
+                    mv.visitVarInsn(ILOAD, 3); mv.visitInsn(I2D); mv.visitLdcInsn(yS); mv.visitInsn(DMUL);
+                    emitEval(mv, clsName, sy, refCounts, uncondCounts, cseSlots, nextSlot, depIdx, noiseIdx);
+                    mv.visitInsn(DADD);
+                    mv.visitVarInsn(ILOAD, 4); mv.visitInsn(I2D); mv.visitLdcInsn(xzS); mv.visitInsn(DMUL);
+                    emitEval(mv, clsName, sz, refCounts, uncondCounts, cseSlots, nextSlot, depIdx, noiseIdx);
+                    mv.visitInsn(DADD);
+                    mv.visitMethodInsn(INVOKEVIRTUAL, SAMPLER_INTERNAL, "sample", "(DDD)D", false);
+                }
+                default -> throw new IllegalStateException("Unsupported node: " + sn);
+            }
+
+            if (storeSlot) {
+                int s = nextSlot[0];
+                nextSlot[0] += 2;
+                mv.visitInsn(DUP2);
+                mv.visitVarInsn(DSTORE, s);
+                cseSlots.put(n, s);
+            }
+        }
+    }
+
+    /* =========================================================================
+     * 5. INTERVAL PROOF & DIAGNOSTICS
+     * ========================================================================= */
     private static double safeMax(DensityFunction df) {
         try {
             double v = df.maxValue();
@@ -631,17 +1483,13 @@ public final class FoliosChunkConcorde4 {
         return (int) Math.min((long) worldMaxY, cand);
     }
 
-    /* =========================================================================
-     * 3. MEMOIZED O(V+E) SOUND INTERVAL-ARITHMETIC UPPER-AIR PROOF
-     *    - Never calls fallbackInterval(parent) when a child is non-finite (prevents
-     *      BeardifierMarker.maxValue()==0.0 poisoning!)
-     *    - Unwraps HolderHolder and handles Marker(FLAT_CACHE) at y=0
-     * ========================================================================= */
     public static int proveUpperAirY(RandomState rs, int floorY, int worldMaxY, int cellH, boolean noStructures) {
         RouterProfile prof = getOrCompile(rs);
         if (prof == null || prof.initialDensityConstantOrLow || cellH <= 0) return worldMaxY;
-        // Soundness guard: if structures exist and router may contain BeardifierMarker, bail to worldMaxY!
-        if (!noStructures && prof.hasBeardifier) return worldMaxY;
+        if (!noStructures && prof.hasBeardifier) {
+            LAST_INTV_FAIL = "hasBeard";
+            return worldMaxY;
+        }
 
         UpperAirKey cached = noStructures ? prof.cachedUpperNoStruct : prof.cachedUpperWithStruct;
         if (cached != null && cached.worldMaxY == worldMaxY && cached.cellH == cellH
@@ -649,7 +1497,7 @@ public final class FoliosChunkConcorde4 {
             return cached.provedY >= worldMaxY ? worldMaxY : Math.min(worldMaxY, Math.max(floorY, cached.provedY));
         }
 
-        int provedY = computeUpperAirY(prof.optimizedRouter.finalDensity(), worldMaxY, cellH, noStructures);
+        int provedY = computeUpperAirY(prof.astFinalDensity, worldMaxY, cellH, noStructures);
         UpperAirKey entry = new UpperAirKey(worldMaxY, cellH, noStructures, provedY);
         if (noStructures) prof.cachedUpperNoStruct = entry;
         else prof.cachedUpperWithStruct = entry;
@@ -660,6 +1508,9 @@ public final class FoliosChunkConcorde4 {
         IdentityHashMap<DensityFunction, double[]> memo = new IdentityHashMap<>(256);
         double[] top = evalInterval(fd, worldMaxY - cellH, worldMaxY, noStructures, memo, 0);
         if (!Double.isFinite(top[1]) || top[1] > 0.0) {
+            if (Double.isFinite(top[1]) && top[1] > 0.0) {
+                LAST_INTV_FAIL = String.format(Locale.ROOT, "top>0(%.3f)", top[1]);
+            }
             return worldMaxY;
         }
 
@@ -685,7 +1536,10 @@ public final class FoliosChunkConcorde4 {
     }
 
     private static double[] fallbackInterval(DensityFunction df, boolean noStructures) {
-        if (!noStructures) return UNKNOWN_INTERVAL;
+        if (!noStructures) {
+            LAST_INTV_FAIL = "struct:" + df.getClass().getSimpleName();
+            return UNKNOWN_INTERVAL;
+        }
         try {
             double lo = df.minValue();
             double hi = df.maxValue();
@@ -693,6 +1547,7 @@ public final class FoliosChunkConcorde4 {
                 return new double[]{lo, hi};
             }
         } catch (Throwable ignored) { }
+        LAST_INTV_FAIL = "inf:" + df.getClass().getSimpleName();
         return UNKNOWN_INTERVAL;
     }
 
@@ -700,7 +1555,10 @@ public final class FoliosChunkConcorde4 {
                                          boolean noStructures,
                                          IdentityHashMap<DensityFunction, double[]> memo,
                                          int depth) {
-        if (df == null || depth > 128) return UNKNOWN_INTERVAL;
+        if (df == null || depth > 128) {
+            LAST_INTV_FAIL = "depth";
+            return UNKNOWN_INTERVAL;
+        }
         double[] cached = memo.get(df);
         if (cached != null) return cached;
 
@@ -715,10 +1573,12 @@ public final class FoliosChunkConcorde4 {
                                             int depth) {
         Class<?> cls = df.getClass();
         if (!cls.getName().startsWith("net.minecraft.")) {
+            LAST_INTV_FAIL = "mod:" + cls.getSimpleName();
             return UNKNOWN_INTERVAL;
         }
         String sn = cls.getSimpleName();
         if (sn.equals("BeardifierMarker") || sn.equals("Beardifier")) {
+            if (!noStructures) LAST_INTV_FAIL = "beard";
             return noStructures ? ZERO_INTERVAL : UNKNOWN_INTERVAL;
         }
         RecordInfo info = RECORD_INFO.get(cls);
@@ -761,6 +1621,7 @@ public final class FoliosChunkConcorde4 {
                     if (v instanceof Holder<?> h && h.isBound() && h.value() instanceof DensityFunction w) {
                         return evalInterval(w, yMin, yMax, noStructures, memo, depth + 1);
                     }
+                    LAST_INTV_FAIL = "unboundHolder";
                     return UNKNOWN_INTERVAL;
                 }
                 case "Marker" -> {
@@ -773,13 +1634,13 @@ public final class FoliosChunkConcorde4 {
                     }
                     if (wrapped == null || mType == null) return UNKNOWN_INTERVAL;
                     if (mType.equals("FLAT_CACHE")) {
-                        // FLAT_CACHE samples at y=0 in vanilla NoiseChunk.
                         return evalInterval(wrapped, 0, 0, noStructures, memo, depth + 1);
                     }
                     if (mType.equals("INTERPOLATED") || mType.equals("CACHE_2D")
                             || mType.equals("CACHE_ONCE") || mType.equals("CACHE_ALL_IN_CELL")) {
                         return evalInterval(wrapped, yMin, yMax, noStructures, memo, depth + 1);
                     }
+                    LAST_INTV_FAIL = "marker:" + mType;
                     return UNKNOWN_INTERVAL;
                 }
                 case "Ap2" -> {
@@ -855,7 +1716,6 @@ public final class FoliosChunkConcorde4 {
                                 iv[0] > 0.0 ? iv[0] : iv[0] * 0.25,
                                 iv[1] > 0.0 ? iv[1] : iv[1] * 0.25};
                         case "SQUEEZE" -> {
-                            // Strictly monotonically increasing on [-1, 1] (derivative 1/2 - c^2/8 >= 3/8 > 0).
                             double c0 = Math.max(-1.0, Math.min(1.0, iv[0]));
                             double c1 = Math.max(-1.0, Math.min(1.0, iv[1]));
                             yield new double[]{c0 / 2.0 - c0 * c0 * c0 / 24.0,
@@ -890,6 +1750,7 @@ public final class FoliosChunkConcorde4 {
                 }
             }
         } catch (Throwable ignored) {
+            LAST_INTV_FAIL = "err:" + sn;
             return UNKNOWN_INTERVAL;
         }
         return fallbackInterval(df, noStructures);
@@ -903,7 +1764,7 @@ public final class FoliosChunkConcorde4 {
     }
 
     /* =========================================================================
-     * 4. 4096-SLOT (2-WAY ASSOCIATIVE) BASE HEIGHT CACHE
+     * 6. 4096-SLOT (2-WAY ASSOCIATIVE) BASE HEIGHT CACHE
      * ========================================================================= */
     public static final class BaseHeightCache {
         private static final int BUCKETS = 2048;
@@ -913,7 +1774,7 @@ public final class FoliosChunkConcorde4 {
 
         private static final class Ring {
             final long[] keys = new long[SLOTS];
-            final int[] epochs = new int[SLOTS]; // 0 == empty
+            final int[] epochs = new int[SLOTS];
             final int[] genIds = new int[SLOTS];
             final int[] genHashes = new int[SLOTS];
             final int[] minYs = new int[SLOTS];

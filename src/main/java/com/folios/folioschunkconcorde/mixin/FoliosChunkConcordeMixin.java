@@ -805,13 +805,15 @@ public final class FoliosChunkConcordeMixin {
                                            NoiseChunk noiseChunk, SurfaceRules.RuleSource ruleSource,
                                            Operation<Void> original) {
             ConfigSnapshot cfg = ConcordeConfig.current();
+            Holder<Biome> prev = SurfaceCompiler.TL_SINGLE_BIOME.get();
             try {
+                SurfaceCompiler.clearSingleBiome();
                 if (cfg.enabled && cfg.surfaceCompiler) {
                     ruleSource = SurfaceCompiler.sliceForChunk(ruleSource, chunk, biomeManager, biomes);
                 }
                 original.call(randomState, biomeManager, biomes, useLegacyRandom, ctx, chunk, noiseChunk, ruleSource);
             } finally {
-                SurfaceCompiler.clearSingleBiome();
+                if (prev == null) SurfaceCompiler.clearSingleBiome(); else SurfaceCompiler.TL_SINGLE_BIOME.set(prev);
             }
         }
     }
@@ -839,6 +841,7 @@ public final class FoliosChunkConcordeMixin {
         @Inject(method = "updateY", at = @At("HEAD"), require = 0)
         private void concorde$resetBiomeCache(int stoneDepthAbove, int stoneDepthBelow, int waterHeight,
                                               int blockX, int blockY, int blockZ, CallbackInfo ci) {
+            this.pos.set(blockX, blockY, blockZ);
             this.concorde$cachedBiome = null;
             this.concorde$singleBiome = SurfaceCompiler.TL_SINGLE_BIOME.get();
         }

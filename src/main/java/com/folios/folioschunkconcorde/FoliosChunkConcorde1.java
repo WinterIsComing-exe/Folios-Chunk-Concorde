@@ -1025,7 +1025,6 @@ public final class FoliosChunkConcorde1 {
             Holder<Biome> chunkSingle;
             int haloSingleCount;
             Holder<Biome> haloSingle;
-            long[] orScratch = new long[8];
 
             void beginHalo(Registry<Biome> reg) {
                 this.activeReg = reg;

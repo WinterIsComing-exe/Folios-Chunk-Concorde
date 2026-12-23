@@ -1554,7 +1554,7 @@ public final class FoliosChunkConcorde4 {
                             mv.visitInsn(DCONST_0);
                             mv.visitJumpInsn(GOTO, done);
                             mv.visitLabel(notZero);
-                            emitEval(mv, clsName, b, refCounts, uncondCounts, cseSlots, nextSlot, depIdx, noiseIdx);
+                            emitEval(mv, clsName, b, refCounts, uncondCounts, new IdentityHashMap<>(cseSlots), nextSlot, depIdx, noiseIdx);
                             mv.visitInsn(DMUL);
                             mv.visitLabel(done);
                         }
@@ -1570,16 +1570,16 @@ public final class FoliosChunkConcorde4 {
                     Label outRangePop = new Label(), outRange = new Label(), done = new Label();
                     emitEval(mv, clsName, in, refCounts, uncondCounts, cseSlots, nextSlot, depIdx, noiseIdx);
                     mv.visitInsn(DUP2);
-                    mv.visitLdcInsn(minInc); mv.visitInsn(DCMPG);
+                    mv.visitLdcInsn(minInc); mv.visitInsn(DCMPL);
                     mv.visitJumpInsn(IFLT, outRangePop);
-                    mv.visitLdcInsn(maxExc); mv.visitInsn(DCMPL);
+                    mv.visitLdcInsn(maxExc); mv.visitInsn(DCMPG);
                     mv.visitJumpInsn(IFGE, outRange);
-                    emitEval(mv, clsName, whenIn, refCounts, uncondCounts, cseSlots, nextSlot, depIdx, noiseIdx);
+                    emitEval(mv, clsName, whenIn, refCounts, uncondCounts, new IdentityHashMap<>(cseSlots), nextSlot, depIdx, noiseIdx);
                     mv.visitJumpInsn(GOTO, done);
                     mv.visitLabel(outRangePop);
                     mv.visitInsn(POP2);
                     mv.visitLabel(outRange);
-                    emitEval(mv, clsName, whenOut, refCounts, uncondCounts, cseSlots, nextSlot, depIdx, noiseIdx);
+                    emitEval(mv, clsName, whenOut, refCounts, uncondCounts, new IdentityHashMap<>(cseSlots), nextSlot, depIdx, noiseIdx);
                     mv.visitLabel(done);
                 }
                 case "Noise" -> {
@@ -1800,7 +1800,7 @@ public final class FoliosChunkConcorde4 {
                     // Mojang MC 1.21.1 Marker.Type enum names are CamelCase (FlatCache, Interpolated, Cache2D, CacheOnce, CacheAllInCell)!
                     String up = mType.toUpperCase(Locale.ROOT);
                     if (up.equals("FLATCACHE") || up.equals("FLAT_CACHE")) {
-                        return evalInterval(wrapped, 0, 0, noStructures, memo, depth + 1);
+                        return evalInterval(wrapped, 0, 0, noStructures, (yMin == 0 && yMax == 0) ? memo : new IdentityHashMap<>(32), depth + 1);
                     }
                     if (up.equals("INTERPOLATED") || up.equals("CACHE2D") || up.equals("CACHE_2D")
                             || up.equals("CACHEONCE") || up.equals("CACHE_ONCE")

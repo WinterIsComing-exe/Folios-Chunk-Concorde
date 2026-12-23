@@ -30,14 +30,19 @@ Switch live or in `config/folioschunkconcorde.properties`:
 
 **Protocol:** Cold JVM per mode, interleaved repetitions, Overworld `center=(15000,15000)`, warmup `r=128` (`289c`, excluded), measured `r=400` (`2,601c`), `seed=123456789`, `Chunky 1.4.23 (pattern=region, shape=square, maxWorkingCount=50)`, `-Xms6G -Xmx6G -XX:+UseG1GC -XX:G1HeapRegionSize=4M`. Headline metric = `measured_chunks / wall_clock_seconds` (never trailing-10s peak CPS).
 
-### Measured Pre-B3 Baseline (`terratonic`: Terralith 2.6.2 + Tectonic 3.0.28 + Lithostitched 1.8.1)
+### Measured `v1.0.0` Suite Results *(same-CPU `vs Vanilla`, `r=400 / 2,601c`)*
 
-| Build | CPU (4 vCPU, 15 GiB) | Vanilla | `subsonic` | `supersonic` |
-|---|---|---:|---:|---:|
-| v8.0 Phase B1 *(before B2/B3)* | AMD EPYC 7763 | `17.13` *(16.99–17.27)* | **`26.72`** (`1.56x`, `+56.0%`) | **`30.39`** (`1.77x`, `+77.4%`) |
-| v8.0 Phase B2 *(before B3)* | Intel Xeon 6975P-C | `24.17` *(24.04–24.31)* | **`36.24`** (`1.50x`, `+49.9%`) | **`43.98`** (`1.82x`, `+81.9%`) |
+| Suite | Perf Stack | CPU (4 vCPU) | Vanilla | `subsonic` | `supersonic` |
+|---|---|---|---:|---:|---:|
+| `vanilla_only` | none | AMD EPYC 9V74 | `33.87` | **`40.40`** (`1.19x`, `+19.3%`) | **`46.50`** (`1.37x`, `+37.3%`) |
+| `terratonic` | none | AMD EPYC 9V74 | `20.89` | **`32.41`** (`1.55x`, `+55.1%`) | **`36.85`** (`1.76x`, `+76.4%`) |
+| `terratonic_sl_li` *(2r)* | SL + Li | AMD EPYC 9V74 | `23.74` | **`32.67`** (`1.38x`, `+37.6%`) | **`39.26`** (`1.65x`, `+65.4%`) |
+| `terratonic` | zFN + SL + Li | AMD EPYC 7763 | `17.55` | **`21.91`** (`1.25x`, `+24.8%`) | **`25.12`** (`1.43x`, `+43.1%`) |
+| `biomes_o_plenty` | none | Xeon Plat. 8573C | `19.79` | **`24.53`** (`1.24x`, `+24.0%`) | **`33.21`** (`1.68x`, `+67.8%`) |
+| `caves_and_biomes` | none | Xeon 6975P-C | `19.31` | **`20.66`** (`1.07x`, `+7.0%`)* | **`32.31`** (`1.67x`, `+67.4%`) |
+| `soak_100k_mega` | none | AMD EPYC 7763 | — | — | **`29.31`** (`100,489c`, `3,428.6s`, `0` errs, `maxGap 9.4s`, `2,947MB` min heap, `15.8 KB/c`) |
 
-*(Fill in final `v1.0.0` table after running `full_release_suite` `reps=3` across `vanilla_only`, `terratonic`, `terratonic_sl_li`, `terratonic_zfastnoise`, `bop_villages`, `mega_structures`, and `ru_better_caves`, plus Overworld `.mca` parity and `soak_100k` results.)*
+*\*One `caves_and_biomes` `subsonic` rep hit a `138.9s` stall inside Lithostitched 1.8.1's `InStructurePredicate` (`ServerChunkCache.getChunk().join()` off-thread); `supersonic` had 0 stalls (`maxGap 4.4s`). Across all 24 Overworld `.mca` parity checks: `0` missing chunks, `0` biome diffs, `0` structure diffs, `0` bad palettes, and `0` non-full chunks.*
 
 ### Companion Mod Stack Tip
 - **ScalableLux** (`0.1.0.1+`) pairs cleanly with Concorde and removes vanilla lighting bottlenecks on tall modded terrain (Concorde yields `ChunkAccessLightMixin` automatically).

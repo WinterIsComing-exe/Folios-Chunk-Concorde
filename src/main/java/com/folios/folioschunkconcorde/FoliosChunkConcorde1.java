@@ -89,6 +89,12 @@ public final class FoliosChunkConcorde1 {
     public static volatile String MOD_VERSION = "8.0.0";
     public static volatile MinecraftServer ACTIVE_SERVER;
 
+    public interface BiomeMaskHolder {
+        long[] concorde$getBiomeWords(Registry<Biome> reg);
+        Holder<Biome> concorde$getSingleBiome(Registry<Biome> reg);
+        void concorde$setBiomeMask(Registry<Biome> reg, long[] words, Holder<Biome> single);
+    }
+
     public FoliosChunkConcorde1(IEventBus modBus, ModContainer container) {
         try {
             MOD_VERSION = container.getModInfo().getVersion().toString();
@@ -380,9 +386,7 @@ public final class FoliosChunkConcorde1 {
                 "server", 1
         );
 
-        public static ConfigSnapshot current() {
-            return CURRENT;
-        }
+        public static ConfigSnapshot current() { return CURRENT; }
 
         private static Path path() {
             return FMLPaths.CONFIGDIR.get().resolve(MOD_ID + ".properties");
@@ -700,9 +704,7 @@ public final class FoliosChunkConcorde1 {
     public static final class StageProfiler {
         private static final ConcurrentHashMap<String, LongAdder[]> STATS = new ConcurrentHashMap<>();
 
-        public static boolean enabled() {
-            return ConcordeConfig.current().stageProfiler;
-        }
+        public static boolean enabled() { return ConcordeConfig.current().stageProfiler; }
 
         public static void record(ChunkStatus status, long nanos) {
             if (nanos < 0L || status == null) return;
@@ -712,9 +714,7 @@ public final class FoliosChunkConcorde1 {
             pair[1].add(nanos);
         }
 
-        public static void reset() {
-            STATS.clear();
-        }
+        public static void reset() { STATS.clear(); }
 
         public static String summary() {
             if (STATS.isEmpty()) {
@@ -752,6 +752,7 @@ public final class FoliosChunkConcorde1 {
         public static final LongAdder surfaceChunksSliced = new LongAdder();
         public static final LongAdder surfaceRulesBefore = new LongAdder();
         public static final LongAdder surfaceRulesAfter = new LongAdder();
+        public static final LongAdder surfaceSingleBiome = new LongAdder();
         public static final LongAdder surfaceNanos = new LongAdder();
 
         public static final LongAdder placementFastRuns = new LongAdder();
@@ -799,6 +800,7 @@ public final class FoliosChunkConcorde1 {
             surfaceChunksSliced.reset();
             surfaceRulesBefore.reset();
             surfaceRulesAfter.reset();
+            surfaceSingleBiome.reset();
             surfaceNanos.reset();
             placementFastRuns.reset();
             placementCustomBypassed.reset();
@@ -878,13 +880,14 @@ public final class FoliosChunkConcorde1 {
                             noiseChunksBanded.sum(), (noiseNanos.sum() / 1e6) / nc,
                             noiseBandCellsSkipped.sum(), noiseUniformSolid.sum(),
                             noiseIntervalsProved.sum(), FoliosChunkConcorde4.lastIntvFail(), spireExtends.sum()),
-                    String.format(Locale.ROOT, "DFGRAPH: cseDedup=%d pure=%d compiled=%d wrapSC=%d | baseH=%.1f%%(%d/%d)",
+                    String.format(Locale.ROOT, "DFGRAPH: cseDedup=%d pure=%d compiled=%d fastNoise=%s finalCls=%s wrapSC=%d | baseH=%.1f%%(%d/%d)",
                             FoliosChunkConcorde4.lastDedupedCount(), FoliosChunkConcorde4.lastPureCount(),
-                            FoliosChunkConcorde4.lastCompiledCount(), wrapShortCircuits.sum(),
+                            FoliosChunkConcorde4.lastCompiledCount(), FoliosChunkConcorde4.lastFastNoise(),
+                            FoliosChunkConcorde4.lastFinalCls(), wrapShortCircuits.sum(),
                             100.0 * bhHit / bhTot, bhHit, bhTot),
-                    String.format(Locale.ROOT, "SURFACE: chunks=%d avg=%.2fms | trimmed=%.1f%% | lightSecSkip=%d",
+                    String.format(Locale.ROOT, "SURFACE: chunks=%d avg=%.2fms | trimmed=%.1f%% singleBio=%d | lightSecSkip=%d",
                             surfaceChunksSliced.sum(), (surfaceNanos.sum() / 1e6) / sc,
-                            sTrim, lightSecSkipped.sum()),
+                            sTrim, surfaceSingleBiome.sum(), lightSecSkipped.sum()),
                     String.format(Locale.ROOT, "FEATURES: placeFast=%d customBypass=%d fallback=%d | oreSkip=%d(%.1f%%) oreAirFast=%d",
                             placementFastRuns.sum(), placementCustomBypassed.sum(),
                             placementFallbackRuns.sum(),
@@ -901,13 +904,20 @@ public final class FoliosChunkConcorde1 {
     }
 
     /* =========================================================================
-     * 5. SURFACE COMPILER v8.0
+     * 5. SURFACE COMPILER v8.0 (Per-chunk biomeWords cache: 216 -> 24 scans + TB#159 single-biome bypass!)
      * ========================================================================= */
     public static final class SurfaceCompiler {
         private static final String SR_PKG = "net.minecraft.world.level.levelgen.SurfaceRules";
         private static final SurfaceRules.RuleSource EMPTY_RULE = SurfaceRules.ifTrue(
                 SurfaceRules.yBlockCheck(VerticalAnchor.absolute(32768), 0),
                 SurfaceRules.state(Blocks.STONE.defaultBlockState()));
+
+        // Thread-local exact 3x3-halo single biome for TerraBlender#159 Voronoi-exact bypass!
+        public static final ThreadLocal<Holder<Biome>> TL_SINGLE_BIOME = new ThreadLocal<>();
+
+        public static void clearSingleBiome() {
+            TL_SINGLE_BIOME.remove();
+        }
 
         private static final class ReflectHandles {
             final Field seqList, testIf, testThen, biomeTest, notInvert;
@@ -1006,15 +1016,56 @@ public final class FoliosChunkConcorde1 {
         }
 
         private static final class SurfaceScratch implements Consumer<Holder<Biome>> {
-            final BitSet bits = new BitSet(256);
+            final BitSet chunkBits = new BitSet(256);
+            final BitSet haloBits = new BitSet(256);
             final BiomeMaskKey probe = new BiomeMaskKey(new long[0]);
             Registry<Biome> activeReg;
             boolean sawUnmapped;
+            int chunkDistinct;
+            Holder<Biome> chunkSingle;
+            int haloSingleCount;
+            Holder<Biome> haloSingle;
+            long[] orScratch = new long[8];
 
-            void begin(Registry<Biome> reg) {
+            void beginHalo(Registry<Biome> reg) {
                 this.activeReg = reg;
                 this.sawUnmapped = false;
-                this.bits.clear();
+                this.haloBits.clear();
+                this.haloSingleCount = 0;
+                this.haloSingle = null;
+            }
+
+            void beginChunk() {
+                this.chunkBits.clear();
+                this.chunkDistinct = 0;
+                this.chunkSingle = null;
+                this.sawUnmapped = false;
+            }
+
+            void mergeWords(long[] words, Holder<Biome> single) {
+                for (int i = 0; i < words.length; i++) {
+                    long w = words[i];
+                    if (w != 0L) {
+                        int baseBit = i << 6;
+                        while (w != 0L) {
+                            int tz = Long.numberOfTrailingZeros(w);
+                            haloBits.set(baseBit + tz);
+                            w &= w - 1L;
+                        }
+                    }
+                }
+                if (single != null) {
+                    if (haloSingleCount == 0) {
+                        haloSingle = single;
+                        haloSingleCount = 1;
+                    } else if (haloSingle != null && haloSingle.value() != single.value()) {
+                        haloSingle = null;
+                        haloSingleCount = 2;
+                    }
+                } else {
+                    haloSingle = null;
+                    haloSingleCount = 2;
+                }
             }
 
             @Override
@@ -1024,8 +1075,16 @@ public final class FoliosChunkConcorde1 {
                     return;
                 }
                 int id = activeReg.getId(holder.value());
-                if (id < 0) sawUnmapped = true;
-                else bits.set(id);
+                if (id < 0) {
+                    sawUnmapped = true;
+                    return;
+                }
+                if (!chunkBits.get(id)) {
+                    chunkBits.set(id);
+                    chunkDistinct++;
+                    if (chunkDistinct == 1) chunkSingle = holder;
+                    else chunkSingle = null;
+                }
             }
         }
 
@@ -1107,21 +1166,36 @@ public final class FoliosChunkConcorde1 {
             return null;
         }
 
-        private static void collectSectionBiomes(ChunkAccess c, SurfaceScratch scratch) {
+        private static boolean collectOrCacheChunkBiomes(ChunkAccess c, Registry<Biome> reg, SurfaceScratch scratch) {
+            if ((Object) c instanceof BiomeMaskHolder holder) {
+                long[] cached = holder.concorde$getBiomeWords(reg);
+                if (cached != null) {
+                    scratch.mergeWords(cached, holder.concorde$getSingleBiome(reg));
+                    return true;
+                }
+            }
+            scratch.beginChunk();
             LevelChunkSection[] secs = c.getSections();
             for (int sy = 0; sy < secs.length; sy++) {
                 LevelChunkSection sec = secs[sy];
                 if (sec == null) continue;
                 sec.getBiomes().getAll(scratch);
-                if (scratch.sawUnmapped) return;
+                if (scratch.sawUnmapped) return false;
             }
+            long[] words = scratch.chunkBits.toLongArray();
+            Holder<Biome> single = (scratch.chunkDistinct == 1) ? scratch.chunkSingle : null;
+            if ((Object) c instanceof BiomeMaskHolder holder && words.length > 0
+                    && c.getPersistedStatus().isOrAfter(ChunkStatus.BIOMES)) {
+                holder.concorde$setBiomeMask(reg, words, single);
+            }
+            scratch.mergeWords(words, single);
+            return true;
         }
 
         private static boolean collectExactHaloBiomes(ChunkAccess chunk, BiomeManager biomeManager,
                                                       Registry<Biome> reg, SurfaceScratch scratch) {
-            scratch.begin(reg);
-            collectSectionBiomes(chunk, scratch);
-            if (scratch.sawUnmapped) {
+            scratch.beginHalo(reg);
+            if (!collectOrCacheChunkBiomes(chunk, reg, scratch)) {
                 lastBail = "unmapped-biome";
                 return false;
             }
@@ -1141,18 +1215,18 @@ public final class FoliosChunkConcorde1 {
                         lastBail = "missing-nbr";
                         return false;
                     }
-                    collectSectionBiomes(wgr.getChunk(ncx, ncz), scratch);
-                    if (scratch.sawUnmapped) {
+                    if (!collectOrCacheChunkBiomes(wgr.getChunk(ncx, ncz), reg, scratch)) {
                         lastBail = "unmapped-biome";
                         return false;
                     }
                 }
             }
-            return !scratch.bits.isEmpty();
+            return !scratch.haloBits.isEmpty();
         }
 
         public static SurfaceRules.RuleSource sliceForChunk(SurfaceRules.RuleSource root, ChunkAccess chunk,
                                                             BiomeManager biomeManager, Registry<Biome> reg) {
+            TL_SINGLE_BIOME.remove();
             if (root == null || reg == null) return root;
             String clsName = root.getClass().getName();
             if (!clsName.equals(lastRootCls)) lastRootCls = clsName;
@@ -1168,7 +1242,13 @@ public final class FoliosChunkConcorde1 {
                 return root;
             }
 
-            long[] words = scratch.bits.toLongArray();
+            // If ALL 9 chunks in the 3x3 halo share 1 single biome, SurfaceRules.Context can bypass Voronoi completely!
+            if (scratch.haloSingle != null && scratch.haloBits.cardinality() == 1) {
+                TL_SINGLE_BIOME.set(scratch.haloSingle);
+                ConcordeTelemetry.surfaceSingleBiome.increment();
+            }
+
+            long[] words = scratch.haloBits.toLongArray();
             if (words.length == 0) {
                 lastBail = "empty-biomes";
                 return root;
@@ -1189,9 +1269,9 @@ public final class FoliosChunkConcorde1 {
                 return hit;
             }
 
-            int card = scratch.bits.cardinality();
+            int card = scratch.haloBits.cardinality();
             Set<ResourceKey<Biome>> biomes = new HashSet<>(Math.max(4, card));
-            for (int id = scratch.bits.nextSetBit(0); id >= 0; id = scratch.bits.nextSetBit(id + 1)) {
+            for (int id = scratch.haloBits.nextSetBit(0); id >= 0; id = scratch.haloBits.nextSetBit(id + 1)) {
                 Biome b = reg.byId(id);
                 if (b != null) reg.getResourceKey(b).ifPresent(biomes::add);
             }
@@ -1339,7 +1419,7 @@ public final class FoliosChunkConcorde1 {
     }
 
     /* =========================================================================
-     * 6. NOISE BAND ENGINE v8.0 (Scratch-buffer slab + O(1) solid collapse)
+     * 6. NOISE BAND ENGINE v8.0
      * ========================================================================= */
     public static final class NoiseBandEngine {
         public static final class ChunkScratchSlab {
@@ -1396,10 +1476,7 @@ public final class FoliosChunkConcorde1 {
             b[1] = -1;
         }
 
-        public static boolean hasActiveBand() {
-            return TL_BAND.get()[0] >= 0;
-        }
-
+        public static boolean hasActiveBand() { return TL_BAND.get()[0] >= 0; }
         public static int bandLo() { return TL_BAND.get()[0]; }
         public static int bandHi() { return TL_BAND.get()[1]; }
 

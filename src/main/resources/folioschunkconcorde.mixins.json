@@ -24,6 +24,7 @@
     "FoliosChunkConcordeMixin$OreConfigDuckMixin",
     "FoliosChunkConcordeMixin$StructureTemplateDuckMixin",
     "FoliosChunkConcordeMixin$ChunkAccessLightMixin",
+    "FoliosChunkConcordeMixin$ImprovedNoiseAccess",
     "FoliosChunkConcordeMixin$NoiseChunkAccess",
     "FoliosChunkConcordeMixin$NoiseChunkWrapPrelimMixin",
     "FoliosChunkConcordeMixin$NoiseChunkBandMixin",

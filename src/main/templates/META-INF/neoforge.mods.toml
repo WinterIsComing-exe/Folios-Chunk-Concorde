@@ -8,17 +8,14 @@ version="${mod_version}"
 displayName="${mod_name}"
 authors="Folio"
 description='''
-Standalone pure-JVM worldgen & pregeneration accelerator for NeoForge 1.21.1 (v7.0).
-Zero C2ME dependency, atomic coupled yielding with C2ME/Moonrise/Noisium/zFastNoise/
-ChunkOpt/ScalableLux/Lithium/StructureLayoutOptimizer/Create/VS2.
-Features: immutable ConfigSnapshot, O(V+E) DensityGraph CSE with rawRouter preservation,
-sound interval-arithmetic upper-air proof (Nether/End/skylands safe), single-NoiseChunk
-banded doFill with QuartPos prelim cache, exact 3x3 section-palette SurfaceCompiler
-(@WrapMethod), exact-class PlacementStreams (+SurfaceRelativeThresholdFilter),
-duck-cached FastOre (no BulkSectionAccess on noAirDiscard, bounded long[] bitset),
-multi-palette-safe FastJigsaw + single-lookup JigsawBlock.canAttach, dynamic-light-safe
-ChunkAccessLightMixin, zero-buffer-churn DirectPooledDeflaterOut, monotonic RegionState
-+ writeGen IO caches, hardened opt-in Geo-Sleep v7.0, and dimension-keyed ParallelMailbox.
+Standalone pure-JVM worldgen accelerator for Minecraft 1.21.1 (NeoForge).
+Zero C2ME dependency, vanilla .mca saves, zero custom chunk NBT, zero tick skipping.
+
+Two parity-safe modes:
+- supersonic (default): single-thread optimizations + conflict-aware parallel SURFACE/CARVERS/FEATURES stage DAG with autosave protection.
+- subsonic: single-thread optimizations only.
+
+Automatically yields overlapping hooks when C2ME, Moonrise, Noisium/zFastNoise, ChunkOpt, ScalableLux, Structure Layout Optimizer, Valkyrien Skies 2, or Cubic Chunks/Immersive Portals are present.
 '''
 
 [[mixins]]

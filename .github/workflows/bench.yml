@@ -34,7 +34,7 @@ on:
           - noisiumed_sl_lithium
           - c2me_sl_lithium
       radius:
-        description: "Chunky radius (blocks, Overworld)"
+        description: "Chunky radius in BLOCKS (400 = 2,601c; 2528 = 100k)"
         type: string
         default: "400"
       reps:

@@ -83,62 +83,10 @@ on:
         description: "Run separate JDK Flight Recorder CPU/lock pass (r=320)"
         type: boolean
         default: false
-      mod_terralith:
-        description: "[custom] Terralith (+Lithostitched)"
-        type: boolean
-        default: true
-      mod_tectonic:
-        description: "[custom] Tectonic (+Lithostitched)"
-        type: boolean
-        default: true
-      mod_bop:
-        description: "[custom] Biomes O' Plenty (+GlitchCore +TerraBlender)"
-        type: boolean
-        default: false
-      mod_bwg:
-        description: "[custom] Oh The Biomes We've Gone (+TerraBlender +deps)"
-        type: boolean
-        default: false
-      mod_regions_unexplored:
-        description: "[custom] Regions Unexplored (+Lithostitched)"
-        type: boolean
-        default: false
-      mod_natures_spirit:
-        description: "[custom] Nature's Spirit (+Lithostitched +TerraBlender)"
-        type: boolean
-        default: false
-      mod_wwoo:
-        description: "[custom] William Wythers' Overhauled Overworld"
-        type: boolean
-        default: false
-      mod_geophilic:
-        description: "[custom] Geophilic"
-        type: boolean
-        default: false
-      mod_ctov:
-        description: "[custom] ChoiceTheorem's Overhauled Village (+Lithostitched)"
-        type: boolean
-        default: false
-      mod_towns_towers:
-        description: "[custom] Towns and Towers (+CristelLib)"
-        type: boolean
-        default: false
-      mod_wda:
-        description: "[custom] When Dungeons Arise"
-        type: boolean
-        default: false
-      mod_repurposed:
-        description: "[custom] Repurposed Structures"
-        type: boolean
-        default: false
-      mod_dnt:
-        description: "[custom] Dungeons and Taverns"
-        type: boolean
-        default: false
-      mod_better_caves:
-        description: "[custom] YUNG's Better Caves (+YUNG's API)"
-        type: boolean
-        default: false
+      custom_mods:
+        description: "[custom] CSV: terralith,tectonic,bop,bwg,ru,ns,wwoo,geophilic,ctov,tt,wda,rs,dnt,bc"
+        type: string
+        default: "terralith,tectonic"
 
 jobs:
   bench:
@@ -212,21 +160,26 @@ jobs:
           CONCORDE_RUN_ABLATION: ${{ inputs.run_ablation }}
           CONCORDE_RUN_STAGE_PROFILE: ${{ inputs.run_stage_profile }}
           CONCORDE_RUN_JFR: ${{ inputs.run_jfr }}
-          MOD_TERRALITH: ${{ inputs.mod_terralith }}
-          MOD_TECTONIC: ${{ inputs.mod_tectonic }}
-          MOD_BOP: ${{ inputs.mod_bop }}
-          MOD_BWG: ${{ inputs.mod_bwg }}
-          MOD_REGIONS_UNEXPLORED: ${{ inputs.mod_regions_unexplored }}
-          MOD_NATURES_SPIRIT: ${{ inputs.mod_natures_spirit }}
-          MOD_WWOO: ${{ inputs.mod_wwoo }}
-          MOD_GEOPHILIC: ${{ inputs.mod_geophilic }}
-          MOD_CTOV: ${{ inputs.mod_ctov }}
-          MOD_TOWNS_TOWERS: ${{ inputs.mod_towns_towers }}
-          MOD_WDA: ${{ inputs.mod_wda }}
-          MOD_REPURPOSED: ${{ inputs.mod_repurposed }}
-          MOD_DNT: ${{ inputs.mod_dnt }}
-          MOD_BETTER_CAVES: ${{ inputs.mod_better_caves }}
-        run: python3 -B .github/bench.py
+          CUSTOM_MODS: ${{ inputs.custom_mods }}
+        run: |
+          CM=",${CUSTOM_MODS// /},"
+          CM="${CM,,}"
+          has() { [[ "$CM" == *",$1,"* ]] && echo true || echo false; }
+          export MOD_TERRALITH=$(has terralith)
+          export MOD_TECTONIC=$(has tectonic)
+          export MOD_BOP=$([[ "$CM" == *",bop,"* || "$CM" == *",biomes-o-plenty,"* ]] && echo true || echo false)
+          export MOD_BWG=$([[ "$CM" == *",bwg,"* || "$CM" == *",oh-the-biomes-weve-gone,"* ]] && echo true || echo false)
+          export MOD_REGIONS_UNEXPLORED=$([[ "$CM" == *",ru,"* || "$CM" == *",regions-unexplored,"* ]] && echo true || echo false)
+          export MOD_NATURES_SPIRIT=$([[ "$CM" == *",ns,"* || "$CM" == *",natures-spirit,"* ]] && echo true || echo false)
+          export MOD_WWOO=$(has wwoo)
+          export MOD_GEOPHILIC=$(has geophilic)
+          export MOD_CTOV=$(has ctov)
+          export MOD_TOWNS_TOWERS=$([[ "$CM" == *",tt,"* || "$CM" == *",towns-and-towers,"* ]] && echo true || echo false)
+          export MOD_WDA=$(has wda)
+          export MOD_REPURPOSED=$([[ "$CM" == *",rs,"* || "$CM" == *",repurposed,"* ]] && echo true || echo false)
+          export MOD_DNT=$(has dnt)
+          export MOD_BETTER_CAVES=$([[ "$CM" == *",bc,"* || "$CM" == *",better-caves,"* ]] && echo true || echo false)
+          python3 -B .github/bench.py
 
       - name: Upload benchmark artifacts
         if: always()

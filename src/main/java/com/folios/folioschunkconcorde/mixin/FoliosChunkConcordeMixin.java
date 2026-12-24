@@ -453,6 +453,10 @@ public final class FoliosChunkConcordeMixin {
                     || values.length == this.cellWidth * this.cellWidth * this.cellHeight) return;
             int lo = Math.max(0, NoiseBandEngine.bandLo());
             int hi = Math.min(values.length - 1, NoiseBandEngine.bandHi());
+            if (function instanceof FoliosChunkConcorde4.ColumnCompiledDf col && col.concorde$canColumn() && this.cellWidth == 4 && lo <= hi) {
+                DensityFunction.FunctionContext cLo = this.forIndex(lo); int bx = cLo.blockX(), yLo = cLo.blockY(), bz = cLo.blockZ();
+                if ((bx & 3) == 0 && (bz & 3) == 0 && (hi == lo || this.forIndex(lo + 1).blockY() - yLo == this.cellHeight)) { col.concorde$evalColumn(values, lo, hi, bx, yLo, this.cellHeight, bz); ci.cancel(); return; }
+            }
             for (int i = lo; i <= hi; i++) {
                 values[i] = function.compute(this.forIndex(i));
             }

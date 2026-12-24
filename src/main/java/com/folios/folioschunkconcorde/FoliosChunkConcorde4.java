@@ -161,7 +161,10 @@ public final class FoliosChunkConcorde4 {
         }
         static double wf(double v) { return (v > -1.6777215E7 && v < 1.6777215E7) ? v : v - (double) Mth.lfloor(v / 3.3554432E7 + 0.5) * 3.3554432E7; }
         public double sampleY0(double x, double z) {
-            double sum = 0.0; int[] p = pPool;
+            int[] p = pPool;
+            if (n == 1) { double f=inf[0],d0=wf(x*f)+xs[0],d2=wf(z*f)+zs[0]; int ix=Mth.floor(d0),iz=Mth.floor(d2); double fx=d0-ix,fz=d2-iz; return ws[0]*FastImprovedNoise.lerpAt(p,0,ix&255,yi0[0],iz&255,fx,fy0[0],fz,FastImprovedNoise.ss(fx),sy0[0],FastImprovedNoise.ss(fz)); }
+            if (n == 2) { double f0=inf[0],a0=wf(x*f0)+xs[0],b0=wf(z*f0)+zs[0],f1=inf[1],a1=wf(x*f1)+xs[1],b1=wf(z*f1)+zs[1]; int x0=Mth.floor(a0),z0=Mth.floor(b0),x1=Mth.floor(a1),z1=Mth.floor(b1); double fx0=a0-x0,fz0=b0-z0,fx1=a1-x1,fz1=b1-z1; return ws[0]*FastImprovedNoise.lerpAt(p,0,x0&255,yi0[0],z0&255,fx0,fy0[0],fz0,FastImprovedNoise.ss(fx0),sy0[0],FastImprovedNoise.ss(fz0))+ws[1]*FastImprovedNoise.lerpAt(p,512,x1&255,yi0[1],z1&255,fx1,fy0[1],fz1,FastImprovedNoise.ss(fx1),sy0[1],FastImprovedNoise.ss(fz1)); }
+            double sum = 0.0;
             for (int i = 0; i < n; i++) {
                 double f = inf[i], d0 = wf(x * f) + xs[i], d2 = wf(z * f) + zs[i];
                 int ix = Mth.floor(d0), iz = Mth.floor(d2); double fx = d0 - ix, fz = d2 - iz;
@@ -1090,14 +1093,26 @@ public final class FoliosChunkConcorde4 {
             mv.visitVarInsn(ALOAD,0);mv.visitFieldInsn(GETFIELD,BASE,"noises","["+SMPD);mv.visitVarInsn(ALOAD,0);mv.visitFieldInsn(GETFIELD,BASE,"splines","["+SPLD);mv.visitVarInsn(ALOAD,0);mv.visitFieldInsn(GETFIELD,BASE,"flats","["+DFD);
             mv.visitVarInsn(ALOAD,0);mv.visitFieldInsn(GETFIELD,BASE,"colSafe","Z");mv.visitVarInsn(ALOAD,0);mv.visitFieldInsn(GETFIELD,BASE,"nr","I");mv.visitVarInsn(ALOAD,0);mv.visitFieldInsn(GETFIELD,BASE,"ns","I");mv.visitVarInsn(ALOAD,0);mv.visitFieldInsn(GETFIELD,BASE,"hasLazy","Z");
             mv.visitMethodInsn(INVOKESPECIAL,cn,"<init>",iSig,false);mv.visitInsn(ARETURN);mv.visitMaxs(0,0);mv.visitEnd();
-__EM2__        static void emitSeg(ClassWriter cw,String cn,String mn,String sSig,String lSig,List<Ir>all,List<Ir>seg,int lo,int hi){
-            MethodVisitor mv=cw.visitMethod(ACC_PRIVATE|ACC_STATIC,mn,sSig,null,null);mv.visitCode();
+            int n2=(u2.size()+SEG_SIZE-1)/SEG_SIZE,n3=(u3.size()+SEG_SIZE-1)/SEG_SIZE;
+            for(int k=0;k<n2;k++)emitSeg(cw,cn,"s2_"+k,sSig,lSig,b.nodes,u2,k*SEG_SIZE,Math.min(u2.size(),(k+1)*SEG_SIZE));
+            for(int k=0;k<n3;k++)emitSeg(cw,cn,"s3_"+k,sSig,lSig,b.nodes,u3,k*SEG_SIZE,Math.min(u3.size(),(k+1)*SEG_SIZE));
+            for(Ir n:lzs){mv=cw.visitMethod(ACC_PRIVATE,"l_"+n.id,lSig,null,null);mv.visitCode();Label miss=new Label();mv.visitVarInsn(ALOAD,6);mv.visitLdcInsn(n.li);mv.visitInsn(IALOAD);mv.visitVarInsn(ILOAD,7);mv.visitJumpInsn(IF_ICMPNE,miss);mv.visitVarInsn(ALOAD,5);mv.visitLdcInsn(n.id);mv.visitInsn(DALOAD);mv.visitInsn(DRETURN);mv.visitLabel(miss);emitOp(mv,cn,lSig,b.nodes,n);mv.visitVarInsn(DSTORE,8);mv.visitVarInsn(ALOAD,5);mv.visitLdcInsn(n.id);mv.visitVarInsn(DLOAD,8);mv.visitInsn(DASTORE);mv.visitVarInsn(ALOAD,6);mv.visitLdcInsn(n.li);mv.visitVarInsn(ILOAD,7);mv.visitInsn(IASTORE);mv.visitVarInsn(DLOAD,8);mv.visitInsn(DRETURN);mv.visitMaxs(0,0);mv.visitEnd();}
+            mv=cw.visitMethod(ACC_PROTECTED,"eval2D",sSig,null,null);mv.visitCode();
+            for(int k=0;k<n2;k++){mv.visitVarInsn(ALOAD,0);mv.visitVarInsn(ALOAD,1);mv.visitVarInsn(ILOAD,2);mv.visitVarInsn(ILOAD,3);mv.visitVarInsn(ILOAD,4);mv.visitVarInsn(ALOAD,5);mv.visitVarInsn(ALOAD,6);mv.visitVarInsn(ILOAD,7);mv.visitMethodInsn(INVOKESPECIAL,cn,"s2_"+k,sSig,false);}
+            mv.visitInsn(RETURN);mv.visitMaxs(0,0);mv.visitEnd();
+            mv=cw.visitMethod(ACC_PROTECTED,"eval3D",lSig,null,null);mv.visitCode();
+            if(root.op==O_CONST)mv.visitLdcInsn(root.k0);else{for(int k=0;k<n3;k++){mv.visitVarInsn(ALOAD,0);mv.visitVarInsn(ALOAD,1);mv.visitVarInsn(ILOAD,2);mv.visitVarInsn(ILOAD,3);mv.visitVarInsn(ILOAD,4);mv.visitVarInsn(ALOAD,5);mv.visitVarInsn(ALOAD,6);mv.visitVarInsn(ILOAD,7);mv.visitMethodInsn(INVOKESPECIAL,cn,"s3_"+k,sSig,false);}emitLd(mv,cn,lSig,b.nodes,root,1,5,6,7,2,3,4);}
+            mv.visitInsn(DRETURN);mv.visitMaxs(0,0);mv.visitEnd();cw.visitEnd();
+            Class<?>hc=MethodHandles.lookup().defineHiddenClass(cw.toByteArray(),true,MethodHandles.Lookup.ClassOption.NESTMATE).lookupClass();
+            return(DensityFunction)hc.getDeclaredConstructor(DensityFunction.class,DensityFunction[].class,FastNoiseSampler[].class,FlatSpline[].class,DensityFunction[].class,boolean.class,int.class,int.class,boolean.class).newInstance(rootDf,b.deps.toArray(new DensityFunction[0]),b.noises.toArray(new FastNoiseSampler[0]),b.splines.toArray(new FlatSpline[0]),b.flats.toArray(new DensityFunction[0]),b.colSafe,b.nodes.size(),Math.max(1,lc),lc>0);
+        }        static void emitSeg(ClassWriter cw,String cn,String mn,String sSig,String lSig,List<Ir>all,List<Ir>seg,int lo,int hi){
+            MethodVisitor mv=cw.visitMethod(ACC_PRIVATE,mn,sSig,null,null);mv.visitCode();
             for(int i=lo;i<hi;i++){Ir n=seg.get(i);mv.visitVarInsn(ALOAD,5);mv.visitLdcInsn(n.id);emitOp(mv,cn,lSig,all,n);mv.visitInsn(DASTORE);}
             mv.visitInsn(RETURN);mv.visitMaxs(0,0);mv.visitEnd();
         }
         static void emitLd(MethodVisitor mv,String cn,String lSig,List<Ir>all,Ir n,int ctxS,int rS,int stS,int gS,int xS,int yS,int zS){
             if(n.op==O_CONST)mv.visitLdcInsn(n.k0);
-            else if(n.lazy){mv.visitVarInsn(ALOAD,0);mv.visitVarInsn(ALOAD,ctxS);mv.visitVarInsn(ILOAD,xS);mv.visitVarInsn(ILOAD,yS);mv.visitVarInsn(ILOAD,zS);mv.visitVarInsn(ALOAD,rS);mv.visitVarInsn(ALOAD,stS);mv.visitVarInsn(ILOAD,gS);mv.visitMethodInsn(INVOKESTATIC,cn,"l_"+n.id,lSig,false);}
+            else if(n.lazy){mv.visitVarInsn(ALOAD,0);mv.visitVarInsn(ALOAD,ctxS);mv.visitVarInsn(ILOAD,xS);mv.visitVarInsn(ILOAD,yS);mv.visitVarInsn(ILOAD,zS);mv.visitVarInsn(ALOAD,rS);mv.visitVarInsn(ALOAD,stS);mv.visitVarInsn(ILOAD,gS);mv.visitMethodInsn(INVOKESPECIAL,cn,"l_"+n.id,lSig,false);}
             else{mv.visitVarInsn(ALOAD,rS);mv.visitLdcInsn(n.id);mv.visitInsn(DALOAD);}
         }
         static void emitOp(MethodVisitor mv,String cn,String lSig,List<Ir>all,Ir n){

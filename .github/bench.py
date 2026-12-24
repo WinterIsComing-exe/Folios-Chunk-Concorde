@@ -33,7 +33,7 @@ START_MONO = time.monotonic()
 MAX_WALL_SEC = int(os.environ.get("CONCORDE_MAX_WALL_MIN", "335")) * 60
 
 VALID_PRESETS = {
-    "smoke", "core_overnight", "full_release_suite", "terratonic",
+    "smoke", "quick_lab", "core_overnight", "full_release_suite", "terratonic",
     "vanilla_only", "biomes_o_plenty", "mega_structures", "caves_and_biomes",
     "soak_100k", "custom",
 }
@@ -165,6 +165,12 @@ def has_budget(min_sec=180):
 def build_suites():
     if PRESET == "smoke":
         return [{"name": "vanilla_only", "mods": [], "perf": "none"}]
+    if PRESET == "quick_lab":
+        return [
+            {"name": "vanilla_only", "mods": [], "perf": "none"},
+            {"name": "terratonic", "mods": ["terralith", "tectonic"], "perf": "none"},
+            {"name": "mega_structures", "mods": ["terralith", "tectonic", "ct-overhaul-village", "when-dungeons-arise", "repurposed-structures-forge", "dungeons-and-taverns"], "perf": "none"},
+        ]
     if PRESET == "core_overnight":
         return [
             {"name": "vanilla_only", "mods": [], "perf": "none"},
@@ -460,20 +466,19 @@ def world_bytes(run_dir):
 
 
 def analyze_log_health(log_path):
-    warns = errs = exc = mixin_err = 0
+    warns = errs = exc = mixin_err = 0; cl, seen = [], set()
     if not os.path.isfile(log_path):
-        return {"warns": 0, "errs": 0, "exc": 0, "mixin_err": 0}
+        return {"warns": 0, "errs": 0, "exc": 0, "mixin_err": 0, "concorde_logs": []}
     with open(log_path, "r", errors="replace") as f:
         for ln in f:
-            if "/WARN]" in ln:
-                warns += 1
-            if "/ERROR]" in ln or "/FATAL]" in ln:
-                errs += 1
-            if "Exception" in ln or "Error:" in ln:
-                exc += 1
-            if "Mixin apply" in ln or "InjectionError" in ln:
-                mixin_err += 1
-    return {"warns": warns, "errs": errs, "exc": exc, "mixin_err": mixin_err}
+            if "/WARN]" in ln: warns += 1
+            if "/ERROR]" in ln or "/FATAL]" in ln: errs += 1
+            if "Exception" in ln or "Error:" in ln: exc += 1
+            if "Mixin apply" in ln or "InjectionError" in ln: mixin_err += 1
+            if "[Concorde" in ln and ("WARN]" in ln or "ERROR]" in ln or "FATAL]" in ln or "DF compile:" in ln or "Latched" in ln):
+                msg = re.sub(r"^\[[^\]]+\]\s*\[[^\]]+\]:\s*", "", ln.strip())
+                if msg not in seen and len(cl) < 20: seen.add(msg); cl.append(msg)
+    return {"warns": warns, "errs": errs, "exc": exc, "mixin_err": mixin_err, "concorde_logs": cl}
 
 
 def percentile(sorted_vals, p):
@@ -806,6 +811,47 @@ def rx_float(pat, txt, d=0.0):
         return d
 
 
+def _parse_bytes(txt):
+    m = re.match(r"([\d.]+)\s*(B|kB|MB|GB)?", txt.strip())
+    if not m: return 0.0
+    v = float(m.group(1)); u = m.group(2) or "B"
+    return v * {"B": 1, "kB": 1024, "MB": 1048576, "GB": 1073741824}.get(u, 1)
+
+def summarize_jfr(jfr_path, label):
+    js = subprocess.run(["jfr", "summary", jfr_path], capture_output=True, text=True, timeout=30)
+    if js.returncode != 0: print(f"  WARN: [{label}] jfr summary rc={js.returncode}: {js.stderr[:200]}", flush=True)
+    je = subprocess.run(["jfr", "print", "--events", "jdk.ExecutionSample", jfr_path], capture_output=True, text=True, timeout=60)
+    leaf, inc, in_st, got = {}, {}, False, False
+    for ln in je.stdout.splitlines():
+        if "stackTrace = [" in ln: in_st, got = True, False; continue
+        if in_st:
+            if ln.strip() == "]": in_st = False; continue
+            m = re.match(r"^\s+([\w.$]+\([^)]*\))", ln)
+            if m:
+                fr = m.group(1)
+                if not got: got = True; leaf[fr] = leaf.get(fr, 0) + 1
+                if fr.startswith(("com.folios.", "net.minecraft.", "java.util.zip.")): inc[fr] = inc.get(fr, 0) + 1
+    ja = subprocess.run(["jfr", "print", "--events", "jdk.ObjectAllocationSample", jfr_path], capture_output=True, text=True, timeout=45)
+    alloc, w_cur = {}, 0.0
+    for ln in ja.stdout.splitlines():
+        mw = re.search(r"weight = (.+)", ln)
+        if mw: w_cur = _parse_bytes(mw.group(1))
+        mc = re.search(r"objectClass = ([^\s(]+)", ln)
+        if mc: alloc[mc.group(1)] = alloc.get(mc.group(1), 0.0) + w_cur; w_cur = 0.0
+    jp = subprocess.run(["jfr", "print", "--events", "jdk.ThreadPark", jfr_path], capture_output=True, text=True, timeout=45)
+    parks, d_cur = {}, 0.0
+    for ln in jp.stdout.splitlines():
+        md = re.search(r"duration = ([\d.]+)\s*(ns|us|ms|s)", ln)
+        if md: d_cur = float(md.group(1)) * {"ns": 1e-6, "us": 1e-3, "ms": 1.0, "s": 1e3}[md.group(2)]
+        mp = re.search(r"parkedClass = ([^\s(]+)", ln)
+        if mp: k = mp.group(1); parks[k] = (parks.get(k, (0, 0.0))[0] + 1, parks.get(k, (0, 0.0))[1] + d_cur); d_cur = 0.0
+    parts = [js.stdout[:1200].strip()]
+    parts.append("Top Leaf (Self-Time) Frames:\n" + "\n".join(f"  {c:6d}  {f}" for f, c in sorted(leaf.items(), key=lambda x: -x[1])[:12]))
+    parts.append("Top Inclusive Frames:\n" + "\n".join(f"  {c:6d}  {f}" for f, c in sorted(inc.items(), key=lambda x: -x[1])[:12]))
+    parts.append("Top Allocations (MB):\n" + "\n".join(f"  {b/1048576:6.1f}MB  {k}" for k, b in sorted(alloc.items(), key=lambda x: -x[1])[:10]))
+    parts.append("Top Thread Parks:\n" + "\n".join(f"  {v[0]:5d}x {v[1]:7.1f}ms  {k}" for k, v in sorted(parks.items(), key=lambda x: -x[1][1])[:10]))
+    return "\n\n".join(parts)
+
 def run_one(suite_name, resolved_mods, gc_mode, rep, mode, radius=RADIUS, mwc=MAX_WORKING,
             stage_profiler=False, prop_overrides=None, tag_suffix="", use_jfr=False, is_soak=False):
     label = f"{suite_name}_{gc_mode}_r{rep}_{mode}{tag_suffix}"
@@ -855,17 +901,7 @@ def run_one(suite_name, resolved_mods, gc_mode, rep, mode, radius=RADIUS, mwc=MA
                            capture_output=True, text=True, timeout=30)
             subprocess.run(["jcmd", str(java_pid), "JFR.stop", "name=concorde"],
                            capture_output=True, text=True, timeout=15)
-            jsum = subprocess.run(["jfr", "summary", jfr_path], capture_output=True, text=True, timeout=30)
-            if jsum.returncode != 0: print(f"  WARN: [{label}] jfr summary rc={jsum.returncode}: {jsum.stderr[:200]}", flush=True)
-            jtop = subprocess.run(["jfr", "print", "--events", "jdk.ExecutionSample", jfr_path],
-                                  capture_output=True, text=True, timeout=60)
-            frames = re.findall(r'^\s+([\w.$]+\([\w$.:, \[\]]*\))', jtop.stdout, re.MULTILINE)
-            counts = {}
-            for fr in frames:
-                if fr.startswith(("com.folios.", "net.minecraft.", "java.util.zip.")):
-                    counts[fr] = counts.get(fr, 0) + 1
-            top15 = sorted(counts.items(), key=lambda x: -x[1])[:15]
-            jfr_summary = jsum.stdout[:2000] + "\nTop sampled frames:\n" + "\n".join(f"  {c:6d}  {f}" for f, c in top15)
+            jfr_summary = summarize_jfr(jfr_path, label)
 
         print(f"  MEASURED={n}c in {dt:.1f}s ({cps:.2f} CPS | inst {inst['text']} | maxGap={max_gap_s:.1f}s | zRate={inst['zero_rates']})", flush=True)
 
@@ -965,7 +1001,7 @@ def run_suite_parity(parity_mod, suite_name, resolved_mods, parity_radius):
     sup_ov = dict(sub_ov, profile="supersonic", parallelStages="true")
 
     checks = []
-    patches = [("ow0", 0, 0), ("ow_far", -15000, -15000)] if PRESET != "smoke" else [("ow0", 0, 0)]
+    patches = [("ow0", 0, 0)] if PRESET in ("smoke", "quick_lab") else [("ow0", 0, 0), ("ow_far", -15000, -15000)]
     for ptag, cx, cz in patches:
         if not has_budget(240):
             break
@@ -1105,6 +1141,14 @@ def render_suite_md(sr):
                 )
             out.append("\n")
 
+        clogs = []
+        for r in sub:
+            for msg in r.get("health", {}).get("concorde_logs", []):
+                row = f"[{r['mode']}] {msg}"
+                if row not in clogs: clogs.append(row)
+        if clogs:
+            out.append("**Concorde Engine Logs:**\n```\n" + "\n".join(clogs[:15]) + "\n```\n\n")
+
     if sr.get("sweeps"):
         out.append("### Sweep Results (`supersonic`)\n")
         out.append("| Param | Time | CPS | parSteps | dagDef | fb | saveDef | FreeHeap | GC |\n")
@@ -1135,7 +1179,7 @@ def render_suite_md(sr):
         out.append("\n")
 
     if sr.get("jfr"):
-        out.append("### Separate JDK Flight Recorder Pass\n```\n" + sr["jfr"][:3500] + "\n```\n\n")
+        out.append("### Separate JDK Flight Recorder Pass\n```\n" + sr["jfr"][:6000] + "\n```\n\n")
 
     if sr.get("ablation"):
         base_cps = sr["ablation"]["base"]["cps"]
@@ -1383,7 +1427,7 @@ def main():
                                                         MEGA_JIGSAW_TOGGLES + [("parallelStages", "false")], ab_r)
                     flush_summary(all_suites, manifest_lines, raw_blocks)
 
-            if RUN_PARITY and has_budget(240):
+            if RUN_PARITY and has_budget(240) and (PRESET != "quick_lab" or suite["name"] == "terratonic"):
                 sr["parity"] = run_suite_parity(parity_mod, suite["name"], resolved, parity_radius)
                 flush_summary(all_suites, manifest_lines, raw_blocks)
 

@@ -8,6 +8,7 @@ on:
         default: "core_overnight"
         options:
           - smoke
+          - quick_lab
           - core_overnight
           - full_release_suite
           - terratonic

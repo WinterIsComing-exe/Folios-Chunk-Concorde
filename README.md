@@ -74,7 +74,7 @@ Concorde uses `IMixinConfigPlugin` to yield overlapping hooks automatically (che
 - `/concorde cps` — live trailing-10s CPS, total chunks, profile & parallel status
 - `/concorde diag` — active mod yields, `SurfaceCompiler`, `PlacementStreams`, and `ParallelMailbox` state
 - `/concorde profile <subsonic|supersonic>` — switch mode and clear non-locking caches
-- `/concorde threads <0..16>` — set `parallelMaxThreads` (`0` = auto, takes effect next start/recycle)
+- `/concorde threads <0..64>` — set `parallelMaxThreads` (`0` = auto, takes effect next start/recycle)
 - `/concorde stages [on|off|reset]` — diagnostic `ChunkStatus` profiler *(keep OFF during CPS benchmarks)*
 - `/concorde compression <server|deflate|lz4>` — defaults to **`server`** (respects `server.properties` `region-file-compression`!)
 - `/concorde deflatelevel <1..9>` — zlib level for pooled `deflate` (`1` default; ~`+1.3–1.5 KB/c` vs vanilla `@6` on `terratonic`)

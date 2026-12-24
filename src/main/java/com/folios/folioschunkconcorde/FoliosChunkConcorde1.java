@@ -149,7 +149,7 @@ public final class FoliosChunkConcorde1 {
             if (DETECTED) return;
             var list = LoadingModList.get();
             if (list == null) return;
-            HAS_C2ME = hasAny(list, "c2me", "c2me_base", "c2me_opts_dfc", "c2me_opts_worldgen_general",
+            HAS_C2ME = hasAny(list, "c2me", "c2me_base", "c2me_opts_dfc", "c2me_opts_allocs", "c2me_opts_worldgen_general",
                     "c2me_opts_worldgen_vanilla", "c2me_opts_chunkio", "c2me_rewrites_chunk_serializer",
                     "c2me_rewrites_chunk_system", "c2me_rewrites_chunkio", "c2me_threading_worldgen");
             HAS_NOISIUM = hasAny(list, "noisium", "noisiumforked", "noisiumed", "fastnoise");
@@ -696,6 +696,10 @@ public final class FoliosChunkConcorde1 {
             if ((mixinClassName.endsWith("$JigsawLayoutMixin")
                     || mixinClassName.endsWith("$StructureTemplateMixin"))
                     && (ModFlags.HAS_SLO || ModFlags.HAS_THREEDASH)) return false;
+
+            if ((mixinClassName.endsWith("$SurfaceRulesContextMixin")
+                    || mixinClassName.endsWith("$SurfaceSystemMixin"))
+                    && ModFlags.HAS_C2ME) return false;
 
             return true;
         }

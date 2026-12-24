@@ -1033,7 +1033,6 @@ public final class FoliosChunkConcorde4 {
                         if(mt==null||w==null)out=dep(df);
                         else if(mt.equals("CACHEONCE")||mt.equals("CACHE_ONCE")||mt.equals("CACHEALLINCELL")||mt.equals("CACHE_ALL_IN_CELL"))out=lower(w,d+1);
                         else out=dep(df);
-                        else out=dep(df);
                     }
                     case"YClampedGradient"->{
                         int fy=((Number)ri.accessors[0].invoke(df)).intValue(),ty=((Number)ri.accessors[1].invoke(df)).intValue();

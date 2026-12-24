@@ -67,7 +67,7 @@ public final class FoliosChunkConcorde4 {
     private static volatile String LAST_FAST_NOISE = "0/0";
     private static volatile String LAST_FINAL_CLS = "none";
     private static volatile String LAST_INTV_FAIL = "none";
-    private static volatile boolean WARNED_COMPILE = false;
+    private static final AtomicInteger WARN_COUNT = new AtomicInteger(0);
 
     private static final int MAX_DAG_DEPTH = 256;
     private static final double PRELIM_THRESHOLD = 25.0 / 64.0;

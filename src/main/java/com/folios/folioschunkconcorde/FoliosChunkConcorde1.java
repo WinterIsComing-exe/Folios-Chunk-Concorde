@@ -86,7 +86,7 @@ import java.util.function.Predicate;
 public final class FoliosChunkConcorde1 {
     public static final String MOD_ID = "folioschunkconcorde";
     public static final Logger LOG = LogUtils.getLogger();
-    public static volatile String MOD_VERSION = "1.0.0";
+    public static volatile String MOD_VERSION = "1.0.1";
     public static volatile MinecraftServer ACTIVE_SERVER;
 
     public interface BiomeMaskHolder {
@@ -198,6 +198,8 @@ public final class FoliosChunkConcorde1 {
 
         @SubscribeEvent
         public static void onServerAboutToStart(ServerAboutToStartEvent e) {
+            SlipstreamIO.setShuttingDown(false);
+            ParallelMailbox.resetOnStop();
             ConcordeFlow.prepareStart();
             ParallelMailbox.prepareStart();
         }
@@ -441,7 +443,7 @@ public final class FoliosChunkConcorde1 {
                     case "dynlight" -> checkDynamicLightBlocks = (Boolean) val;
                     case "parallel" -> parallelStages = (Boolean) val;
                     case "spawnpar" -> parallelSpawn = (Boolean) val;
-                    case "parallelMaxThreads" -> parallelMaxThreads = Mth.clamp((Integer) val, 0, 16);
+                    case "parallelMaxThreads" -> parallelMaxThreads = Mth.clamp((Integer) val, 0, 64);
                     case "directnbt" -> directNbtSerialize = (Boolean) val;
                     case "deflate" -> pooledDeflate = (Boolean) val;
                     case "stages" -> stageProfiler = (Boolean) val;
@@ -557,6 +559,11 @@ public final class FoliosChunkConcorde1 {
                     ? getBool(props, "checkDynamicLightBlocks", true)
                     : getBool(props, "skipDynamicLightBlocks", true);
 
+            boolean parStages = getBool(props, "parallelStages", isSuper);
+            if (!isSuper && parStages) {
+                LOG.warn("[Concorde v{}] profile=subsonic enforces parallelStages=false (overriding config file).", MOD_VERSION);
+                parStages = false;
+            }
             ConfigSnapshot next = new ConfigSnapshot(
                     ++versionCounter,
                     enabled,
@@ -574,9 +581,9 @@ public final class FoliosChunkConcorde1 {
                     getBool(props, "jigsawLayout", true),
                     getBool(props, "fastLightSources", true),
                     checkDyn,
-                    getBool(props, "parallelStages", isSuper),
+                    parStages,
                     getBool(props, "parallelSpawn", false),
-                    Mth.clamp(getInt(props, "parallelMaxThreads", 0), 0, 16),
+                    Mth.clamp(getInt(props, "parallelMaxThreads", 0), 0, 64),
                     getBool(props, "directNbtSerialize", true),
                     getBool(props, "pooledDeflate", true),
                     getBool(props, "stageProfiler", false),
@@ -865,8 +872,8 @@ public final class FoliosChunkConcorde1 {
             long nc = Math.max(1L, noiseChunksBanded.sum());
             long sc = Math.max(1L, surfaceChunksSliced.sum());
             long bhHit = baseHeightHits.sum(), bhTot = Math.max(1L, bhHit + baseHeightMisses.sum());
-            long sBef = Math.max(1L, surfaceRulesBefore.sum());
-            double sTrim = Math.max(0.0, 100.0 * (1.0 - (double) surfaceRulesAfter.sum() / sBef));
+            long sBefRaw = surfaceRulesBefore.sum();
+            double sTrim = sBefRaw <= 0L ? 0.0 : Math.max(0.0, 100.0 * (1.0 - (double) surfaceRulesAfter.sum() / sBefRaw));
             long oTot = Math.max(1L, oreSectionsChecked.sum() + oreSectionsSkipped.sum());
             long jTot = Math.max(1L, jigsawCacheHits.sum() + jigsawCacheMisses.sum());
             String parReason = ParallelMailbox.disabledReason();
@@ -1596,9 +1603,9 @@ public final class FoliosChunkConcorde1 {
                                 ctx.getSource().sendSuccess(() -> Component.literal("[Concorde v" + MOD_VERSION + "] profile -> " + n + " (caches cleared)"), true);
                                 return 1;
                             })))
-                    .then(Commands.literal("threads").then(Commands.argument("count", IntegerArgumentType.integer(0, 16))
+                    .then(Commands.literal("threads").then(Commands.argument("count", IntegerArgumentType.integer(0, 64))
                             .executes(ctx -> {
-                                int n = Mth.clamp(IntegerArgumentType.getInteger(ctx, "count"), 0, 16);
+                                int n = Mth.clamp(IntegerArgumentType.getInteger(ctx, "count"), 0, 64);
                                 ConcordeConfig.setValue("parallelMaxThreads", n);
                                 ctx.getSource().sendSuccess(() -> Component.literal(
                                         "[Concorde v" + MOD_VERSION + "] parallelMaxThreads=" + n + " (applies on next server start or pool recycle)"), true);

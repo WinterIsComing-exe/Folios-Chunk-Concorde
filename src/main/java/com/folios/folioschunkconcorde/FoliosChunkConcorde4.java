@@ -1144,7 +1144,6 @@ public final class FoliosChunkConcorde4 {
             if (rec != null && rec.ctor != null) {
                 Object[] args = new Object[rec.accessors.length];
                 boolean chg = false;
-                boolean isHolderHolder = fqn.startsWith("net.minecraft.") && cls.getSimpleName().equals("HolderHolder");
                 for (int i = 0; i < rec.accessors.length; i++) {
                     try {
                         Object v = rec.accessors[i].invoke(node);
@@ -1398,7 +1397,7 @@ public final class FoliosChunkConcorde4 {
                 nextSlot = 5;
             }
             IdentityHashMap<DensityFunction, Integer> cseSlots = new IdentityHashMap<>(16);
-            int[] slotBox = { nextSlot };
+            int[] slotBox = { nextSlot, 0 };
             emitEval(mv, clsName, root, refCounts, uncondCounts, cseSlots, slotBox, depIdx, noiseIdx);
             mv.visitInsn(DRETURN);
             mv.visitMaxs(0, 0);
@@ -1423,6 +1422,7 @@ public final class FoliosChunkConcorde4 {
                                      int[] nextSlot,
                                      IdentityHashMap<DensityFunction, Integer> depIdx,
                                      IdentityHashMap<NormalNoise, Integer> noiseIdx) throws Throwable {
+            if (++nextSlot[1] > 2048) throw new IllegalStateException("DF op budget");
             Integer existingSlot = cseSlots.get(n);
             if (existingSlot != null) {
                 mv.visitVarInsn(DLOAD, existingSlot);

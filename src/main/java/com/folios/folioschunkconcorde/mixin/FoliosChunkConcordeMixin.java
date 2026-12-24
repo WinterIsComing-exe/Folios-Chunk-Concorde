@@ -741,7 +741,7 @@ public final class FoliosChunkConcordeMixin {
                                         lastIsAir = (st == air || st.isAir());
                                         if (!lastIsAir) {
                                             lastTickBlk = st.isRandomlyTicking();
-                                            lastTickFld = !st.getFluidState().isEmpty();
+                                            lastTickFld = st.getFluidState().isRandomlyTicking();
                                             lastBlocksMotion = st.blocksMotion();
                                         }
                                     }

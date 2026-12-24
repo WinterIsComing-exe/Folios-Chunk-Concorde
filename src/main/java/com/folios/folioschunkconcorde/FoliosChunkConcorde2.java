@@ -361,8 +361,11 @@ public final class FoliosChunkConcorde2 {
                         if (n > 0) out.write(outBuf, 0, n);
                         else if (def.needsInput()) break;
                     }
-                    out.flush();
-                    out.close();
+                    try {
+                        out.flush();
+                    } finally {
+                        out.close();
+                    }
                 } finally {
                     if (isPooled && Thread.currentThread() == owner) {
                         try {
@@ -412,8 +415,10 @@ public final class FoliosChunkConcorde2 {
                 }
                 return 0;
             }
-            int target = cfg.parallelMaxThreads > 0 ? cfg.parallelMaxThreads : Math.max(2, cores);
-            return Math.min(16, Math.max(2, target));
+            if (cfg.parallelMaxThreads > 0) {
+                return Math.min(64, Math.max(1, cfg.parallelMaxThreads));
+            }
+            return cores <= 4 ? 2 : Math.min(64, Math.max(3, cores - 2));
         }
 
         public static int maxPoolInFlight() {

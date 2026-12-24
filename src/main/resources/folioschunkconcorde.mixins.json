@@ -27,6 +27,7 @@
     "FoliosChunkConcordeMixin$ChunkAccessLightMixin",
     "FoliosChunkConcordeMixin$ImprovedNoiseAccess",
     "FoliosChunkConcordeMixin$PerlinNoiseFastMixin",
+    "FoliosChunkConcordeMixin$ImprovedNoiseFastMixin",
     "FoliosChunkConcordeMixin$NoiseChunkAccess",
     "FoliosChunkConcordeMixin$NoiseChunkWrapPrelimMixin",
     "FoliosChunkConcordeMixin$NoiseChunkBandMixin",

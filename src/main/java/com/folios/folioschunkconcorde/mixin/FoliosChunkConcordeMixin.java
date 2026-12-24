@@ -19,6 +19,7 @@ import com.folios.folioschunkconcorde.FoliosChunkConcorde3.PlacementStreams;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde3.StructureTemplateDuck;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde4;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde4.BaseHeightCache;
+import com.folios.folioschunkconcorde.FoliosChunkConcorde4.FastImprovedNoise;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde4.FastPerlinSampler;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde4.RandomStateDuck;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde4.RouterProfile;
@@ -55,6 +56,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.PalettedContainer;
+import net.minecraft.world.level.chunk.ProtoChunk;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.chunk.status.ChunkStep;
 import net.minecraft.world.level.chunk.storage.ChunkSerializer;
@@ -340,6 +342,18 @@ public final class FoliosChunkConcordeMixin {
     public interface ImprovedNoiseAccess {
         @Invoker("noise")
         double concorde$noise(double x, double y, double z, double yScale, double yMax);
+    }
+
+    @Mixin(ImprovedNoise.class)
+    public abstract static class ImprovedNoiseFastMixin {
+        @Shadow @Final public double xo, yo, zo;
+        @Unique private volatile int[] concorde$p512;
+        @WrapMethod(method = "noise(DDDDD)D", require = 0)
+        private double concorde$in(double x, double y, double z, double yS, double yM, Operation<Double> orig) {
+            if (!ConcordeConfig.current().enabled || (Object) this.getClass() != ImprovedNoise.class) return orig.call(x, y, z, yS, yM);
+            int[] p = concorde$p512; if (p == null) { p = FastImprovedNoise.buildP512((ImprovedNoise)(Object)this); concorde$p512 = p; }
+            return p.length == 512 ? FastImprovedNoise.sample(p, 0, x, y, z, xo, yo, zo, yS, yM) : orig.call(x, y, z, yS, yM);
+        }
     }
 
     @Mixin(PerlinNoise.class)
@@ -1099,12 +1113,18 @@ public final class FoliosChunkConcordeMixin {
 
         @Inject(method = "saveChunkIfNeeded", at = @At("HEAD"), cancellable = true, require = 0)
         private void concorde$deferBusyAutosave(ChunkHolder holder, CallbackInfoReturnable<Boolean> cir) {
-            ChunkAccess c = holder.getLatestChunk();
-            if (ParallelMailbox.isChunkBusy(this.level.dimension(), holder.getPos())
-                    || (!SlipstreamIO.isShuttingDown() && c != null && c.getPersistedStatus() != ChunkStatus.FULL)) {
+            if (ParallelMailbox.isChunkBusy(this.level.dimension(), holder.getPos())) {
                 ConcordeTelemetry.autosaveDeferred.increment();
                 cir.setReturnValue(false);
             }
+        }
+        @Inject(method = "save(Lnet/minecraft/world/level/chunk/ChunkAccess;)Z", at = @At("HEAD"), cancellable = true, require = 0)
+        private void concorde$skipEmptyProtoSave(ChunkAccess c, CallbackInfoReturnable<Boolean> cir) {
+            if (SlipstreamIO.isShuttingDown() || !(c instanceof ProtoChunk pc) || c.getPersistedStatus() != ChunkStatus.EMPTY) return;
+            if (!c.getAllStarts().isEmpty() || !c.getAllReferences().isEmpty() || !c.getBlockEntitiesPos().isEmpty()
+                    || !pc.getEntities().isEmpty() || c.getBlockTicks().count() > 0 || c.getFluidTicks().count() > 0) return;
+            for (LevelChunkSection sec : c.getSections()) if (sec != null && !sec.hasOnlyAir()) return;
+            cir.setReturnValue(false);
         }
     }
 }

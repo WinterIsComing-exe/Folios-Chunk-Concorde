@@ -503,6 +503,9 @@ public final class FoliosChunkConcorde2 {
         private static final int MAX_ERRORS_TO_LATCH = 3;
         private static final int STARVE_SKIPS = 4;
         private static final long STARVE_NS = TimeUnit.MILLISECONDS.toNanos(15L);
+        private static final long[] EMPTY_KEYS = new long[0];
+        private static final class DrainFrame { final ArrayList<Task> r = new ArrayList<>(4), v = new ArrayList<>(2); boolean busy; }
+        private static final ThreadLocal<DrainFrame> TL_DRAIN = ThreadLocal.withInitial(DrainFrame::new);
 
         private static final ConcurrentHashMap<ChunkStatus, AtomicInteger> ERR_COUNTS = new ConcurrentHashMap<>();
         private static final Set<ChunkStatus> LATCHED_OFF = ConcurrentHashMap.newKeySet();
@@ -812,9 +815,9 @@ public final class FoliosChunkConcorde2 {
                 if (forceVanilla) {
                     task = new Task(ds, wgCtx, cache, chunk, status, step, pos, rad, claimed,
                             false, true, vanillaExec, vanillaCall);
-                    if (!intersects(ds.busy, claimed)) {
+                    if (!intersects(ds.busy, claimed, pos.toLong(), rad)) {
                         task.dispatchedAsVanilla=true;
-                        for (long k : claimed) ds.busy.add(k);
+                        if (rad == 0) ds.busy.add(pos.toLong()); else for (long k : claimed) ds.busy.add(k);
                         vanillaInFlight++;
                         TOTAL_ACTIVE.incrementAndGet();
                         runVanNow = true;
@@ -826,9 +829,9 @@ public final class FoliosChunkConcorde2 {
                 } else {
                     task = new Task(ds, wgCtx, cache, chunk, status, step, pos, rad, claimed,
                             StageProfiler.enabled(), false, vanillaExec, vanillaCall);
-                    if (poolInFlight < maxIn && !intersects(ds.busy, claimed)) {
+                    if (poolInFlight < maxIn && !intersects(ds.busy, claimed, pos.toLong(), rad)) {
                         task.dispatchedAsVanilla=false;
-                        for (long k : claimed) ds.busy.add(k);
+                        if (rad == 0) ds.busy.add(pos.toLong()); else for (long k : claimed) ds.busy.add(k);
                         poolInFlight++;
                         TOTAL_ACTIVE.incrementAndGet();
                         runPoolNow = true;
@@ -861,9 +864,9 @@ public final class FoliosChunkConcorde2 {
                 DimState ds = DIMS.computeIfAbsent(level.dimension(), d -> new DimState());
                 task = new Task(ds, null, null, chunk, status, step, pos, rad, claimed,
                     false, true, vanillaExec, vanillaCall);
-                if (!intersects(ds.busy, claimed)) {
+                if (!intersects(ds.busy, claimed, pos.toLong(), rad)) {
                     task.dispatchedAsVanilla=true;
-                    for (long k : claimed) ds.busy.add(k);
+                    if (rad == 0) ds.busy.add(pos.toLong()); else for (long k : claimed) ds.busy.add(k);
                     vanillaInFlight++;
                     TOTAL_ACTIVE.incrementAndGet();
                     runNow = true;
@@ -879,7 +882,7 @@ public final class FoliosChunkConcorde2 {
         }
 
         private static long[] buildFootprint(ChunkPos pos, int rad) {
-            if (rad == 0) return new long[]{pos.toLong()};
+            if (rad == 0) return EMPTY_KEYS;
             int side = rad * 2 + 1;
             long[] keys = new long[side * side];
             int k = 0;
@@ -891,8 +894,9 @@ public final class FoliosChunkConcorde2 {
             return keys;
         }
 
-        private static boolean intersects(LongOpenHashSet set, long[] keys) {
+        private static boolean intersects(LongOpenHashSet set, long[] keys, long sk, int rad) {
             if (set.isEmpty()) return false;
+            if (rad == 0) return set.contains(sk);
             for (int i = 0; i < keys.length; i++) {
                 if (set.contains(keys[i])) return true;
             }
@@ -916,11 +920,11 @@ public final class FoliosChunkConcorde2 {
                     if (!forceVanilla && poolInFlight >= maxPoolIn) continue;
 
                     DimState ds = t.ds;
-                    boolean overlapsBusy = intersects(ds.busy, t.claimed);
-                    boolean overlapsRes = !ds.reservedScratch.isEmpty() && intersects(ds.reservedScratch, t.claimed);
+                    boolean overlapsBusy = intersects(ds.busy, t.claimed, ChunkPos.asLong(t.cx, t.cz), t.rad);
+                    boolean overlapsRes = !ds.reservedScratch.isEmpty() && intersects(ds.reservedScratch, t.claimed, ChunkPos.asLong(t.cx, t.cz), t.rad);
                     if (!overlapsBusy && !overlapsRes) {
                         it.remove();
-                        for (long k : t.claimed) ds.busy.add(k);
+                        if (t.rad == 0) ds.busy.add(ChunkPos.asLong(t.cx, t.cz)); else for (long k : t.claimed) ds.busy.add(k);
                         if (forceVanilla) {
                             t.dispatchedAsVanilla=true;
                             vanillaInFlight++;
@@ -942,7 +946,7 @@ public final class FoliosChunkConcorde2 {
                                 if (touched == null) touched = new ArrayList<>(4);
                                 touched.add(ds);
                             }
-                            for (long k : t.claimed) ds.reservedScratch.add(k);
+                            if (t.rad == 0) ds.reservedScratch.add(ChunkPos.asLong(t.cx, t.cz)); else for (long k : t.claimed) ds.reservedScratch.add(k);
                         } else {
                             if (blocked == null) blocked = new ArrayList<>(8);
                             blocked.add(t);
@@ -957,12 +961,13 @@ public final class FoliosChunkConcorde2 {
         }
 
         private static void releaseAndDrain(Task done, boolean wasVanilla, List<Task> inlineOverflow) {
-            ArrayList<Task> readyOut = new ArrayList<>(4);
-            ArrayList<Task> vanillaOut = new ArrayList<>(2);
+            DrainFrame df = TL_DRAIN.get(); boolean pl = !df.busy;
+            ArrayList<Task> readyOut = pl ? df.r : new ArrayList<>(4), vanillaOut = pl ? df.v : new ArrayList<>(2);
+            if (pl) { df.busy = true; readyOut.clear(); vanillaOut.clear(); }
             int maxPoolIn = ConcordeFlow.maxPoolInFlight();
             TICKET_LOCK.lock();
             try {
-                for (long k : done.claimed) done.ds.busy.remove(k);
+                if (done.rad == 0) done.ds.busy.remove(ChunkPos.asLong(done.cx, done.cz)); else for (long k : done.claimed) done.ds.busy.remove(k);
                 if (wasVanilla) {
                     if (vanillaInFlight > 0) vanillaInFlight--;
                 } else {
@@ -976,16 +981,7 @@ public final class FoliosChunkConcorde2 {
             } finally {
                 TICKET_LOCK.unlock();
             }
-            dispatchReady(readyOut, inlineOverflow);
-            for (int i = 0; i < vanillaOut.size(); i++) {
-                Task vt = vanillaOut.get(i);
-                try {
-                    vt.vanillaExec.execute(() -> runVanillaTask(vt, false));
-                } catch (RejectedExecutionException rej) {
-                    if (inlineOverflow != null) inlineOverflow.add(vt);
-                    else runVanillaTask(vt, true);
-                }
-            }
+            try { dispatchReady(readyOut, inlineOverflow); for (int i = 0; i < vanillaOut.size(); i++) { Task vt = vanillaOut.get(i); try { vt.vanillaExec.execute(() -> runVanillaTask(vt, false)); } catch (RejectedExecutionException rej) { if (inlineOverflow != null) inlineOverflow.add(vt); else runVanillaTask(vt, true); } } } finally { if (pl) { readyOut.clear(); vanillaOut.clear(); df.busy = false; } }
         }
 
         private static void dispatchReady(List<Task> readyOut, List<Task> inlineOverflow) {

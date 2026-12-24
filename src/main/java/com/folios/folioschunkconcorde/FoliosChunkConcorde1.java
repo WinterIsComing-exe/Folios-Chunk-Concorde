@@ -657,7 +657,8 @@ public final class FoliosChunkConcorde1 {
         public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
             if ((mixinClassName.endsWith("$NoiseGenDoFillMixin")
                     || mixinClassName.endsWith("$NoiseChunkBandMixin")
-                    || mixinClassName.endsWith("$RandomStateMixin"))
+                    || mixinClassName.endsWith("$RandomStateMixin")
+                    || mixinClassName.endsWith("$PerlinNoiseFastMixin"))
                     && (ModFlags.HAS_C2ME || ModFlags.HAS_MOONRISE || ModFlags.HAS_NOISIUM
                     || ModFlags.HAS_ZFASTNOISE || ModFlags.HAS_NOISE_BOOST
                     || ModFlags.HAS_VS2 || ModFlags.HAS_CUBIC)) return false;

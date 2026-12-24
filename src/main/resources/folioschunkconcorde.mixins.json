@@ -26,6 +26,7 @@
     "FoliosChunkConcordeMixin$ChunkAccessBiomeDuck",
     "FoliosChunkConcordeMixin$ChunkAccessLightMixin",
     "FoliosChunkConcordeMixin$ImprovedNoiseAccess",
+    "FoliosChunkConcordeMixin$PerlinNoiseFastMixin",
     "FoliosChunkConcordeMixin$NoiseChunkAccess",
     "FoliosChunkConcordeMixin$NoiseChunkWrapPrelimMixin",
     "FoliosChunkConcordeMixin$NoiseChunkBandMixin",

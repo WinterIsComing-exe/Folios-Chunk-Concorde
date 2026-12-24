@@ -19,6 +19,7 @@ import com.folios.folioschunkconcorde.FoliosChunkConcorde3.PlacementStreams;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde3.StructureTemplateDuck;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde4;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde4.BaseHeightCache;
+import com.folios.folioschunkconcorde.FoliosChunkConcorde4.FastPerlinSampler;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde4.RandomStateDuck;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde4.RouterProfile;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
@@ -98,6 +99,7 @@ import net.minecraft.world.level.levelgen.structure.structures.StrongholdStructu
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate;
 import net.minecraft.world.level.levelgen.synth.ImprovedNoise;
+import net.minecraft.world.level.levelgen.synth.PerlinNoise;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Mutable;
@@ -338,6 +340,26 @@ public final class FoliosChunkConcordeMixin {
     public interface ImprovedNoiseAccess {
         @Invoker("noise")
         double concorde$noise(double x, double y, double z, double yScale, double yMax);
+    }
+
+    @Mixin(PerlinNoise.class)
+    public abstract static class PerlinNoiseFastMixin {
+        @Unique private volatile FastPerlinSampler concorde$fp;
+        @Unique private FastPerlinSampler concorde$get() {
+            FastPerlinSampler f = concorde$fp;
+            if (f == null) { f = FastPerlinSampler.of((PerlinNoise) (Object) this); concorde$fp = f; }
+            return f;
+        }
+        @Inject(method = "getValue(DDD)D", at = @At("HEAD"), cancellable = true, require = 0)
+        private void concorde$fp3(double x, double y, double z, CallbackInfoReturnable<Double> cir) {
+            if (!ConcordeConfig.current().enabled || (Object) this.getClass() != PerlinNoise.class) return;
+            FastPerlinSampler f = concorde$get(); if (f != FastPerlinSampler.FAILED) cir.setReturnValue(f.sample3(x, y, z));
+        }
+        @Inject(method = "getValue(DDDDDZ)D", at = @At("HEAD"), cancellable = true, require = 0)
+        private void concorde$fp6(double x, double y, double z, double yS, double yM, boolean fixY, CallbackInfoReturnable<Double> cir) {
+            if (!ConcordeConfig.current().enabled || (Object) this.getClass() != PerlinNoise.class) return;
+            FastPerlinSampler f = concorde$get(); if (f != FastPerlinSampler.FAILED) cir.setReturnValue(f.sample6(x, y, z, yS, yM, fixY));
+        }
     }
 
     @Mixin(NoiseChunk.class)
@@ -738,12 +760,9 @@ public final class FoliosChunkConcordeMixin {
                                     if (st == null) st = defaultBlock;
                                     if (st != lastState) {
                                         lastState = st;
-                                        lastIsAir = (st == air || st.isAir());
-                                        if (!lastIsAir) {
-                                            lastTickBlk = st.isRandomlyTicking();
-                                            lastTickFld = st.getFluidState().isRandomlyTicking();
-                                            lastBlocksMotion = st.blocksMotion();
-                                        }
+                                        if (st == air) lastIsAir = true;
+                                        else if (st == defaultBlock) { lastIsAir = false; lastTickBlk = false; lastTickFld = false; lastBlocksMotion = true; }
+                                        else { lastIsAir = st.isAir(); if (!lastIsAir) { lastTickBlk = st.isRandomlyTicking(); lastTickFld = st.getFluidState().isRandomlyTicking(); lastBlocksMotion = st.blocksMotion(); } }
                                     }
                                     if (lastIsAir) continue;
                                     if (isTopRow) hitTop = true;

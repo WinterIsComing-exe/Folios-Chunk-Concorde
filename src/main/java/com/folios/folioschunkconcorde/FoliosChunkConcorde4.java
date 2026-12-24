@@ -914,10 +914,10 @@ public final class FoliosChunkConcorde4 {
         public void release() { owner.depth--; }
     }
     static final class SlabFrame {
-        int depth; final RegSlab[] pool = new RegSlab[8];
+        int depth; RegSlab[] pool = new RegSlab[32];
         RegSlab get(int nr, int ns) {
-            int d = depth++; RegSlab x = d < pool.length ? pool[d] : null;
-            if (x == null) { x = new RegSlab(); x.owner = this; if (d < pool.length) pool[d] = x; }
+            int d = depth++; if (d >= pool.length) pool = Arrays.copyOf(pool, Math.max(d + 1, pool.length << 1));
+            RegSlab x = pool[d]; if (x == null) { x = new RegSlab(); x.owner = this; pool[d] = x; }
             x.ensure(nr, ns); if (++x.g == 0) { Arrays.fill(x.st, 0); x.g = 1; }
             return x;
         }
@@ -998,7 +998,8 @@ public final class FoliosChunkConcorde4 {
             Build(Set<DensityFunction> p,IdentityHashMap<DensityFunction,DensityFunction> cm,IdentityHashMap<NormalNoise,FastNoiseSampler> nc,int[] cc,int bd){pure=p;this.cm=cm;this.nc=nc;this.cc=cc;this.bd=bd;}
             Ir mk(int op){Ir n=new Ir(nodes.size(),op);nodes.add(n);return n;}
             int addN(NormalNoise nn){Integer k=noiI.get(nn);if(k!=null)return k;int i=noises.size();noiI.put(nn,i);noises.add(nc.computeIfAbsent(nn,FastNoiseSampler::of));return i;}
-            Ir dep(DensityFunction d){if(d.getClass().getSimpleName().equals("Marker"))colSafe=false;Integer k=depI.get(d);if(k!=null){Ir n=mk(O_DEP);n.aux=k;n.mask=DDEP|7;return n;}int idx=deps.size();deps.add(compileRoot(d,pure,cm,nc,cc,bd+1));depI.put(d,idx);Ir n=mk(O_DEP);n.aux=idx;n.mask=DDEP|7;return n;}
+            boolean isInterpMarker(DensityFunction d){if(!d.getClass().getSimpleName().equals("Marker"))return false;RecordInfo r=RECORD_INFO.get(d.getClass());if(r==null)return true;try{for(int i=0;i<r.accessors.length;i++){Object v=r.accessors[i].invoke(d);if(v instanceof Enum<?>e)return e.name().equalsIgnoreCase("Interpolated");}}catch(Throwable ignored){}return true;}
+            Ir dep(DensityFunction d){if(isInterpMarker(d))colSafe=false;Integer k=depI.get(d);if(k!=null){Ir n=mk(O_DEP);n.aux=k;n.mask=DDEP|7;return n;}int idx=deps.size();deps.add(compileRoot(d,pure,cm,nc,cc,bd+1));depI.put(d,idx);Ir n=mk(O_DEP);n.aux=idx;n.mask=DDEP|7;return n;}
             FlatSpline lowerSp(Object o,List<Integer> used,int depth){
                 if(o==null||depth>24||!o.getClass().getName().startsWith("net.minecraft."))return null;
                 RecordInfo ri=RECORD_INFO.get(o.getClass());if(ri==null||!o.getClass().getSimpleName().equals("Multipoint"))return null;
@@ -1031,8 +1032,7 @@ public final class FoliosChunkConcorde4 {
                         for(int i=0;i<ri.accessors.length;i++){Object v=ri.accessors[i].invoke(df);if(v instanceof Enum<?>e)mt=e.name().toUpperCase(Locale.ROOT);else if(v instanceof DensityFunction wd)w=wd;}
                         if(mt==null||w==null)out=dep(df);
                         else if(mt.equals("CACHEONCE")||mt.equals("CACHE_ONCE")||mt.equals("CACHEALLINCELL")||mt.equals("CACHE_ALL_IN_CELL"))out=lower(w,d+1);
-                        else if(mt.equals("CACHE2D")||mt.equals("CACHE_2D")){Ir in=lower(w,d+1);out=(in!=null&&(in.mask&(DY|DDEP))==0)?in:dep(df);}
-                        else if(mt.equals("FLATCACHE")||mt.equals("FLAT_CACHE")){DensityFunction cw=compileRoot(w,pure,cm,nc,cc,bd+1);if(cw instanceof ColumnCompiledDf ccd&&pure.contains(cw)){out=mk(O_FLT);out.aux=flats.size();flats.add(ccd);out.mask=DX|DZ;}else out=dep(df);}
+                        else out=dep(df);
                         else out=dep(df);
                     }
                     case"YClampedGradient"->{
@@ -1055,10 +1055,36 @@ public final class FoliosChunkConcorde4 {
                 if(out==null)out=dep(df);memo.put(df,out);return out;
             }
         }
+        @SuppressWarnings({"unchecked","rawtypes"})
+        static <C,I extends ToFloatFunction<C>> CubicSpline<C,I> compSpKids(CubicSpline<C,I> cs,Set<DensityFunction> pure,IdentityHashMap<DensityFunction,DensityFunction> memo,IdentityHashMap<NormalNoise,FastNoiseSampler> nc,int[] cc,int d){
+            return cs.mapAll((CubicSpline.CoordinateVisitor<I>) coord -> {
+                RecordInfo ci=RECORD_INFO.get(coord.getClass()); if(ci==null||ci.ctor==null||ci.accessors.length!=1)return coord;
+                try{Object rh=ci.accessors[0].invoke(coord);if(rh instanceof Holder<?>h&&h.isBound()&&h.value() instanceof DensityFunction ch){DensityFunction c=compileRoot(ch,pure,memo,nc,cc,d+1);if(c!=ch&&h.kind()==Holder.Kind.DIRECT)return(I)ci.ctor.newInstance(Holder.direct(c));}}catch(Throwable ignored){}
+                return coord;
+            });
+        }
+        @SuppressWarnings({"unchecked","rawtypes"})
+        static DensityFunction compileKids(DensityFunction node,Set<DensityFunction> pure,IdentityHashMap<DensityFunction,DensityFunction> memo,IdentityHashMap<NormalNoise,FastNoiseSampler> nc,int[] cc,int d){
+            if(node==null||d>MAX_DAG_DEPTH)return node; Class<?>cls=node.getClass(); String fqn=cls.getName();
+            if(fqn.startsWith("net.minecraft.")&&cls.getSimpleName().equals("Spline")){
+                RecordInfo ri=RECORD_INFO.get(cls); if(ri==null||ri.ctor==null)return node;
+                try{CubicSpline<?,?>cs=(CubicSpline<?,?>)ri.accessors[0].invoke(node),rc=compSpKids((CubicSpline)cs,pure,memo,nc,cc,d);if(rc!=cs)return(DensityFunction)ri.ctor.newInstance(rc);}catch(Throwable ignored){} return node;
+            }
+            RecordInfo ri=RECORD_INFO.get(cls); if(ri==null||ri.ctor==null)return node;
+            boolean isHH=fqn.equals("net.minecraft.world.level.levelgen.DensityFunctions$HolderHolder"),chg=false; Object[]args=new Object[ri.accessors.length];
+            for(int i=0;i<ri.accessors.length;i++){try{Object v=ri.accessors[i].invoke(node);
+                if(v instanceof DensityFunction ch){DensityFunction c=compileRoot(ch,pure,memo,nc,cc,d+1);if(c!=ch)chg=true;args[i]=c;}
+                else if(v instanceof Holder<?>h&&h.isBound()&&h.value() instanceof DensityFunction ch){DensityFunction c=compileRoot(ch,pure,memo,nc,cc,d+1);if(c!=ch&&(isHH||h.kind()==Holder.Kind.DIRECT)){chg=true;args[i]=Holder.direct(c);}else args[i]=v;}
+                else args[i]=v;
+            }catch(Throwable ignored){return node;}}
+            if(chg)try{return(DensityFunction)ri.ctor.newInstance(args);}catch(Throwable ignored){}
+            return node;
+        }
         static DensityFunction compileRoot(DensityFunction node,Set<DensityFunction>pure,IdentityHashMap<DensityFunction,DensityFunction>memo,IdentityHashMap<NormalNoise,FastNoiseSampler>nc,int[]cc,int depth){
             if(node==null||depth>MAX_DAG_DEPTH)return node;DensityFunction hit=memo.get(node);if(hit!=null)return hit;
             Build b=new Build(pure,memo,nc,cc,depth);Ir root=b.lower(node,0);
-            if(root==null||(b.nodes.size()<2&&root.op!=O_SPL&&b.noises.isEmpty())){memo.put(node,node);return node;}
+            int useful=0; for(Ir n:b.nodes)if(n.op!=O_CONST&&n.op!=O_DEP)useful++;
+            if(root==null||(b.noises.isEmpty()&&b.splines.isEmpty()&&useful<6)){DensityFunction ck=compileKids(node,pure,memo,nc,cc,depth);memo.put(node,ck);if(ck!=node)memo.put(ck,ck);return ck;}
             markUncond(b.nodes,root,new boolean[b.nodes.size()]);markReach(b.nodes,root,new boolean[b.nodes.size()]);
             int lc=0;List<Ir>u2=new ArrayList<>(),u3=new ArrayList<>(),lzs=new ArrayList<>();
             for(Ir n:b.nodes){if(!n.inReach||n.op==O_CONST)continue;if(n.uncond){if((n.mask&(DY|DDEP))==0)u2.add(n);else u3.add(n);}else{n.lazy=true;n.li=lc++;lzs.add(n);}}

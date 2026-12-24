@@ -30,6 +30,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.RecordComponent;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
@@ -91,12 +92,10 @@ public final class FoliosChunkConcorde4 {
         static final Field F_YO = FoliosChunkConcorde1.findField(ImprovedNoise.class, "yo");
         static final Field F_ZO = FoliosChunkConcorde1.findField(ImprovedNoise.class, "zo");
         public static final int[] FAILED_P512 = new int[0];
-
         public static int[] buildP512(ImprovedNoise oct) {
             if (oct == null || oct.getClass() != ImprovedNoise.class || F_P == null) return FAILED_P512;
             try {
-                byte[] raw = (byte[]) F_P.get(oct);
-                if (raw == null || raw.length != 256) return FAILED_P512;
+                byte[] raw = (byte[]) F_P.get(oct); if (raw == null || raw.length != 256) return FAILED_P512;
                 int[] p512 = new int[512];
                 for (int i = 0; i < 256; i++) { int v = raw[i] & 255; p512[i] = v; p512[i + 256] = v; }
                 return p512;
@@ -108,27 +107,20 @@ public final class FoliosChunkConcorde4 {
             return (((0xEAAA >> m) & 1) != 0 ? -u : u) + (((0x8CCC >> m) & 1) != 0 ? -v : v);
         }
         static double ss(double t) { return t * t * t * (t * (t * 6.0 - 15.0) + 10.0); }
-        static double lerpP(int[] p, int ix, int iy, int iz, double fx, double fyg, double fz, double fy) {
-            int xi = ix & 255, yi = iy & 255, zi = iz & 255, i = p[xi], j = p[xi + 1];
-            int k = p[i + yi], l = p[i + yi + 1], i1 = p[j + yi], j1 = p[j + yi + 1];
-            return Mth.lerp3(ss(fx), ss(fy), ss(fz),
-                gradDot(p[k + zi], fx, fyg, fz), gradDot(p[i1 + zi], fx - 1.0, fyg, fz),
-                gradDot(p[l + zi], fx, fyg - 1.0, fz), gradDot(p[j1 + zi], fx - 1.0, fyg - 1.0, fz),
-                gradDot(p[k + zi + 1], fx, fyg, fz - 1.0), gradDot(p[i1 + zi + 1], fx - 1.0, fyg, fz - 1.0),
-                gradDot(p[l + zi + 1], fx, fyg - 1.0, fz - 1.0), gradDot(p[j1 + zi + 1], fx - 1.0, fyg - 1.0, fz - 1.0));
+        static double lerpAt(int[] p, int o, int xi, int yi, int zi, double fx, double fyg, double fz, double sx, double sy, double sz) {
+            int i = p[o + xi], j = p[o + xi + 1], k = p[o + i + yi], l = p[o + i + yi + 1], i1 = p[o + j + yi], j1 = p[o + j + yi + 1];
+            return Mth.lerp3(sx, sy, sz,
+                gradDot(p[o + k + zi], fx, fyg, fz), gradDot(p[o + i1 + zi], fx - 1.0, fyg, fz),
+                gradDot(p[o + l + zi], fx, fyg - 1.0, fz), gradDot(p[o + j1 + zi], fx - 1.0, fyg - 1.0, fz),
+                gradDot(p[o + k + zi + 1], fx, fyg, fz - 1.0), gradDot(p[o + i1 + zi + 1], fx - 1.0, fyg, fz - 1.0),
+                gradDot(p[o + l + zi + 1], fx, fyg - 1.0, fz - 1.0), gradDot(p[o + j1 + zi + 1], fx - 1.0, fyg - 1.0, fz - 1.0));
         }
-        public static double sampleNoY(int[] p, double x, double y, double z, double xo, double yo, double zo) {
+        public static double sample(int[] p, int o, double x, double y, double z, double xo, double yo, double zo, double ys, double ym) {
             double d0 = x + xo, d1 = y + yo, d2 = z + zo;
             int ix = Mth.floor(d0), iy = Mth.floor(d1), iz = Mth.floor(d2);
-            double fy = d1 - iy;
-            return lerpP(p, ix, iy, iz, d0 - ix, fy, d2 - iz, fy);
-        }
-        public static double sample(int[] p, double x, double y, double z, double xo, double yo, double zo, double ys, double ym) {
-            double d0 = x + xo, d1 = y + yo, d2 = z + zo;
-            int ix = Mth.floor(d0), iy = Mth.floor(d1), iz = Mth.floor(d2);
-            double fy = d1 - iy, d6 = 0.0;
+            double fx = d0 - ix, fy = d1 - iy, fz = d2 - iz, d6 = 0.0;
             if (ys != 0.0) { double d7 = (ym >= 0.0 && ym < fy) ? ym : fy; d6 = Mth.floor(d7 / ys + (double) 1.0E-7F) * ys; }
-            return lerpP(p, ix, iy, iz, d0 - ix, fy - d6, d2 - iz, fy);
+            return lerpAt(p, o, ix & 255, iy & 255, iz & 255, fx, fy - d6, fz, ss(fx), ss(fy), ss(fz));
         }
     }
     public static final class FastPerlinSampler {
@@ -136,13 +128,12 @@ public final class FoliosChunkConcorde4 {
         static final Field F_AM = FoliosChunkConcorde1.findField(PerlinNoise.class, "amplitudes");
         static final Field F_IF = FoliosChunkConcorde1.findField(PerlinNoise.class, "lowestFreqInputFactor");
         static final Field F_VF = FoliosChunkConcorde1.findField(PerlinNoise.class, "lowestFreqValueFactor");
-        public static final FastPerlinSampler FAILED = new FastPerlinSampler(new int[0][], new double[0], new double[0], new double[0], new double[0], new double[0]);
-        final int[][] ps; final double[] xs, ys, zs, inf, ws; final int n;
-        final int[] p0; final double x0, y0, z0, f0, w0;
-        FastPerlinSampler(int[][] ps, double[] xs, double[] ys, double[] zs, double[] inf, double[] ws) {
-            this.ps = ps; this.xs = xs; this.ys = ys; this.zs = zs; this.inf = inf; this.ws = ws; this.n = ps.length;
-            if (n == 1) { p0 = ps[0]; x0 = xs[0]; y0 = ys[0]; z0 = zs[0]; f0 = inf[0]; w0 = ws[0]; }
-            else { p0 = null; x0 = y0 = z0 = f0 = w0 = 0.0; }
+        public static final FastPerlinSampler FAILED = new FastPerlinSampler(new int[0], new double[0], new double[0], new double[0], new double[0], new double[0]);
+        final int[] pPool; final int[] yi0; final double[] xs, ys, zs, inf, ws, fy0, sy0; final int n;
+        FastPerlinSampler(int[] pPool, double[] xs, double[] ys, double[] zs, double[] inf, double[] ws) {
+            this.pPool = pPool; this.xs = xs; this.ys = ys; this.zs = zs; this.inf = inf; this.ws = ws; this.n = ws.length;
+            this.yi0 = new int[n]; this.fy0 = new double[n]; this.sy0 = new double[n];
+            for (int i = 0; i < n; i++) { int iy = Mth.floor(ys[i]); double f = ys[i] - iy; yi0[i] = iy & 255; fy0[i] = f; sy0[i] = FastImprovedNoise.ss(f); }
         }
         public static FastPerlinSampler of(PerlinNoise pn) {
             if (pn == null || pn.getClass() != PerlinNoise.class || F_LV == null || F_AM == null || F_IF == null || F_VF == null
@@ -153,31 +144,45 @@ public final class FoliosChunkConcorde4 {
                 if (lv == null || am == null || am.size() < lv.length) return FAILED;
                 int c = 0; double s2 = d2;
                 for (int i = 0; i < lv.length; i++) { if (lv[i] != null && am.getDouble(i) * s2 != 0.0) c++; s2 /= 2.0; }
-                int[][] ps = new int[c][]; double[] xs = new double[c], ys = new double[c], zs = new double[c], inf = new double[c], ws = new double[c];
+                int[] pool = new int[c << 9]; double[] xs = new double[c], ys = new double[c], zs = new double[c], inf = new double[c], ws = new double[c];
                 int k = 0;
                 for (int i = 0; i < lv.length; i++) {
                     ImprovedNoise o = lv[i]; double w = am.getDouble(i) * d2;
                     if (o != null && w != 0.0) {
-                        int[] p = FastImprovedNoise.buildP512(o); if (p.length != 512) return FAILED;
-                        ps[k] = p; xs[k] = FastImprovedNoise.F_XO.getDouble(o); ys[k] = FastImprovedNoise.F_YO.getDouble(o);
+                        int[] q = FastImprovedNoise.buildP512(o); if (q.length != 512) return FAILED;
+                        System.arraycopy(q, 0, pool, k << 9, 512);
+                        xs[k] = FastImprovedNoise.F_XO.getDouble(o); ys[k] = FastImprovedNoise.F_YO.getDouble(o);
                         zs[k] = FastImprovedNoise.F_ZO.getDouble(o); inf[k] = d1; ws[k] = w; k++;
                     }
                     d1 *= 2.0; d2 /= 2.0;
                 }
-                return new FastPerlinSampler(ps, xs, ys, zs, inf, ws);
+                return new FastPerlinSampler(pool, xs, ys, zs, inf, ws);
             } catch (Throwable ignored) { return FAILED; }
         }
         static double wf(double v) { return (v > -1.6777215E7 && v < 1.6777215E7) ? v : v - (double) Mth.lfloor(v / 3.3554432E7 + 0.5) * 3.3554432E7; }
+        public double sampleY0(double x, double z) {
+            double sum = 0.0; int[] p = pPool;
+            for (int i = 0; i < n; i++) {
+                double f = inf[i], d0 = wf(x * f) + xs[i], d2 = wf(z * f) + zs[i];
+                int ix = Mth.floor(d0), iz = Mth.floor(d2); double fx = d0 - ix, fz = d2 - iz;
+                sum += ws[i] * FastImprovedNoise.lerpAt(p, i << 9, ix & 255, yi0[i], iz & 255, fx, fy0[i], fz, FastImprovedNoise.ss(fx), sy0[i], FastImprovedNoise.ss(fz));
+            }
+            return sum;
+        }
         public double sample3(double x, double y, double z) {
-            if (n == 1) return w0 * FastImprovedNoise.sampleNoY(p0, wf(x * f0), wf(y * f0), wf(z * f0), x0, y0, z0);
-            double sum = 0.0;
-            for (int i = 0; i < n; i++) { double f = inf[i]; sum += ws[i] * FastImprovedNoise.sampleNoY(ps[i], wf(x * f), wf(y * f), wf(z * f), xs[i], ys[i], zs[i]); }
+            if (y == 0.0) return sampleY0(x, z);
+            double sum = 0.0; int[] p = pPool;
+            for (int i = 0; i < n; i++) {
+                double f = inf[i], d0 = wf(x * f) + xs[i], d1 = wf(y * f) + ys[i], d2 = wf(z * f) + zs[i];
+                int ix = Mth.floor(d0), iy = Mth.floor(d1), iz = Mth.floor(d2); double fx = d0 - ix, fy = d1 - iy, fz = d2 - iz;
+                sum += ws[i] * FastImprovedNoise.lerpAt(p, i << 9, ix & 255, iy & 255, iz & 255, fx, fy, fz, FastImprovedNoise.ss(fx), FastImprovedNoise.ss(fy), FastImprovedNoise.ss(fz));
+            }
             return sum;
         }
         public double sample6(double x, double y, double z, double yS, double yM, boolean fixY) {
             if (yS == 0.0 && !fixY) return sample3(x, y, z);
-            double sum = 0.0;
-            for (int i = 0; i < n; i++) { double f = inf[i]; sum += ws[i] * FastImprovedNoise.sample(ps[i], wf(x * f), fixY ? -ys[i] : wf(y * f), wf(z * f), xs[i], ys[i], zs[i], yS * f, yM * f); }
+            double sum = 0.0; int[] p = pPool;
+            for (int i = 0; i < n; i++) { double f = inf[i]; sum += ws[i] * FastImprovedNoise.sample(p, i << 9, wf(x * f), fixY ? -ys[i] : wf(y * f), wf(z * f), xs[i], ys[i], zs[i], yS * f, yM * f); }
             return sum;
         }
     }
@@ -198,9 +203,8 @@ public final class FoliosChunkConcorde4 {
                 return new FastNoiseSampler(null, F_V.getDouble(nn), a, b);
             } catch (Throwable ignored) { return new FastNoiseSampler(nn, 1.0, null, null); }
         }
-        public double sample(double x, double y, double z) {
-            return fb != null ? fb.getValue(x, y, z) : (p1.sample3(x, y, z) + p2.sample3(x * IF, y * IF, z * IF)) * fac;
-        }
+        public double sampleY0(double x, double z) { return fb != null ? fb.getValue(x, 0.0, z) : (p1.sampleY0(x, z) + p2.sampleY0(x * IF, z * IF)) * fac; }
+        public double sample(double x, double y, double z) { return fb != null ? fb.getValue(x, y, z) : (p1.sample3(x, y, z) + p2.sample3(x * IF, y * IF, z * IF)) * fac; }
     }
     /* =========================================================================
      * 2. PURITY, RECORD INFO & STRUCTURAL KEYS
@@ -887,6 +891,59 @@ public final class FoliosChunkConcorde4 {
         if (k == 1) return v < -0.5 ? 0.75 : (v < 0.0 ? 1.0 : (v < 0.5 ? 1.5 : 2.0));
         return v < -0.75 ? 0.5 : (v < -0.5 ? 0.75 : (v < 0.5 ? 1.0 : (v < 0.75 ? 2.0 : 3.0)));
     }
+    public interface ColumnCompiledDf extends DensityFunction {
+        boolean concorde$canColumn();
+        void concorde$evalColumn(double[] out, int lo, int hi, int bx, int yLo, int cellH, int bz);
+    }
+    public static final class MutCtx implements DensityFunction.FunctionContext {
+        public int x, y, z;
+        @Override public int blockX() { return x; }
+        @Override public int blockY() { return y; }
+        @Override public int blockZ() { return z; }
+    }
+    public static final class RegSlab {
+        public double[] r = new double[128]; public int[] st = new int[32]; public int g = 1;
+        public final MutCtx ctx = new MutCtx(); SlabFrame owner;
+        void ensure(int nr, int ns) {
+            if (r.length < nr) r = new double[Math.max(nr, r.length << 1)];
+            if (st.length < ns) st = new int[Math.max(ns, st.length << 1)];
+        }
+        public void release() { owner.depth--; }
+    }
+    static final class SlabFrame {
+        int depth; final RegSlab[] pool = new RegSlab[8];
+        RegSlab get(int nr, int ns) {
+            int d = depth++; RegSlab x = d < pool.length ? pool[d] : null;
+            if (x == null) { x = new RegSlab(); x.owner = this; if (d < pool.length) pool[d] = x; }
+            x.ensure(nr, ns); if (++x.g == 0) { Arrays.fill(x.st, 0); x.g = 1; }
+            return x;
+        }
+    }
+    private static final ThreadLocal<SlabFrame> TL_SLAB = ThreadLocal.withInitial(SlabFrame::new);
+    public static RegSlab acquireSlab(int nr, int ns) { return TL_SLAB.get().get(nr, ns); }
+    public static int bumpGen(RegSlab s) { if (++s.g == 0) { Arrays.fill(s.st, 0); s.g = 1; } return s.g; }
+
+    public static final class FlatSpline {
+        public final int coordReg; public final float[] locs, derivs, leafVals;
+        public final FlatSpline[] children; public final int[] childIdx;
+        FlatSpline(int cr, float[] l, float[] d, float[] lv, FlatSpline[] ch, int[] ci) {
+            coordReg = cr; locs = l; derivs = d; leafVals = lv; children = ch; childIdx = ci;
+        }
+        public float eval(double[] r) {
+            float c = (float) r[coordReg]; float[] l = locs; int n = l.length, last = n - 1, idx;
+            if (Float.isNaN(c)) idx = last;
+            else if (n <= 8) { int i = 0; while (i < n && c >= l[i]) i++; idx = i - 1; }
+            else { int lo = 0, hi = n; while (hi > lo) { int m = lo + ((hi - lo) >>> 1); if (c < l[m]) hi = m; else lo = m + 1; } idx = lo - 1; }
+            if (idx < 0) { float v = childIdx[0] >= 0 ? children[childIdx[0]].eval(r) : leafVals[0], d = derivs[0]; return d == 0.0F ? v : v + d * (c - l[0]); }
+            if (idx == last) { float v = childIdx[last] >= 0 ? children[childIdx[last]].eval(r) : leafVals[last], d = derivs[last]; return d == 0.0F ? v : v + d * (c - l[last]); }
+            float x0 = l[idx], x1 = l[idx + 1], dx = x1 - x0;
+            float v0 = childIdx[idx] >= 0 ? children[childIdx[idx]].eval(r) : leafVals[idx];
+            if (dx == 0.0F) return v0;
+            float v1 = childIdx[idx + 1] >= 0 ? children[childIdx[idx + 1]].eval(r) : leafVals[idx + 1];
+            float t = (c - x0) / dx, a = derivs[idx] * dx - (v1 - v0), b = -derivs[idx + 1] * dx + (v1 - v0);
+            return Mth.lerp(t, v0, v1) + t * (1.0F - t) * Mth.lerp(t, a, b);
+        }
+    }
     public static DensityFunction compiledMapAll(CompiledDfHandle self, DensityFunction.Visitor visitor) {
         DensityFunction[] oldDeps = self.concorde$deps();
         if (oldDeps == null || oldDeps.length == 0) {
@@ -904,660 +961,275 @@ public final class FoliosChunkConcorde4 {
     }
 
     private static final class DfCompiler implements Opcodes {
-        private static final int MAX_ISLAND_NODES = 64;
-        private static final String PKG_INTERNAL = "com/folios/folioschunkconcorde";
-        private static final String DF_INTERNAL = "net/minecraft/world/level/levelgen/DensityFunction";
-        private static final String DF_DESC = "L" + DF_INTERNAL + ";";
-        private static final String CTX_INTERNAL = DF_INTERNAL + "$FunctionContext";
-        private static final String CTX_DESC = "L" + CTX_INTERNAL + ";";
-        private static final String CP_INTERNAL = DF_INTERNAL + "$ContextProvider";
-        private static final String CP_DESC = "L" + CP_INTERNAL + ";";
-        private static final String VIS_INTERNAL = DF_INTERNAL + "$Visitor";
-        private static final String VIS_DESC = "L" + VIS_INTERNAL + ";";
-        private static final String HANDLE_INTERNAL = PKG_INTERNAL + "/FoliosChunkConcorde4$CompiledDfHandle";
-        private static final String SAMPLER_INTERNAL = PKG_INTERNAL + "/FoliosChunkConcorde4$FastNoiseSampler";
-        private static final String SAMPLER_DESC = "L" + SAMPLER_INTERNAL + ";";
-        private static final String CONC4_INTERNAL = PKG_INTERNAL + "/FoliosChunkConcorde4";
-
-        private static final AtomicInteger CLASS_SEQ = new AtomicInteger(1);
-
-        private static boolean isCompilableOp(DensityFunction n) {
-            if (n == null) return false;
-            Class<?> cls = n.getClass();
-            if (!cls.getName().startsWith("net.minecraft.")) return false;
-            String sn = cls.getSimpleName();
-            RecordInfo ri = RECORD_INFO.get(cls); if (ri == null) return false;
-            if (sn.equals("HolderHolder")) {
-                try { return ri.accessors.length == 1 && ri.accessors[0].invoke(n) instanceof Holder<?> h && h.isBound() && h.value() instanceof DensityFunction; }
-                catch (Throwable t) { return false; }
+        static final int MAX_NODES=160,SEG_SIZE=20,DX=1,DY=2,DZ=4,DDEP=8;
+        static final int O_CONST=0,O_YGR=1,O_CLM=2,O_MAP=3,O_MA=4,O_AP2=5,O_RNG=6,O_NOI=7,O_SHN=8,O_SA=9,O_SB=10,O_SH=11,O_WRD=12,O_SPL=13,O_DEP=14,O_FLT=15;
+        static final String PKG="com/folios/folioschunkconcorde",C4=PKG+"/FoliosChunkConcorde4";
+        static final String DF="net/minecraft/world/level/levelgen/DensityFunction",DFD="L"+DF+";";
+        static final String CTX=DF+"$FunctionContext",CTXD="L"+CTX+";",CP=DF+"$ContextProvider",CPD="L"+CP+";";
+        static final String VIS=DF+"$Visitor",VISD="L"+VIS+";",SPC=DF+"$SinglePointContext";
+        static final String HDL=C4+"$CompiledDfHandle",COL=C4+"$ColumnCompiledDf";
+        static final String SMP=C4+"$FastNoiseSampler",SMPD="L"+SMP+";";
+        static final String SPL=C4+"$FlatSpline",SPLD="L"+SPL+";",SLB=C4+"$RegSlab",SLBD="L"+SLB+";";
+        static final String MUT=C4+"$MutCtx",MUTD="L"+MUT+";";
+        static final AtomicInteger SEQ = new AtomicInteger(1);
+        static final class Ir {
+            final int id, op; int aux, mask, li=-1, c0=-1, c1=-1, c2=-1;
+            double k0, k1; boolean uncond, lazy, inReach; int[] ex;
+            Ir(int id, int op) { this.id = id; this.op = op; }
+        }
+        static final class Build {
+            final List<Ir> nodes=new ArrayList<>(32); final IdentityHashMap<DensityFunction,Ir> memo=new IdentityHashMap<>(32);
+            final List<DensityFunction> deps=new ArrayList<>(8), flats=new ArrayList<>(4);
+            final IdentityHashMap<DensityFunction,Integer> depI=new IdentityHashMap<>(8);
+            final List<FastNoiseSampler> noises=new ArrayList<>(8); final IdentityHashMap<NormalNoise,Integer> noiI=new IdentityHashMap<>(8);
+            final List<FlatSpline> splines=new ArrayList<>(4);
+            final IdentityHashMap<NormalNoise,FastNoiseSampler> nc; final Set<DensityFunction> pure;
+            final IdentityHashMap<DensityFunction,DensityFunction> cm; final int[] cc; final int baseD; boolean colSafe=true;
+            Build(Set<DensityFunction> p,IdentityHashMap<DensityFunction,DensityFunction> cm,IdentityHashMap<NormalNoise,FastNoiseSampler> nc,int[] cc,int bd){pure=p;this.cm=cm;this.nc=nc;this.cc=cc;baseD=bd;}
+            Ir mk(int op){Ir n=new Ir(nodes.size(),op);nodes.add(n);return n;}
+            int addN(NormalNoise nn){Integer k=noiI.get(nn);if(k!=null)return k;int i=noises.size();noiI.put(nn,i);noises.add(nc.computeIfAbsent(nn,FastNoiseSampler::of));return i;}
+            Ir dep(DensityFunction d){
+                if(d.getClass().getSimpleName().equals("Marker")) colSafe=false;
+                Integer k=depI.get(d); if(k!=null){Ir n=mk(O_DEP);n.aux=k;n.mask=DDEP|7;return n;}
+                int idx=deps.size(); deps.add(compileRoot(d,pure,cm,nc,cc,baseD+1)); depI.put(d,idx);
+                Ir n=mk(O_DEP); n.aux=idx; n.mask=DDEP|7; return n;
             }
-            if (sn.equals("ShiftA") || sn.equals("ShiftB") || sn.equals("Shift")) {
-                try { return ri.accessors.length == 1 && ri.accessors[0].invoke(n) instanceof DensityFunction.NoiseHolder nh && nh.noise() != null; }
-                catch (Throwable t) { return false; }
-            }
-            if (sn.equals("WeirdScaledSampler")) return resolveWeird(n, ri) != null;
-            return sn.equals("Constant") || sn.equals("YClampedGradient") || sn.equals("Clamp")
-                    || sn.equals("Mapped") || sn.equals("Ap2") || sn.equals("MulOrAdd")
-                    || sn.equals("RangeChoice") || sn.equals("Noise") || sn.equals("ShiftedNoise");
+__DF_LOW__
         }
-
-        private record Weird(int kind, DensityFunction in, NormalNoise nn) {}
-        private static Weird resolveWeird(DensityFunction n, RecordInfo info) {
-            try {
-                int k = -1; DensityFunction in = null; DensityFunction.NoiseHolder nh = null;
-                for (int i = 0; i < info.components.length; i++) {
-                    Class<?> ct = info.components[i].getType(); Object v = info.accessors[i].invoke(n);
-                    if (DensityFunction.class.isAssignableFrom(ct)) in = (DensityFunction) v;
-                    else if (ct == DensityFunction.NoiseHolder.class) nh = (DensityFunction.NoiseHolder) v;
-                    else if (ct.isEnum()) { String e = String.valueOf(v); k = e.equals("TYPE1") ? 1 : (e.equals("TYPE2") ? 2 : -1); }
-                }
-                return (k > 0 && in != null && nh != null && nh.noise() != null) ? new Weird(k, in, nh.noise()) : null;
-            } catch (Throwable t) { return null; }
-        }
-        private static boolean isSimpleConst(DensityFunction n) {
-            String sn = n.getClass().getSimpleName();
-            return sn.equals("Constant") || sn.equals("YClampedGradient");
-        }
-
-        static DensityFunction compileRoot(DensityFunction node,
-                                           Set<DensityFunction> pureSet,
-                                           IdentityHashMap<DensityFunction, DensityFunction> memo,
-                                           IdentityHashMap<NormalNoise, FastNoiseSampler> noiseCache,
-                                           int[] compCount, int depth) {
+        static DensityFunction compileRoot(DensityFunction node, Set<DensityFunction> pure, IdentityHashMap<DensityFunction,DensityFunction> memo, IdentityHashMap<NormalNoise,FastNoiseSampler> nc, int[] cc, int depth) {
             if (node == null || depth > MAX_DAG_DEPTH) return node;
-            DensityFunction cached = memo.get(node);
-            if (cached != null) return cached;
-
-            if (!isCompilableOp(node)) {
-                DensityFunction out = compileNonIslandChildren(node, pureSet, memo, noiseCache, compCount, depth);
-                memo.put(node, out);
-                if (out != node) memo.put(out, out);
-                return out;
+            DensityFunction hit = memo.get(node); if (hit != null) return hit;
+            Build b = new Build(pure, memo, nc, cc, depth);
+            Ir root = b.lower(node, 0);
+            if (root == null || (b.nodes.size() < 2 && root.op != O_SPL && b.noises.isEmpty())) { memo.put(node, node); return node; }
+            boolean[] vis = new boolean[b.nodes.size()]; markUncond(b.nodes, root, vis);
+            markReach(b.nodes, root, new boolean[b.nodes.size()]);
+            int lc = 0; List<Ir> u2 = new ArrayList<>(), u3 = new ArrayList<>(), lzs = new ArrayList<>();
+            for (Ir n : b.nodes) {
+                if (!n.inReach) continue;
+                if (n.op == O_CONST) continue;
+                if (n.uncond) { if ((n.mask & (DY | DDEP)) == 0) u2.add(n); else u3.add(n); }
+                else { n.lazy = true; n.li = lc++; lzs.add(n); }
             }
-
-            IdentityHashMap<DensityFunction, Integer> refCounts = new IdentityHashMap<>(32);
-            IdentityHashMap<DensityFunction, Integer> uncondCounts = new IdentityHashMap<>(32);
-            List<DensityFunction> depsList = new ArrayList<>(8);
-            IdentityHashMap<DensityFunction, Integer> depIdx = new IdentityHashMap<>(8);
-            List<FastNoiseSampler> noiseList = new ArrayList<>(8);
-            IdentityHashMap<NormalNoise, Integer> noiseIdx = new IdentityHashMap<>(8);
-            boolean[] usesCoords = new boolean[1];
-            int[] nodeCounter = new int[1];
-
-            scanIsland(node, true, refCounts, uncondCounts, depsList, depIdx, noiseList, noiseIdx,
-                    usesCoords, nodeCounter, pureSet, memo, noiseCache, compCount, depth);
-
-            if (nodeCounter[0] < (!noiseList.isEmpty() ? 2 : 3)) {
-                DensityFunction out = compileNonIslandChildren(node, pureSet, memo, noiseCache, compCount, depth);
-                memo.put(node, out);
-                return out;
-            }
-
             try {
-                DensityFunction compiled = emitHiddenClass(
-                        node, refCounts, uncondCounts, depsList, depIdx, noiseList, noiseIdx, usesCoords[0]);
-                if (depsList.isEmpty()) {
-                    pureSet.add(compiled);
+                DensityFunction comp = emit(node, b, root, u2, u3, lzs, lc);
+                if (!verify(node, comp, b.colSafe)) {
+                    if (WARN_COUNT.getAndIncrement() < 8) FoliosChunkConcorde1.LOG.warn("[Concorde v2] DF self-test failed for {}, using AST.", node.getClass().getSimpleName());
+                    memo.put(node, node); return node;
                 }
-                compCount[0]++;
-                memo.put(node, compiled);
-                memo.put(compiled, compiled);
-                return compiled;
+                if (b.deps.isEmpty() && b.flats.isEmpty()) pure.add(comp);
+                cc[0]++; memo.put(node, comp); memo.put(comp, comp); return comp;
             } catch (Throwable t) {
-                if (WARN_COUNT.getAndIncrement() < 8) {
-                    FoliosChunkConcorde1.LOG.warn("[Concorde v8] Hidden-class emit fallback for {}: {}",
-                            node.getClass().getSimpleName(), t.toString());
-                }
-                DensityFunction out = compileNonIslandChildren(node, pureSet, memo, noiseCache, compCount, depth);
-                memo.put(node, out);
-                if (out != node) memo.put(out, out);
-                return out;
+                if (WARN_COUNT.getAndIncrement() < 8) FoliosChunkConcorde1.LOG.warn("[Concorde v2] DF emit fallback for {}: {}", node.getClass().getSimpleName(), t.toString());
+                memo.put(node, node); return node;
             }
         }
-
-        @SuppressWarnings({"unchecked", "rawtypes"})
-        private static <C, I extends ToFloatFunction<C>> CubicSpline<C, I> compileSplineTyped(
-                CubicSpline<C, I> cs, Set<DensityFunction> pureSet,
-                IdentityHashMap<DensityFunction, DensityFunction> memo,
-                IdentityHashMap<NormalNoise, FastNoiseSampler> noiseCache,
-                int[] compCount, int depth) {
-            return cs.mapAll((CubicSpline.CoordinateVisitor<I>) coord -> {
-                RecordInfo ci = RECORD_INFO.get(coord.getClass());
-                if (ci != null && ci.ctor != null && ci.accessors.length == 1) {
-                    try {
-                        Object rawH = ci.accessors[0].invoke(coord);
-                        if (rawH instanceof Holder<?> h && h.kind() == Holder.Kind.DIRECT && h.isBound()
-                                && h.value() instanceof DensityFunction child) {
-                            DensityFunction comp = compileRoot(child, pureSet, memo, noiseCache, compCount, depth + 1);
-                            if (comp != child) {
-                                return (I) ci.ctor.newInstance(Holder.direct(comp));
-                            }
-                        }
-                    } catch (Throwable ignored) { }
-                }
-                return coord;
-            });
-        }
-
-        @SuppressWarnings({"unchecked", "rawtypes"})
-        private static DensityFunction compileNonIslandChildren(DensityFunction node,
-                                                                Set<DensityFunction> pureSet,
-                                                                IdentityHashMap<DensityFunction, DensityFunction> memo,
-                                                                IdentityHashMap<NormalNoise, FastNoiseSampler> noiseCache,
-                                                                int[] compCount, int depth) {
-            Class<?> cls = node.getClass();
-            String fqn = cls.getName();
-            if (fqn.startsWith("net.minecraft.") && cls.getSimpleName().equals("Spline")) {
-                RecordInfo info = RECORD_INFO.get(cls);
-                if (info == null || info.ctor == null) return node;
-                try {
-                    CubicSpline<?, ?> cs = (CubicSpline<?, ?>) info.accessors[0].invoke(node);
-                    CubicSpline<?, ?> rebuiltCs = compileSplineTyped((CubicSpline) cs, pureSet, memo, noiseCache, compCount, depth);
-                    if (rebuiltCs != cs) return (DensityFunction) info.ctor.newInstance(rebuiltCs);
-                } catch (Throwable ignored) { }
-                return node;
-            }
-
-            RecordInfo rec = RECORD_INFO.get(cls);
-            if (rec != null && rec.ctor != null) {
-                Object[] args = new Object[rec.accessors.length];
-                boolean chg = false;
-                for (int i = 0; i < rec.accessors.length; i++) {
-                    try {
-                        Object v = rec.accessors[i].invoke(node);
-                        if (v instanceof DensityFunction child) {
-                            DensityFunction c = compileRoot(child, pureSet, memo, noiseCache, compCount, depth + 1);
-                            if (c != child) chg = true;
-                            args[i] = c;
-                        } else if (v instanceof Holder<?> h && h.isBound() && h.value() instanceof DensityFunction child) {
-                            boolean isHH = fqn.equals("net.minecraft.world.level.levelgen.DensityFunctions$HolderHolder");
-                            DensityFunction c = compileRoot(child, pureSet, memo, noiseCache, compCount, depth + 1);
-                            if (c != child && (isHH || h.kind() == Holder.Kind.DIRECT)) {
-                                chg = true;
-                                args[i] = Holder.direct(c);
-                            } else {
-                                args[i] = v;
-                            }
-                        } else {
-                            args[i] = v;
-                        }
-                    } catch (Throwable ignored) {
-                        return node;
-                    }
-                }
-                if (chg) {
-                    try { return (DensityFunction) rec.ctor.newInstance(args); }
-                    catch (Throwable ignored) { }
-                }
-            }
-            return node;
-        }
-
-        private static void addDep(DensityFunction child, List<DensityFunction> depsList,
-                                   IdentityHashMap<DensityFunction, Integer> depIdx,
-                                   Set<DensityFunction> pureSet,
-                                   IdentityHashMap<DensityFunction, DensityFunction> memo,
-                                   IdentityHashMap<NormalNoise, FastNoiseSampler> noiseCache,
-                                   int[] compCount, int depth) {
-            if (!depIdx.containsKey(child)) {
-                DensityFunction compiledChild = compileRoot(child, pureSet, memo, noiseCache, compCount, depth + 1);
-                int idx = depsList.size();
-                depsList.add(compiledChild);
-                depIdx.put(child, idx);
+        static void markUncond(List<Ir> all, Ir n, boolean[] v) {
+            if (n == null || v[n.id]) return; v[n.id] = true; n.uncond = true;
+            switch (n.op) {
+                case O_CLM,O_MAP,O_MA,O_WRD,O_RNG -> markUncond(all, all.get(n.c0), v);
+                case O_AP2 -> { markUncond(all, all.get(n.c0), v); if (n.aux != 1) markUncond(all, all.get(n.c1), v); }
+                case O_SHN -> { markUncond(all, all.get(n.c0), v); markUncond(all, all.get(n.c1), v); markUncond(all, all.get(n.c2), v); }
+                case O_SPL -> { for (int u : n.ex) markUncond(all, all.get(u), v); }
             }
         }
-
-        private static void scanIsland(DensityFunction n, boolean uncond,
-                                       IdentityHashMap<DensityFunction, Integer> refCounts,
-                                       IdentityHashMap<DensityFunction, Integer> uncondCounts,
-                                       List<DensityFunction> depsList,
-                                       IdentityHashMap<DensityFunction, Integer> depIdx,
-                                       List<FastNoiseSampler> noiseList,
-                                       IdentityHashMap<NormalNoise, Integer> noiseIdx,
-                                       boolean[] usesCoords, int[] nodeCounter,
-                                       Set<DensityFunction> pureSet,
-                                       IdentityHashMap<DensityFunction, DensityFunction> memo,
-                                       IdentityHashMap<NormalNoise, FastNoiseSampler> noiseCache,
-                                       int[] compCount, int depth) {
-            if (depIdx.containsKey(n)) return;
-            int rc = refCounts.getOrDefault(n, 0);
-            if (rc > 0) { refCounts.put(n, rc + 1); if (uncond) uncondCounts.put(n, uncondCounts.getOrDefault(n, 0) + 1); return; }
-            if (!isCompilableOp(n) || (!isSimpleConst(n) && nodeCounter[0] >= MAX_ISLAND_NODES)) { addDep(n, depsList, depIdx, pureSet, memo, noiseCache, compCount, depth); return; }
-            refCounts.put(n, 1);
-            if (uncond) uncondCounts.put(n, uncondCounts.getOrDefault(n, 0) + 1);
-
-            nodeCounter[0]++;
-            String sn = n.getClass().getSimpleName();
-            RecordInfo info = RECORD_INFO.get(n.getClass());
-            try {
-                switch (sn) {
-                    case "YClampedGradient" -> usesCoords[0] = true;
-                    case "HolderHolder" -> scanIsland((DensityFunction) ((Holder<?>) info.accessors[0].invoke(n)).value(), uncond, refCounts, uncondCounts, depsList, depIdx, noiseList, noiseIdx, usesCoords, nodeCounter, pureSet, memo, noiseCache, compCount, depth);
-                    case "ShiftA", "ShiftB", "Shift" -> {
-                        usesCoords[0] = true; DensityFunction.NoiseHolder nh = (DensityFunction.NoiseHolder) info.accessors[0].invoke(n);
-                        if (!noiseIdx.containsKey(nh.noise())) { noiseIdx.put(nh.noise(), noiseList.size()); noiseList.add(noiseCache.computeIfAbsent(nh.noise(), FastNoiseSampler::of)); }
-                    }
-                    case "WeirdScaledSampler" -> {
-                        Weird w = resolveWeird(n, info); if (w == null) { refCounts.remove(n); nodeCounter[0]--; addDep(n, depsList, depIdx, pureSet, memo, noiseCache, compCount, depth); return; }
-                        usesCoords[0] = true; if (!noiseIdx.containsKey(w.nn())) { noiseIdx.put(w.nn(), noiseList.size()); noiseList.add(noiseCache.computeIfAbsent(w.nn(), FastNoiseSampler::of)); }
-                        scanIsland(w.in(), uncond, refCounts, uncondCounts, depsList, depIdx, noiseList, noiseIdx, usesCoords, nodeCounter, pureSet, memo, noiseCache, compCount, depth);
-                    }
-                    case "Noise" -> {
-                        usesCoords[0] = true;
-                        DensityFunction.NoiseHolder nh = (DensityFunction.NoiseHolder) info.accessors[0].invoke(n);
-                        if (nh.noise() == null) {
-                            refCounts.remove(n);
-                            nodeCounter[0]--;
-                            addDep(n, depsList, depIdx, pureSet, memo, noiseCache, compCount, depth);
-                            return;
-                        }
-                        if (!noiseIdx.containsKey(nh.noise())) {
-                            noiseIdx.put(nh.noise(), noiseList.size());
-                            noiseList.add(noiseCache.computeIfAbsent(nh.noise(), FastNoiseSampler::of));
-                        }
-                    }
-                    case "ShiftedNoise" -> {
-                        usesCoords[0] = true;
-                        DensityFunction.NoiseHolder nh = (DensityFunction.NoiseHolder) info.accessors[5].invoke(n);
-                        if (nh.noise() == null) {
-                            refCounts.remove(n);
-                            nodeCounter[0]--;
-                            addDep(n, depsList, depIdx, pureSet, memo, noiseCache, compCount, depth);
-                            return;
-                        }
-                        if (!noiseIdx.containsKey(nh.noise())) {
-                            noiseIdx.put(nh.noise(), noiseList.size());
-                            noiseList.add(noiseCache.computeIfAbsent(nh.noise(), FastNoiseSampler::of));
-                        }
-                        for (int i = 0; i < 3; i++) {
-                            DensityFunction ch = (DensityFunction) info.accessors[i].invoke(n);
-                            scanIsland(ch, uncond, refCounts, uncondCounts, depsList, depIdx, noiseList, noiseIdx,
-                                    usesCoords, nodeCounter, pureSet, memo, noiseCache, compCount, depth);
-                        }
-                    }
-                    case "Clamp", "Mapped", "MulOrAdd" -> {
-                        int dfIdx = (sn.equals("Clamp")) ? 0 : 1;
-                        DensityFunction ch = (DensityFunction) info.accessors[dfIdx].invoke(n);
-                        scanIsland(ch, uncond, refCounts, uncondCounts, depsList, depIdx, noiseList, noiseIdx,
-                                usesCoords, nodeCounter, pureSet, memo, noiseCache, compCount, depth);
-                    }
-                    case "Ap2" -> {
-                        String type = String.valueOf(info.accessors[0].invoke(n));
-                        DensityFunction a = (DensityFunction) info.accessors[1].invoke(n);
-                        DensityFunction b = (DensityFunction) info.accessors[2].invoke(n);
-                        scanIsland(a, uncond, refCounts, uncondCounts, depsList, depIdx, noiseList, noiseIdx,
-                                usesCoords, nodeCounter, pureSet, memo, noiseCache, compCount, depth);
-                        scanIsland(b, uncond && !type.equals("MUL"), refCounts, uncondCounts, depsList, depIdx, noiseList, noiseIdx,
-                                usesCoords, nodeCounter, pureSet, memo, noiseCache, compCount, depth);
-                    }
-                    case "RangeChoice" -> {
-                        DensityFunction in = (DensityFunction) info.accessors[0].invoke(n);
-                        DensityFunction whenIn = (DensityFunction) info.accessors[3].invoke(n);
-                        DensityFunction whenOut = (DensityFunction) info.accessors[4].invoke(n);
-                        scanIsland(in, uncond, refCounts, uncondCounts, depsList, depIdx, noiseList, noiseIdx,
-                                usesCoords, nodeCounter, pureSet, memo, noiseCache, compCount, depth);
-                        scanIsland(whenIn, false, refCounts, uncondCounts, depsList, depIdx, noiseList, noiseIdx,
-                                usesCoords, nodeCounter, pureSet, memo, noiseCache, compCount, depth);
-                        scanIsland(whenOut, false, refCounts, uncondCounts, depsList, depIdx, noiseList, noiseIdx,
-                                usesCoords, nodeCounter, pureSet, memo, noiseCache, compCount, depth);
-                    }
-                }
-            } catch (Throwable t) {
-                refCounts.remove(n);
-                nodeCounter[0]--;
-                addDep(n, depsList, depIdx, pureSet, memo, noiseCache, compCount, depth);
+        static void markReach(List<Ir> all, Ir n, boolean[] v) {
+            if (n == null || v[n.id]) return; v[n.id] = true; n.inReach = true;
+            switch (n.op) {
+                case O_CLM,O_MAP,O_MA,O_WRD -> markReach(all, all.get(n.c0), v);
+                case O_AP2 -> { markReach(all, all.get(n.c0), v); markReach(all, all.get(n.c1), v); }
+                case O_RNG,O_SHN -> { markReach(all, all.get(n.c0), v); markReach(all, all.get(n.c1), v); markReach(all, all.get(n.c2), v); }
+                case O_SPL -> { for (int u : n.ex) markReach(all, all.get(u), v); }
             }
         }
-
-        private static DensityFunction emitHiddenClass(
-                DensityFunction root,
-                IdentityHashMap<DensityFunction, Integer> refCounts,
-                IdentityHashMap<DensityFunction, Integer> uncondCounts,
-                List<DensityFunction> depsList,
-                IdentityHashMap<DensityFunction, Integer> depIdx,
-                List<FastNoiseSampler> noiseList,
-                IdentityHashMap<NormalNoise, Integer> noiseIdx,
-                boolean usesCoords) throws Throwable {
-
-            String clsName = PKG_INTERNAL + "/ConcordeDf$" + CLASS_SEQ.getAndIncrement();
+        static boolean verify(DensityFunction van, DensityFunction cmp, boolean colSafe) {
+            long seed = 0x9E3779B97F4A7C15L;
+            for (int i = 0; i < 32; i++) {
+                int x = i < 4 ? (i == 0 ? 0 : (i == 1 ? 15 : (i == 2 ? -16 : 15000))) : (int)((seed = FoliosChunkConcorde1.mix64(seed + i)) % 20000);
+                int y = i < 4 ? (i * 64 - 64) : ((int)((seed = FoliosChunkConcorde1.mix64(seed)) & 255) - 64);
+                int z = i < 4 ? (i == 0 ? 0 : -15000) : (int)((seed = FoliosChunkConcorde1.mix64(seed)) % 20000);
+                var ctx = new DensityFunction.SinglePointContext(x, y, z);
+                double a = van.compute(ctx), b = cmp.compute(ctx);
+                if (Double.isNaN(a) != Double.isNaN(b) || (!Double.isNaN(a) && Math.abs(a - b) > 1e-9 * Math.max(1.0, Math.abs(a)))) return false;
+            }
+            if (colSafe && cmp instanceof ColumnCompiledDf col) {
+                double[] out = new double[16]; col.concorde$evalColumn(out, 0, 15, -64, -64, 8, 128);
+                for (int i = 0; i < 16; i++) {
+                    double a = van.compute(new DensityFunction.SinglePointContext(-64, -64 + i * 8, 128));
+                    if (Double.isNaN(a) != Double.isNaN(out[i]) || (!Double.isNaN(a) && Math.abs(a - out[i]) > 1e-9 * Math.max(1.0, Math.abs(a)))) return false;
+                }
+            }
+            return true;
+        }
+        static DensityFunction emit(DensityFunction rootDf, Build b, Ir root, List<Ir> u2, List<Ir> u3, List<Ir> lzs, int lc) throws Throwable {
+            String cn = PKG + "/ConcordeDf$" + SEQ.getAndIncrement(), sSig = "(L"+cn+";"+CTXD+"III[D[II)V", lSig = "(L"+cn+";"+CTXD+"III[D[II)D";
             ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS) {
-                @Override
-                protected String getCommonSuperClass(String type1, String type2) {
+                @Override protected String getCommonSuperClass(String t1, String t2) {
                     try {
                         ClassLoader cl = FoliosChunkConcorde4.class.getClassLoader();
-                        Class<?> c = Class.forName(type1.replace('/', '.'), false, cl);
-                        Class<?> d = Class.forName(type2.replace('/', '.'), false, cl);
-                        if (c.isAssignableFrom(d)) return type1;
-                        if (d.isAssignableFrom(c)) return type2;
+                        Class<?> c = Class.forName(t1.replace('/', '.'), false, cl), d = Class.forName(t2.replace('/', '.'), false, cl);
+                        if (c.isAssignableFrom(d)) return t1; if (d.isAssignableFrom(c)) return t2;
                         if (c.isInterface() || d.isInterface()) return "java/lang/Object";
                         do { c = c.getSuperclass(); } while (c != null && !c.isAssignableFrom(d));
                         return c == null ? "java/lang/Object" : c.getName().replace('.', '/');
-                    } catch (Throwable ignored) {
-                        return "java/lang/Object";
-                    }
+                    } catch (Throwable ig) { return "java/lang/Object"; }
                 }
             };
-
-            cw.visit(V21, ACC_PUBLIC | ACC_FINAL | ACC_SUPER, clsName, null, "java/lang/Object",
-                    new String[]{DF_INTERNAL, HANDLE_INTERNAL});
-
-            cw.visitField(ACC_PRIVATE | ACC_FINAL, "template", DF_DESC, null, null).visitEnd();
-            cw.visitField(ACC_PRIVATE | ACC_FINAL, "deps", "[" + DF_DESC, null, null).visitEnd();
-            cw.visitField(ACC_PRIVATE | ACC_FINAL, "noises", "[" + SAMPLER_DESC, null, null).visitEnd();
-
-            MethodVisitor mv = cw.visitMethod(ACC_PUBLIC, "<init>",
-                    "(" + DF_DESC + "[" + DF_DESC + "[" + SAMPLER_DESC + ")V", null, null);
-            mv.visitCode();
-            mv.visitVarInsn(ALOAD, 0);
-            mv.visitMethodInsn(INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
-            mv.visitVarInsn(ALOAD, 0); mv.visitVarInsn(ALOAD, 1); mv.visitFieldInsn(PUTFIELD, clsName, "template", DF_DESC);
-            mv.visitVarInsn(ALOAD, 0); mv.visitVarInsn(ALOAD, 2); mv.visitFieldInsn(PUTFIELD, clsName, "deps", "[" + DF_DESC);
-            mv.visitVarInsn(ALOAD, 0); mv.visitVarInsn(ALOAD, 3); mv.visitFieldInsn(PUTFIELD, clsName, "noises", "[" + SAMPLER_DESC);
-            mv.visitInsn(RETURN);
-            mv.visitMaxs(0, 0);
-            mv.visitEnd();
-
-            mv = cw.visitMethod(ACC_PUBLIC, "concorde$deps", "()[" + DF_DESC, null, null);
-            mv.visitCode();
-            mv.visitVarInsn(ALOAD, 0);
-            mv.visitFieldInsn(GETFIELD, clsName, "deps", "[" + DF_DESC);
-            mv.visitInsn(ARETURN);
-            mv.visitMaxs(0, 0);
-            mv.visitEnd();
-
-            mv = cw.visitMethod(ACC_PUBLIC, "concorde$withDeps", "([" + DF_DESC + ")" + DF_DESC, null, null);
-            mv.visitCode();
-            mv.visitTypeInsn(NEW, clsName);
-            mv.visitInsn(DUP);
-            mv.visitVarInsn(ALOAD, 0); mv.visitFieldInsn(GETFIELD, clsName, "template", DF_DESC);
-            mv.visitVarInsn(ALOAD, 1);
-            mv.visitVarInsn(ALOAD, 0); mv.visitFieldInsn(GETFIELD, clsName, "noises", "[" + SAMPLER_DESC);
-            mv.visitMethodInsn(INVOKESPECIAL, clsName, "<init>",
-                    "(" + DF_DESC + "[" + DF_DESC + "[" + SAMPLER_DESC + ")V", false);
-            mv.visitInsn(ARETURN);
-            mv.visitMaxs(0, 0);
-            mv.visitEnd();
-
-            mv = cw.visitMethod(ACC_PUBLIC, "fillArray", "([D" + CP_DESC + ")V", null, null);
-            mv.visitCode();
-            mv.visitVarInsn(ALOAD, 2);
-            mv.visitVarInsn(ALOAD, 1);
-            mv.visitVarInsn(ALOAD, 0);
-            mv.visitMethodInsn(INVOKEINTERFACE, CP_INTERNAL, "fillAllDirectly", "([D" + DF_DESC + ")V", true);
-            mv.visitInsn(RETURN);
-            mv.visitMaxs(0, 0);
-            mv.visitEnd();
-
-            mv = cw.visitMethod(ACC_PUBLIC, "mapAll", "(" + VIS_DESC + ")" + DF_DESC, null, null);
-            mv.visitCode();
-            mv.visitVarInsn(ALOAD, 0);
-            mv.visitVarInsn(ALOAD, 1);
-            mv.visitMethodInsn(INVOKESTATIC, CONC4_INTERNAL, "compiledMapAll",
-                    "(L" + HANDLE_INTERNAL + ";" + VIS_DESC + ")" + DF_DESC, false);
-            mv.visitInsn(ARETURN);
-            mv.visitMaxs(0, 0);
-            mv.visitEnd();
-
-            double minV = root.minValue();
-            double maxV = root.maxValue();
-            mv = cw.visitMethod(ACC_PUBLIC, "minValue", "()D", null, null);
-            mv.visitCode(); mv.visitLdcInsn(minV); mv.visitInsn(DRETURN); mv.visitMaxs(0, 0); mv.visitEnd();
-
-            mv = cw.visitMethod(ACC_PUBLIC, "maxValue", "()D", null, null);
-            mv.visitCode(); mv.visitLdcInsn(maxV); mv.visitInsn(DRETURN); mv.visitMaxs(0, 0); mv.visitEnd();
-
-            mv = cw.visitMethod(ACC_PUBLIC, "codec", "()Lnet/minecraft/util/KeyDispatchDataCodec;", null, null);
-            mv.visitCode();
-            mv.visitVarInsn(ALOAD, 0);
-            mv.visitFieldInsn(GETFIELD, clsName, "template", DF_DESC);
-            mv.visitMethodInsn(INVOKEINTERFACE, DF_INTERNAL, "codec",
-                    "()Lnet/minecraft/util/KeyDispatchDataCodec;", true);
-            mv.visitInsn(ARETURN);
-            mv.visitMaxs(0, 0);
-            mv.visitEnd();
-
-            mv = cw.visitMethod(ACC_PUBLIC, "compute", "(" + CTX_DESC + ")D", null, null);
-            mv.visitCode();
-            int nextSlot = 2;
-            if (usesCoords) {
-                mv.visitVarInsn(ALOAD, 1); mv.visitMethodInsn(INVOKEINTERFACE, CTX_INTERNAL, "blockX", "()I", true); mv.visitVarInsn(ISTORE, 2);
-                mv.visitVarInsn(ALOAD, 1); mv.visitMethodInsn(INVOKEINTERFACE, CTX_INTERNAL, "blockY", "()I", true); mv.visitVarInsn(ISTORE, 3);
-                mv.visitVarInsn(ALOAD, 1); mv.visitMethodInsn(INVOKEINTERFACE, CTX_INTERNAL, "blockZ", "()I", true); mv.visitVarInsn(ISTORE, 4);
-                nextSlot = 5;
+            cw.visit(V21, ACC_PUBLIC | ACC_FINAL | ACC_SUPER, cn, null, "java/lang/Object", new String[]{DF, HDL, COL});
+            cw.visitField(ACC_PRIVATE|ACC_FINAL,"template",DFD,null,null).visitEnd();
+            cw.visitField(ACC_PRIVATE|ACC_FINAL,"deps","["+DFD,null,null).visitEnd();
+            cw.visitField(ACC_PRIVATE|ACC_FINAL,"noises","["+SMPD,null,null).visitEnd();
+            cw.visitField(ACC_PRIVATE|ACC_FINAL,"splines","["+SPLD,null,null).visitEnd();
+            cw.visitField(ACC_PRIVATE|ACC_FINAL,"flats","["+DFD,null,null).visitEnd();
+            MethodVisitor mv = cw.visitMethod(ACC_PUBLIC,"<init>","("+DFD+"["+DFD+"["+SMPD+"["+SPLD+"["+DFD+")V",null,null);
+            mv.visitCode(); mv.visitVarInsn(ALOAD,0); mv.visitMethodInsn(INVOKESPECIAL,"java/lang/Object","<init>","()V",false);
+            String[] fn={"template","deps","noises","splines","flats"}, fd={DFD,"["+DFD,"["+SMPD,"["+SPLD,"["+DFD};
+            for(int i=0;i<5;i++){mv.visitVarInsn(ALOAD,0);mv.visitVarInsn(ALOAD,i+1);mv.visitFieldInsn(PUTFIELD,cn,fn[i],fd[i]);}
+            mv.visitInsn(RETURN); mv.visitMaxs(0,0); mv.visitEnd();
+            mv = cw.visitMethod(ACC_PUBLIC,"concorde$deps","()["+DFD,null,null); mv.visitCode(); mv.visitVarInsn(ALOAD,0); mv.visitFieldInsn(GETFIELD,cn,"deps","["+DFD); mv.visitInsn(ARETURN); mv.visitMaxs(0,0); mv.visitEnd();
+            mv = cw.visitMethod(ACC_PUBLIC,"concorde$withDeps","(["+DFD+")"+DFD,null,null); mv.visitCode();
+            mv.visitTypeInsn(NEW,cn); mv.visitInsn(DUP); mv.visitVarInsn(ALOAD,0); mv.visitFieldInsn(GETFIELD,cn,"template",DFD); mv.visitVarInsn(ALOAD,1);
+            for(int i=2;i<5;i++){mv.visitVarInsn(ALOAD,0);mv.visitFieldInsn(GETFIELD,cn,fn[i],fd[i]);}
+            mv.visitMethodInsn(INVOKESPECIAL,cn,"<init>","("+DFD+"["+DFD+"["+SMPD+"["+SPLD+"["+DFD+")V",false); mv.visitInsn(ARETURN); mv.visitMaxs(0,0); mv.visitEnd();
+            mv = cw.visitMethod(ACC_PUBLIC,"fillArray","([D"+CPD+")V",null,null); mv.visitCode(); mv.visitVarInsn(ALOAD,2); mv.visitVarInsn(ALOAD,1); mv.visitVarInsn(ALOAD,0);
+            mv.visitMethodInsn(INVOKEINTERFACE,CP,"fillAllDirectly","([D"+DFD+")V",true); mv.visitInsn(RETURN); mv.visitMaxs(0,0); mv.visitEnd();
+            mv = cw.visitMethod(ACC_PUBLIC,"mapAll","("+VISD+")"+DFD,null,null); mv.visitCode(); mv.visitVarInsn(ALOAD,0); mv.visitVarInsn(ALOAD,1);
+            mv.visitMethodInsn(INVOKESTATIC,C4,"compiledMapAll","(L"+HDL+";"+VISD+")"+DFD,false); mv.visitInsn(ARETURN); mv.visitMaxs(0,0); mv.visitEnd();
+            mv = cw.visitMethod(ACC_PUBLIC,"minValue","()D",null,null); mv.visitCode(); mv.visitLdcInsn(rootDf.minValue()); mv.visitInsn(DRETURN); mv.visitMaxs(0,0); mv.visitEnd();
+            mv = cw.visitMethod(ACC_PUBLIC,"maxValue","()D",null,null); mv.visitCode(); mv.visitLdcInsn(rootDf.maxValue()); mv.visitInsn(DRETURN); mv.visitMaxs(0,0); mv.visitEnd();
+            mv = cw.visitMethod(ACC_PUBLIC,"codec","()Lnet/minecraft/util/KeyDispatchDataCodec;",null,null); mv.visitCode(); mv.visitVarInsn(ALOAD,0); mv.visitFieldInsn(GETFIELD,cn,"template",DFD);
+            mv.visitMethodInsn(INVOKEINTERFACE,DF,"codec","()Lnet/minecraft/util/KeyDispatchDataCodec;",true); mv.visitInsn(ARETURN); mv.visitMaxs(0,0); mv.visitEnd();
+            mv = cw.visitMethod(ACC_PUBLIC,"concorde$canColumn","()Z",null,null); mv.visitCode(); mv.visitInsn(b.colSafe?ICONST_1:ICONST_0); mv.visitInsn(IRETURN); mv.visitMaxs(0,0); mv.visitEnd();
+            int n2=(u2.size()+SEG_SIZE-1)/SEG_SIZE, n3=(u3.size()+SEG_SIZE-1)/SEG_SIZE;
+            for (int k=0;k<n2;k++) emitSeg(cw,cn,"s2_"+k,sSig,lSig,b.nodes,u2,k*SEG_SIZE,Math.min(u2.size(),(k+1)*SEG_SIZE));
+            for (int k=0;k<n3;k++) emitSeg(cw,cn,"s3_"+k,sSig,lSig,b.nodes,u3,k*SEG_SIZE,Math.min(u3.size(),(k+1)*SEG_SIZE));
+            for (Ir n : lzs) {
+                mv = cw.visitMethod(ACC_PRIVATE|ACC_STATIC,"l_"+n.id,lSig,null,null); mv.visitCode();
+                Label miss = new Label();
+                mv.visitVarInsn(ALOAD,6); mv.visitLdcInsn(n.li); mv.visitInsn(IALOAD); mv.visitVarInsn(ILOAD,7); mv.visitJumpInsn(IF_ICMPNE,miss);
+                mv.visitVarInsn(ALOAD,5); mv.visitLdcInsn(n.id); mv.visitInsn(DALOAD); mv.visitInsn(DRETURN);
+                mv.visitLabel(miss); emitOp(mv,cn,lSig,b.nodes,n);
+                mv.visitVarInsn(DSTORE,8); mv.visitVarInsn(ALOAD,5); mv.visitLdcInsn(n.id); mv.visitVarInsn(DLOAD,8); mv.visitInsn(DASTORE);
+                mv.visitVarInsn(ALOAD,6); mv.visitLdcInsn(n.li); mv.visitVarInsn(ILOAD,7); mv.visitInsn(IASTORE);
+                mv.visitVarInsn(DLOAD,8); mv.visitInsn(DRETURN); mv.visitMaxs(0,0); mv.visitEnd();
             }
-            IdentityHashMap<DensityFunction, Integer> cseSlots = new IdentityHashMap<>(16);
-            int[] slotBox = { nextSlot, 0 };
-            emitEval(mv, clsName, root, refCounts, uncondCounts, cseSlots, slotBox, depIdx, noiseIdx);
-            mv.visitInsn(DRETURN);
-            mv.visitMaxs(0, 0);
-            mv.visitEnd();
-
-            cw.visitEnd();
-            byte[] bytes = cw.toByteArray();
-            MethodHandles.Lookup lookup = MethodHandles.lookup().defineHiddenClass(
-                    bytes, true, MethodHandles.Lookup.ClassOption.NESTMATE);
-            Class<?> hidden = lookup.lookupClass();
-            Constructor<?> ctor = hidden.getDeclaredConstructor(
-                    DensityFunction.class, DensityFunction[].class, FastNoiseSampler[].class);
-            DensityFunction[] depsArr = depsList.toArray(new DensityFunction[0]);
-            FastNoiseSampler[] noiseArr = noiseList.toArray(new FastNoiseSampler[0]);
-            return (DensityFunction) ctor.newInstance(root, depsArr, noiseArr);
+            int nr=b.nodes.size(), ns=Math.max(1,lc);
+            mv = cw.visitMethod(ACC_PUBLIC,"compute","("+CTXD+")D",null,null); mv.visitCode();
+            if (root.op==O_CONST) { mv.visitLdcInsn(root.k0); mv.visitInsn(DRETURN); }
+            else {
+                Label t0=new Label(),t1=new Label(),th=new Label();
+                mv.visitLdcInsn(nr); mv.visitLdcInsn(ns); mv.visitMethodInsn(INVOKESTATIC,C4,"acquireSlab","(II)"+SLBD,false); mv.visitVarInsn(ASTORE,2);
+                mv.visitTryCatchBlock(t0,t1,th,null); mv.visitLabel(t0);
+                mv.visitVarInsn(ALOAD,2); mv.visitFieldInsn(GETFIELD,SLB,"r","[D"); mv.visitVarInsn(ASTORE,3);
+                mv.visitVarInsn(ALOAD,2); mv.visitFieldInsn(GETFIELD,SLB,"st","[I"); mv.visitVarInsn(ASTORE,4);
+                mv.visitVarInsn(ALOAD,2); mv.visitFieldInsn(GETFIELD,SLB,"g","I"); mv.visitVarInsn(ISTORE,5);
+                mv.visitVarInsn(ALOAD,1); mv.visitMethodInsn(INVOKEINTERFACE,CTX,"blockX","()I",true); mv.visitVarInsn(ISTORE,6);
+                mv.visitVarInsn(ALOAD,1); mv.visitMethodInsn(INVOKEINTERFACE,CTX,"blockY","()I",true); mv.visitVarInsn(ISTORE,7);
+                mv.visitVarInsn(ALOAD,1); mv.visitMethodInsn(INVOKEINTERFACE,CTX,"blockZ","()I",true); mv.visitVarInsn(ISTORE,8);
+                for (int k=0;k<n2;k++) { mv.visitVarInsn(ALOAD,0);mv.visitVarInsn(ALOAD,1);mv.visitVarInsn(ILOAD,6);mv.visitVarInsn(ILOAD,7);mv.visitVarInsn(ILOAD,8);mv.visitVarInsn(ALOAD,3);mv.visitVarInsn(ALOAD,4);mv.visitVarInsn(ILOAD,5);mv.visitMethodInsn(INVOKESTATIC,cn,"s2_"+k,sSig,false); }
+                for (int k=0;k<n3;k++) { mv.visitVarInsn(ALOAD,0);mv.visitVarInsn(ALOAD,1);mv.visitVarInsn(ILOAD,6);mv.visitVarInsn(ILOAD,7);mv.visitVarInsn(ILOAD,8);mv.visitVarInsn(ALOAD,3);mv.visitVarInsn(ALOAD,4);mv.visitVarInsn(ILOAD,5);mv.visitMethodInsn(INVOKESTATIC,cn,"s3_"+k,sSig,false); }
+                emitLd(mv,cn,lSig,b.nodes,root,1,3,4,5,6,7,8); mv.visitVarInsn(DSTORE,9);
+                mv.visitLabel(t1); mv.visitVarInsn(ALOAD,2); mv.visitMethodInsn(INVOKEVIRTUAL,SLB,"release","()V",false); mv.visitVarInsn(DLOAD,9); mv.visitInsn(DRETURN);
+                mv.visitLabel(th); mv.visitVarInsn(ASTORE,11); mv.visitVarInsn(ALOAD,2); mv.visitMethodInsn(INVOKEVIRTUAL,SLB,"release","()V",false); mv.visitVarInsn(ALOAD,11); mv.visitInsn(ATHROW);
+            }
+            mv.visitMaxs(0,0); mv.visitEnd();
+            mv = cw.visitMethod(ACC_PUBLIC,"concorde$evalColumn","([DIIIII)V",null,null); mv.visitCode();
+            if (root.op==O_CONST) { Label lp=new Label(),dn=new Label(); mv.visitVarInsn(ILOAD,2); mv.visitVarInsn(ISTORE,8); mv.visitLabel(lp); mv.visitVarInsn(ILOAD,8); mv.visitVarInsn(ILOAD,3); mv.visitJumpInsn(IF_ICMPGT,dn); mv.visitVarInsn(ALOAD,1); mv.visitVarInsn(ILOAD,8); mv.visitLdcInsn(root.k0); mv.visitInsn(DASTORE); mv.visitIincInsn(8,1); mv.visitJumpInsn(GOTO,lp); mv.visitLabel(dn); mv.visitInsn(RETURN); }
+            else {
+                Label t0=new Label(),t1=new Label(),th=new Label(),lp=new Label(),dn=new Label();
+                mv.visitLdcInsn(nr); mv.visitLdcInsn(ns); mv.visitMethodInsn(INVOKESTATIC,C4,"acquireSlab","(II)"+SLBD,false); mv.visitVarInsn(ASTORE,8);
+                mv.visitTryCatchBlock(t0,t1,th,null); mv.visitLabel(t0);
+                mv.visitVarInsn(ALOAD,8); mv.visitFieldInsn(GETFIELD,SLB,"r","[D"); mv.visitVarInsn(ASTORE,9);
+                mv.visitVarInsn(ALOAD,8); mv.visitFieldInsn(GETFIELD,SLB,"st","[I"); mv.visitVarInsn(ASTORE,10);
+                mv.visitVarInsn(ALOAD,8); mv.visitFieldInsn(GETFIELD,SLB,"g","I"); mv.visitVarInsn(ISTORE,11);
+                mv.visitVarInsn(ALOAD,8); mv.visitFieldInsn(GETFIELD,SLB,"ctx",MUTD); mv.visitVarInsn(ASTORE,12);
+                mv.visitVarInsn(ALOAD,12); mv.visitVarInsn(ILOAD,4); mv.visitFieldInsn(PUTFIELD,MUT,"x","I");
+                mv.visitVarInsn(ALOAD,12); mv.visitInsn(ICONST_0); mv.visitFieldInsn(PUTFIELD,MUT,"y","I");
+                mv.visitVarInsn(ALOAD,12); mv.visitVarInsn(ILOAD,7); mv.visitFieldInsn(PUTFIELD,MUT,"z","I");
+                for (int k=0;k<n2;k++) { mv.visitVarInsn(ALOAD,0);mv.visitVarInsn(ALOAD,12);mv.visitVarInsn(ILOAD,4);mv.visitInsn(ICONST_0);mv.visitVarInsn(ILOAD,7);mv.visitVarInsn(ALOAD,9);mv.visitVarInsn(ALOAD,10);mv.visitVarInsn(ILOAD,11);mv.visitMethodInsn(INVOKESTATIC,cn,"s2_"+k,sSig,false); }
+                mv.visitVarInsn(ILOAD,2); mv.visitVarInsn(ISTORE,13); mv.visitLabel(lp); mv.visitVarInsn(ILOAD,13); mv.visitVarInsn(ILOAD,3); mv.visitJumpInsn(IF_ICMPGT,dn);
+                mv.visitVarInsn(ILOAD,5); mv.visitVarInsn(ILOAD,13); mv.visitVarInsn(ILOAD,2); mv.visitInsn(ISUB); mv.visitVarInsn(ILOAD,6); mv.visitInsn(IMUL); mv.visitInsn(IADD); mv.visitVarInsn(ISTORE,14);
+                mv.visitVarInsn(ALOAD,12); mv.visitVarInsn(ILOAD,14); mv.visitFieldInsn(PUTFIELD,MUT,"y","I");
+                if (lc > 0) { mv.visitVarInsn(ALOAD,8); mv.visitMethodInsn(INVOKESTATIC,C4,"bumpGen","("+SLBD+")I",false); mv.visitVarInsn(ISTORE,11); }
+                for (int k=0;k<n3;k++) { mv.visitVarInsn(ALOAD,0);mv.visitVarInsn(ALOAD,12);mv.visitVarInsn(ILOAD,4);mv.visitVarInsn(ILOAD,14);mv.visitVarInsn(ILOAD,7);mv.visitVarInsn(ALOAD,9);mv.visitVarInsn(ALOAD,10);mv.visitVarInsn(ILOAD,11);mv.visitMethodInsn(INVOKESTATIC,cn,"s3_"+k,sSig,false); }
+                mv.visitVarInsn(ALOAD,1); mv.visitVarInsn(ILOAD,13); emitLd(mv,cn,lSig,b.nodes,root,12,9,10,11,4,14,7); mv.visitInsn(DASTORE);
+                mv.visitIincInsn(13,1); mv.visitJumpInsn(GOTO,lp); mv.visitLabel(dn);
+                mv.visitLabel(t1); mv.visitVarInsn(ALOAD,8); mv.visitMethodInsn(INVOKEVIRTUAL,SLB,"release","()V",false); mv.visitInsn(RETURN);
+                mv.visitLabel(th); mv.visitVarInsn(ASTORE,15); mv.visitVarInsn(ALOAD,8); mv.visitMethodInsn(INVOKEVIRTUAL,SLB,"release","()V",false); mv.visitVarInsn(ALOAD,15); mv.visitInsn(ATHROW);
+            }
+            mv.visitMaxs(0,0); mv.visitEnd(); cw.visitEnd();
+            Class<?> hc = MethodHandles.lookup().defineHiddenClass(cw.toByteArray(),true,MethodHandles.Lookup.ClassOption.NESTMATE).lookupClass();
+            return (DensityFunction) hc.getDeclaredConstructor(DensityFunction.class,DensityFunction[].class,FastNoiseSampler[].class,FlatSpline[].class,DensityFunction[].class)
+                .newInstance(rootDf,b.deps.toArray(new DensityFunction[0]),b.noises.toArray(new FastNoiseSampler[0]),b.splines.toArray(new FlatSpline[0]),b.flats.toArray(new DensityFunction[0]));
         }
-
-        private static void emitEval(MethodVisitor mv, String clsName, DensityFunction n,
-                                     IdentityHashMap<DensityFunction, Integer> refCounts,
-                                     IdentityHashMap<DensityFunction, Integer> uncondCounts,
-                                     IdentityHashMap<DensityFunction, Integer> cseSlots,
-                                     int[] nextSlot,
-                                     IdentityHashMap<DensityFunction, Integer> depIdx,
-                                     IdentityHashMap<NormalNoise, Integer> noiseIdx) throws Throwable {
-            if (++nextSlot[1] > 2048) throw new IllegalStateException("DF op budget");
-            Integer existingSlot = cseSlots.get(n);
-            if (existingSlot != null) {
-                mv.visitVarInsn(DLOAD, existingSlot);
-                return;
-            }
-            boolean storeSlot = !n.getClass().getSimpleName().equals("Constant") && refCounts.getOrDefault(n, 0) >= 2 && uncondCounts.getOrDefault(n, 0) >= 1;
-            Integer dIdx = depIdx.get(n);
-            if (dIdx != null) {
-                mv.visitVarInsn(ALOAD, 0);
-                mv.visitFieldInsn(GETFIELD, clsName, "deps", "[" + DF_DESC);
-                mv.visitLdcInsn(dIdx);
-                mv.visitInsn(AALOAD);
-                mv.visitVarInsn(ALOAD, 1);
-                mv.visitMethodInsn(INVOKEINTERFACE, DF_INTERNAL, "compute", "(" + CTX_DESC + ")D", true);
-                if (storeSlot) {
-                    int s = nextSlot[0]; nextSlot[0] += 2;
-                    mv.visitInsn(DUP2); mv.visitVarInsn(DSTORE, s); cseSlots.put(n, s);
-                }
-                return;
-            }
-
-            String sn = n.getClass().getSimpleName();
-            RecordInfo info = RECORD_INFO.get(n.getClass());
-            switch (sn) {
-                case "Constant" -> {
-                    double v = ((Number) info.accessors[0].invoke(n)).doubleValue();
-                    mv.visitLdcInsn(v);
-                }
-                case "YClampedGradient" -> {
-                    int fromY = ((Number) info.accessors[0].invoke(n)).intValue();
-                    int toY = ((Number) info.accessors[1].invoke(n)).intValue();
-                    double fromV = ((Number) info.accessors[2].invoke(n)).doubleValue();
-                    double toV = ((Number) info.accessors[3].invoke(n)).doubleValue();
-                    if (fromV == toV || fromY == toY) {
-                        mv.visitLdcInsn(fromV);
-                    } else {
-                        mv.visitVarInsn(ILOAD, 3);
-                        mv.visitInsn(I2D);
-                        mv.visitLdcInsn((double) fromY);
-                        mv.visitLdcInsn((double) toY);
-                        mv.visitLdcInsn(fromV);
-                        mv.visitLdcInsn(toV);
-                        mv.visitMethodInsn(INVOKESTATIC, "net/minecraft/util/Mth", "clampedMap", "(DDDDD)D", false);
+        static void emitSeg(ClassWriter cw,String cn,String mn,String sSig,String lSig,List<Ir>all,List<Ir>seg,int lo,int hi){
+            MethodVisitor mv=cw.visitMethod(ACC_PRIVATE|ACC_STATIC,mn,sSig,null,null); mv.visitCode();
+            for(int i=lo;i<hi;i++){Ir n=seg.get(i);mv.visitVarInsn(ALOAD,5);mv.visitLdcInsn(n.id);emitOp(mv,cn,lSig,all,n);mv.visitInsn(DASTORE);}
+            mv.visitInsn(RETURN); mv.visitMaxs(0,0); mv.visitEnd();
+        }
+        static void emitLd(MethodVisitor mv,String cn,String lSig,List<Ir>all,Ir n,int ctxS,int rS,int stS,int gS,int xS,int yS,int zS){
+            if(n.op==O_CONST)mv.visitLdcInsn(n.k0);
+            else if(n.lazy){mv.visitVarInsn(ALOAD,0);mv.visitVarInsn(ALOAD,ctxS);mv.visitVarInsn(ILOAD,xS);mv.visitVarInsn(ILOAD,yS);mv.visitVarInsn(ILOAD,zS);mv.visitVarInsn(ALOAD,rS);mv.visitVarInsn(ALOAD,stS);mv.visitVarInsn(ILOAD,gS);mv.visitMethodInsn(INVOKESTATIC,cn,"l_"+n.id,lSig,false);}
+            else{mv.visitVarInsn(ALOAD,rS);mv.visitLdcInsn(n.id);mv.visitInsn(DALOAD);}
+        }
+        static void emitOp(MethodVisitor mv,String cn,String lSig,List<Ir>all,Ir n){
+            switch(n.op){
+                case O_CONST -> mv.visitLdcInsn(n.k0);
+                case O_YGR -> { mv.visitVarInsn(ILOAD,3);mv.visitInsn(I2D);mv.visitLdcInsn((double)n.aux);mv.visitLdcInsn((double)n.c0);mv.visitLdcInsn(n.k0);mv.visitLdcInsn(n.k1);mv.visitMethodInsn(INVOKESTATIC,"net/minecraft/util/Mth","clampedMap","(DDDDD)D",false); }
+                case O_CLM -> { emitLd(mv,cn,lSig,all,all.get(n.c0),1,5,6,7,2,3,4);mv.visitLdcInsn(n.k0);mv.visitMethodInsn(INVOKESTATIC,"java/lang/Math","max","(DD)D",false);mv.visitLdcInsn(n.k1);mv.visitMethodInsn(INVOKESTATIC,"java/lang/Math","min","(DD)D",false); }
+                case O_MAP -> {
+                    emitLd(mv,cn,lSig,all,all.get(n.c0),1,5,6,7,2,3,4);
+                    switch(n.aux){
+                        case 1->mv.visitMethodInsn(INVOKESTATIC,"java/lang/Math","abs","(D)D",false);
+                        case 2->{mv.visitInsn(DUP2);mv.visitInsn(DMUL);}
+                        case 3->{mv.visitInsn(DUP2);mv.visitInsn(DUP2);mv.visitInsn(DMUL);mv.visitInsn(DMUL);}
+                        case 4,5->{Label d=new Label();mv.visitInsn(DUP2);mv.visitInsn(DCONST_0);mv.visitInsn(DCMPL);mv.visitJumpInsn(IFGT,d);mv.visitLdcInsn(n.aux==4?0.5D:0.25D);mv.visitInsn(DMUL);mv.visitLabel(d);}
+                        case 6->{mv.visitLdcInsn(-1.0D);mv.visitMethodInsn(INVOKESTATIC,"java/lang/Math","max","(DD)D",false);mv.visitLdcInsn(1.0D);mv.visitMethodInsn(INVOKESTATIC,"java/lang/Math","min","(DD)D",false);mv.visitInsn(DUP2);mv.visitLdcInsn(2.0D);mv.visitInsn(DDIV);mv.visitInsn(DUP2_X2);mv.visitInsn(POP2);mv.visitInsn(DUP2);mv.visitInsn(DUP2);mv.visitInsn(DMUL);mv.visitInsn(DMUL);mv.visitLdcInsn(24.0D);mv.visitInsn(DDIV);mv.visitInsn(DSUB);}
                     }
                 }
-                case "Clamp" -> {
-                    DensityFunction in = (DensityFunction) info.accessors[0].invoke(n);
-                    double lo = ((Number) info.accessors[1].invoke(n)).doubleValue();
-                    double hi = ((Number) info.accessors[2].invoke(n)).doubleValue();
-                    emitEval(mv, clsName, in, refCounts, uncondCounts, cseSlots, nextSlot, depIdx, noiseIdx);
-                    mv.visitLdcInsn(lo);
-                    mv.visitMethodInsn(INVOKESTATIC, "java/lang/Math", "max", "(DD)D", false);
-                    mv.visitLdcInsn(hi);
-                    mv.visitMethodInsn(INVOKESTATIC, "java/lang/Math", "min", "(DD)D", false);
+                case O_MA -> { emitLd(mv,cn,lSig,all,all.get(n.c0),1,5,6,7,2,3,4);mv.visitLdcInsn(n.k0);mv.visitInsn(n.aux==0?DADD:DMUL); }
+                case O_AP2 -> {
+                    emitLd(mv,cn,lSig,all,all.get(n.c0),1,5,6,7,2,3,4);
+                    if(n.aux==1){Label nz=new Label(),dn=new Label();mv.visitInsn(DUP2);mv.visitInsn(DCONST_0);mv.visitInsn(DCMPL);mv.visitJumpInsn(IFNE,nz);mv.visitInsn(POP2);mv.visitInsn(DCONST_0);mv.visitJumpInsn(GOTO,dn);mv.visitLabel(nz);emitLd(mv,cn,lSig,all,all.get(n.c1),1,5,6,7,2,3,4);mv.visitInsn(DMUL);mv.visitLabel(dn);}
+                    else{emitLd(mv,cn,lSig,all,all.get(n.c1),1,5,6,7,2,3,4);if(n.aux==0)mv.visitInsn(DADD);else mv.visitMethodInsn(INVOKESTATIC,"java/lang/Math",n.aux==2?"min":"max","(DD)D",false);}
                 }
-                case "Mapped" -> {
-                    String type = String.valueOf(info.accessors[0].invoke(n));
-                    DensityFunction in = (DensityFunction) info.accessors[1].invoke(n);
-                    emitEval(mv, clsName, in, refCounts, uncondCounts, cseSlots, nextSlot, depIdx, noiseIdx);
-                    switch (type) {
-                        case "ABS" -> mv.visitMethodInsn(INVOKESTATIC, "java/lang/Math", "abs", "(D)D", false);
-                        case "SQUARE" -> { mv.visitInsn(DUP2); mv.visitInsn(DMUL); }
-                        case "CUBE" -> {
-                            mv.visitInsn(DUP2); mv.visitInsn(DUP2); mv.visitInsn(DMUL); mv.visitInsn(DMUL);
-                        }
-                        case "HALF_NEGATIVE" -> {
-                            Label done = new Label();
-                            mv.visitInsn(DUP2); mv.visitInsn(DCONST_0); mv.visitInsn(DCMPL);
-                            mv.visitJumpInsn(IFGT, done);
-                            mv.visitLdcInsn(0.5D); mv.visitInsn(DMUL);
-                            mv.visitLabel(done);
-                        }
-                        case "QUARTER_NEGATIVE" -> {
-                            Label done = new Label();
-                            mv.visitInsn(DUP2); mv.visitInsn(DCONST_0); mv.visitInsn(DCMPL);
-                            mv.visitJumpInsn(IFGT, done);
-                            mv.visitLdcInsn(0.25D); mv.visitInsn(DMUL);
-                            mv.visitLabel(done);
-                        }
-                        case "SQUEEZE" -> {
-                            mv.visitLdcInsn(-1.0D);
-                            mv.visitMethodInsn(INVOKESTATIC, "java/lang/Math", "max", "(DD)D", false);
-                            mv.visitLdcInsn(1.0D);
-                            mv.visitMethodInsn(INVOKESTATIC, "java/lang/Math", "min", "(DD)D", false);
-                            mv.visitInsn(DUP2);
-                            mv.visitLdcInsn(2.0D); mv.visitInsn(DDIV);
-                            mv.visitInsn(DUP2_X2); mv.visitInsn(POP2);
-                            mv.visitInsn(DUP2); mv.visitInsn(DUP2); mv.visitInsn(DMUL); mv.visitInsn(DMUL);
-                            mv.visitLdcInsn(24.0D); mv.visitInsn(DDIV);
-                            mv.visitInsn(DSUB);
-                        }
-                        default -> throw new IllegalStateException("Unsupported Mapped type: " + type);
-                    }
+                case O_RNG -> {
+                    Label op=new Label(),ou=new Label(),dn=new Label();
+                    emitLd(mv,cn,lSig,all,all.get(n.c0),1,5,6,7,2,3,4);mv.visitInsn(DUP2);mv.visitLdcInsn(n.k0);mv.visitInsn(DCMPL);mv.visitJumpInsn(IFLT,op);mv.visitLdcInsn(n.k1);mv.visitInsn(DCMPG);mv.visitJumpInsn(IFGE,ou);
+                    emitLd(mv,cn,lSig,all,all.get(n.c1),1,5,6,7,2,3,4);mv.visitJumpInsn(GOTO,dn);mv.visitLabel(op);mv.visitInsn(POP2);mv.visitLabel(ou);emitLd(mv,cn,lSig,all,all.get(n.c2),1,5,6,7,2,3,4);mv.visitLabel(dn);
                 }
-                case "MulOrAdd" -> {
-                    String type = String.valueOf(info.accessors[0].invoke(n));
-                    DensityFunction in = (DensityFunction) info.accessors[1].invoke(n);
-                    double arg = ((Number) info.accessors[4].invoke(n)).doubleValue();
-                    emitEval(mv, clsName, in, refCounts, uncondCounts, cseSlots, nextSlot, depIdx, noiseIdx);
-                    mv.visitLdcInsn(arg);
-                    mv.visitInsn(type.equals("ADD") ? DADD : DMUL);
+                case O_NOI -> {
+                    mv.visitVarInsn(ALOAD,0);mv.visitFieldInsn(GETFIELD,cn,"noises","["+SMPD);mv.visitLdcInsn(n.aux);mv.visitInsn(AALOAD);mv.visitVarInsn(ILOAD,2);mv.visitInsn(I2D);mv.visitLdcInsn(n.k0);mv.visitInsn(DMUL);
+                    if(n.k1==0.0){mv.visitVarInsn(ILOAD,4);mv.visitInsn(I2D);mv.visitLdcInsn(n.k0);mv.visitInsn(DMUL);mv.visitMethodInsn(INVOKEVIRTUAL,SMP,"sampleY0","(DD)D",false);}
+                    else{mv.visitVarInsn(ILOAD,3);mv.visitInsn(I2D);mv.visitLdcInsn(n.k1);mv.visitInsn(DMUL);mv.visitVarInsn(ILOAD,4);mv.visitInsn(I2D);mv.visitLdcInsn(n.k0);mv.visitInsn(DMUL);mv.visitMethodInsn(INVOKEVIRTUAL,SMP,"sample","(DDD)D",false);}
                 }
-                case "Ap2" -> {
-                    String type = String.valueOf(info.accessors[0].invoke(n));
-                    DensityFunction a = (DensityFunction) info.accessors[1].invoke(n);
-                    DensityFunction b = (DensityFunction) info.accessors[2].invoke(n);
-                    emitEval(mv, clsName, a, refCounts, uncondCounts, cseSlots, nextSlot, depIdx, noiseIdx);
-                    switch (type) {
-                        case "ADD" -> {
-                            emitEval(mv, clsName, b, refCounts, uncondCounts, cseSlots, nextSlot, depIdx, noiseIdx);
-                            mv.visitInsn(DADD);
-                        }
-                        case "MIN" -> {
-                            emitEval(mv, clsName, b, refCounts, uncondCounts, cseSlots, nextSlot, depIdx, noiseIdx);
-                            mv.visitMethodInsn(INVOKESTATIC, "java/lang/Math", "min", "(DD)D", false);
-                        }
-                        case "MAX" -> {
-                            emitEval(mv, clsName, b, refCounts, uncondCounts, cseSlots, nextSlot, depIdx, noiseIdx);
-                            mv.visitMethodInsn(INVOKESTATIC, "java/lang/Math", "max", "(DD)D", false);
-                        }
-                        case "MUL" -> {
-                            Label notZero = new Label(), done = new Label();
-                            mv.visitInsn(DUP2); mv.visitInsn(DCONST_0); mv.visitInsn(DCMPL);
-                            mv.visitJumpInsn(IFNE, notZero);
-                            mv.visitInsn(POP2);
-                            mv.visitInsn(DCONST_0);
-                            mv.visitJumpInsn(GOTO, done);
-                            mv.visitLabel(notZero);
-                            emitEval(mv, clsName, b, refCounts, uncondCounts, new IdentityHashMap<>(cseSlots), nextSlot, depIdx, noiseIdx);
-                            mv.visitInsn(DMUL);
-                            mv.visitLabel(done);
-                        }
-                        default -> throw new IllegalStateException("Unsupported Ap2 type: " + type);
-                    }
+                case O_SHN -> {
+                    boolean y0=n.k1==0.0&&all.get(n.c1).op==O_CONST&&all.get(n.c1).k0==0.0;
+                    mv.visitVarInsn(ALOAD,0);mv.visitFieldInsn(GETFIELD,cn,"noises","["+SMPD);mv.visitLdcInsn(n.aux);mv.visitInsn(AALOAD);
+                    mv.visitVarInsn(ILOAD,2);mv.visitInsn(I2D);mv.visitLdcInsn(n.k0);mv.visitInsn(DMUL);emitLd(mv,cn,lSig,all,all.get(n.c0),1,5,6,7,2,3,4);mv.visitInsn(DADD);
+                    if(!y0){mv.visitVarInsn(ILOAD,3);mv.visitInsn(I2D);mv.visitLdcInsn(n.k1);mv.visitInsn(DMUL);emitLd(mv,cn,lSig,all,all.get(n.c1),1,5,6,7,2,3,4);mv.visitInsn(DADD);}
+                    mv.visitVarInsn(ILOAD,4);mv.visitInsn(I2D);mv.visitLdcInsn(n.k0);mv.visitInsn(DMUL);emitLd(mv,cn,lSig,all,all.get(n.c2),1,5,6,7,2,3,4);mv.visitInsn(DADD);
+                    mv.visitMethodInsn(INVOKEVIRTUAL,SMP,y0?"sampleY0":"sample",y0?"(DD)D":"(DDD)D",false);
                 }
-                case "RangeChoice" -> {
-                    DensityFunction in = (DensityFunction) info.accessors[0].invoke(n);
-                    double minInc = ((Number) info.accessors[1].invoke(n)).doubleValue();
-                    double maxExc = ((Number) info.accessors[2].invoke(n)).doubleValue();
-                    DensityFunction whenIn = (DensityFunction) info.accessors[3].invoke(n);
-                    DensityFunction whenOut = (DensityFunction) info.accessors[4].invoke(n);
-                    Label outRangePop = new Label(), outRange = new Label(), done = new Label();
-                    emitEval(mv, clsName, in, refCounts, uncondCounts, cseSlots, nextSlot, depIdx, noiseIdx);
-                    mv.visitInsn(DUP2);
-                    mv.visitLdcInsn(minInc); mv.visitInsn(DCMPL);
-                    mv.visitJumpInsn(IFLT, outRangePop);
-                    mv.visitLdcInsn(maxExc); mv.visitInsn(DCMPG);
-                    mv.visitJumpInsn(IFGE, outRange);
-                    emitEval(mv, clsName, whenIn, refCounts, uncondCounts, new IdentityHashMap<>(cseSlots), nextSlot, depIdx, noiseIdx);
-                    mv.visitJumpInsn(GOTO, done);
-                    mv.visitLabel(outRangePop);
-                    mv.visitInsn(POP2);
-                    mv.visitLabel(outRange);
-                    emitEval(mv, clsName, whenOut, refCounts, uncondCounts, new IdentityHashMap<>(cseSlots), nextSlot, depIdx, noiseIdx);
-                    mv.visitLabel(done);
+                case O_SA,O_SB,O_SH -> {
+                    mv.visitVarInsn(ALOAD,0);mv.visitFieldInsn(GETFIELD,cn,"noises","["+SMPD);mv.visitLdcInsn(n.aux);mv.visitInsn(AALOAD);
+                    if(n.op==O_SA){mv.visitVarInsn(ILOAD,2);mv.visitInsn(I2D);mv.visitLdcInsn(0.25D);mv.visitInsn(DMUL);mv.visitVarInsn(ILOAD,4);mv.visitInsn(I2D);mv.visitLdcInsn(0.25D);mv.visitInsn(DMUL);mv.visitMethodInsn(INVOKEVIRTUAL,SMP,"sampleY0","(DD)D",false);}
+                    else if(n.op==O_SB){mv.visitVarInsn(ILOAD,4);mv.visitInsn(I2D);mv.visitLdcInsn(0.25D);mv.visitInsn(DMUL);mv.visitVarInsn(ILOAD,2);mv.visitInsn(I2D);mv.visitLdcInsn(0.25D);mv.visitInsn(DMUL);mv.visitMethodInsn(INVOKEVIRTUAL,SMP,"sampleY0","(DD)D",false);}
+                    else{mv.visitVarInsn(ILOAD,2);mv.visitInsn(I2D);mv.visitLdcInsn(0.25D);mv.visitInsn(DMUL);mv.visitVarInsn(ILOAD,3);mv.visitInsn(I2D);mv.visitLdcInsn(0.25D);mv.visitInsn(DMUL);mv.visitVarInsn(ILOAD,4);mv.visitInsn(I2D);mv.visitLdcInsn(0.25D);mv.visitInsn(DMUL);mv.visitMethodInsn(INVOKEVIRTUAL,SMP,"sample","(DDD)D",false);}
+                    mv.visitLdcInsn(4.0D);mv.visitInsn(DMUL);
                 }
-                case "Noise" -> {
-                    DensityFunction.NoiseHolder nh = (DensityFunction.NoiseHolder) info.accessors[0].invoke(n);
-                    double xzS = ((Number) info.accessors[1].invoke(n)).doubleValue();
-                    double yS = ((Number) info.accessors[2].invoke(n)).doubleValue();
-                    int ni = noiseIdx.get(nh.noise());
-                    mv.visitVarInsn(ALOAD, 0);
-                    mv.visitFieldInsn(GETFIELD, clsName, "noises", "[" + SAMPLER_DESC);
-                    mv.visitLdcInsn(ni);
-                    mv.visitInsn(AALOAD);
-                    mv.visitVarInsn(ILOAD, 2); mv.visitInsn(I2D); mv.visitLdcInsn(xzS); mv.visitInsn(DMUL);
-                    mv.visitVarInsn(ILOAD, 3); mv.visitInsn(I2D); mv.visitLdcInsn(yS); mv.visitInsn(DMUL);
-                    mv.visitVarInsn(ILOAD, 4); mv.visitInsn(I2D); mv.visitLdcInsn(xzS); mv.visitInsn(DMUL);
-                    mv.visitMethodInsn(INVOKEVIRTUAL, SAMPLER_INTERNAL, "sample", "(DDD)D", false);
+                case O_WRD -> {
+                    emitLd(mv,cn,lSig,all,all.get(n.c0),1,5,6,7,2,3,4);mv.visitVarInsn(DSTORE,8);mv.visitLdcInsn((int)n.k0);mv.visitVarInsn(DLOAD,8);mv.visitMethodInsn(INVOKESTATIC,C4,"evalWeirdRarity","(ID)D",false);mv.visitVarInsn(DSTORE,8);
+                    mv.visitVarInsn(DLOAD,8);mv.visitVarInsn(ALOAD,0);mv.visitFieldInsn(GETFIELD,cn,"noises","["+SMPD);mv.visitLdcInsn(n.aux);mv.visitInsn(AALOAD);
+                    mv.visitVarInsn(ILOAD,2);mv.visitInsn(I2D);mv.visitVarInsn(DLOAD,8);mv.visitInsn(DDIV);mv.visitVarInsn(ILOAD,3);mv.visitInsn(I2D);mv.visitVarInsn(DLOAD,8);mv.visitInsn(DDIV);mv.visitVarInsn(ILOAD,4);mv.visitInsn(I2D);mv.visitVarInsn(DLOAD,8);mv.visitInsn(DDIV);
+                    mv.visitMethodInsn(INVOKEVIRTUAL,SMP,"sample","(DDD)D",false);mv.visitMethodInsn(INVOKESTATIC,"java/lang/Math","abs","(D)D",false);mv.visitInsn(DMUL);
                 }
-                case "ShiftedNoise" -> {
-                    DensityFunction sx = (DensityFunction) info.accessors[0].invoke(n);
-                    DensityFunction sy = (DensityFunction) info.accessors[1].invoke(n);
-                    DensityFunction sz = (DensityFunction) info.accessors[2].invoke(n);
-                    double xzS = ((Number) info.accessors[3].invoke(n)).doubleValue();
-                    double yS = ((Number) info.accessors[4].invoke(n)).doubleValue();
-                    DensityFunction.NoiseHolder nh = (DensityFunction.NoiseHolder) info.accessors[5].invoke(n);
-                    int ni = noiseIdx.get(nh.noise());
-                    mv.visitVarInsn(ALOAD, 0);
-                    mv.visitFieldInsn(GETFIELD, clsName, "noises", "[" + SAMPLER_DESC);
-                    mv.visitLdcInsn(ni);
-                    mv.visitInsn(AALOAD);
-                    mv.visitVarInsn(ILOAD, 2); mv.visitInsn(I2D); mv.visitLdcInsn(xzS); mv.visitInsn(DMUL);
-                    emitEval(mv, clsName, sx, refCounts, uncondCounts, cseSlots, nextSlot, depIdx, noiseIdx);
-                    mv.visitInsn(DADD);
-                    mv.visitVarInsn(ILOAD, 3); mv.visitInsn(I2D); mv.visitLdcInsn(yS); mv.visitInsn(DMUL);
-                    emitEval(mv, clsName, sy, refCounts, uncondCounts, cseSlots, nextSlot, depIdx, noiseIdx);
-                    mv.visitInsn(DADD);
-                    mv.visitVarInsn(ILOAD, 4); mv.visitInsn(I2D); mv.visitLdcInsn(xzS); mv.visitInsn(DMUL);
-                    emitEval(mv, clsName, sz, refCounts, uncondCounts, cseSlots, nextSlot, depIdx, noiseIdx);
-                    mv.visitInsn(DADD);
-                    mv.visitMethodInsn(INVOKEVIRTUAL, SAMPLER_INTERNAL, "sample", "(DDD)D", false);
-                }
-                default -> throw new IllegalStateException("Unsupported node: " + sn);
-            }
-
-            if (storeSlot) {
-                int s = nextSlot[0];
-                nextSlot[0] += 2;
-                mv.visitInsn(DUP2);
-                mv.visitVarInsn(DSTORE, s);
-                cseSlots.put(n, s);
+                case O_SPL -> { for(int cr:n.ex){Ir cn2=all.get(cr);if(cn2.op==O_CONST||cn2.lazy){mv.visitVarInsn(ALOAD,5);mv.visitLdcInsn(cr);emitLd(mv,cn,lSig,all,cn2,1,5,6,7,2,3,4);mv.visitInsn(DASTORE);}} mv.visitVarInsn(ALOAD,0);mv.visitFieldInsn(GETFIELD,cn,"splines","["+SPLD);mv.visitLdcInsn(n.aux);mv.visitInsn(AALOAD);mv.visitVarInsn(ALOAD,5);mv.visitMethodInsn(INVOKEVIRTUAL,SPL,"eval","([D)F",false);mv.visitInsn(F2D); }
+                case O_DEP -> { mv.visitVarInsn(ALOAD,0);mv.visitFieldInsn(GETFIELD,cn,"deps","["+DFD);mv.visitLdcInsn(n.aux);mv.visitInsn(AALOAD);mv.visitVarInsn(ALOAD,1);mv.visitMethodInsn(INVOKEINTERFACE,DF,"compute","("+CTXD+")D",true); }
+                case O_FLT -> { mv.visitVarInsn(ALOAD,0);mv.visitFieldInsn(GETFIELD,cn,"flats","["+DFD);mv.visitLdcInsn(n.aux);mv.visitInsn(AALOAD);mv.visitTypeInsn(NEW,SPC);mv.visitInsn(DUP);mv.visitVarInsn(ILOAD,2);mv.visitLdcInsn(-4);mv.visitInsn(IAND);mv.visitInsn(ICONST_0);mv.visitVarInsn(ILOAD,4);mv.visitLdcInsn(-4);mv.visitInsn(IAND);mv.visitMethodInsn(INVOKESPECIAL,SPC,"<init>","(III)V",false);mv.visitMethodInsn(INVOKEINTERFACE,DF,"compute","("+CTXD+")D",true); }
             }
         }
     }
-
     /* =========================================================================
      * 5. INTERVAL PROOF & DIAGNOSTICS (Fixed Mojang CamelCase Marker.Type!)
      * ========================================================================= */

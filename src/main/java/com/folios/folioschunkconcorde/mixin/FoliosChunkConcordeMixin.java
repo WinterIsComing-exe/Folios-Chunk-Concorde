@@ -1099,7 +1099,9 @@ public final class FoliosChunkConcordeMixin {
 
         @Inject(method = "saveChunkIfNeeded", at = @At("HEAD"), cancellable = true, require = 0)
         private void concorde$deferBusyAutosave(ChunkHolder holder, CallbackInfoReturnable<Boolean> cir) {
-            if (ParallelMailbox.isChunkBusy(this.level.dimension(), holder.getPos())) {
+            ChunkAccess c = holder.getLatestChunk();
+            if (ParallelMailbox.isChunkBusy(this.level.dimension(), holder.getPos())
+                    || (!SlipstreamIO.isShuttingDown() && c != null && c.getPersistedStatus() != ChunkStatus.FULL)) {
                 ConcordeTelemetry.autosaveDeferred.increment();
                 cir.setReturnValue(false);
             }

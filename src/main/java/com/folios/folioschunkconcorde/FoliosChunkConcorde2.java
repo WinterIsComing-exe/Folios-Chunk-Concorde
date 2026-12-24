@@ -212,6 +212,7 @@ public final class FoliosChunkConcorde2 {
     public static final class SlipstreamIO {
         private static volatile boolean shuttingDown = false;
         public static void setShuttingDown(boolean v) { shuttingDown = v; }
+        public static boolean isShuttingDown() { return shuttingDown; }
 
         private static final Set<WeakReference<Deflater>> ALL_DEFLATERS =
                 Collections.newSetFromMap(new ConcurrentHashMap<>());
@@ -221,8 +222,8 @@ public final class FoliosChunkConcorde2 {
             ALL_DEFLATERS.add(new WeakReference<>(d));
             return d;
         });
-        private static final ThreadLocal<byte[]> TL_IN_BUF = ThreadLocal.withInitial(() -> new byte[8192]);
-        private static final ThreadLocal<byte[]> TL_OUT_BUF = ThreadLocal.withInitial(() -> new byte[8192]);
+        private static final ThreadLocal<byte[]> TL_IN_BUF = ThreadLocal.withInitial(() -> new byte[65536]);
+        private static final ThreadLocal<byte[]> TL_OUT_BUF = ThreadLocal.withInitial(() -> new byte[65536]);
         private static final ThreadLocal<Integer> TL_LVL = ThreadLocal.withInitial(
                 () -> ConcordeConfig.current().deflateLevel);
         private static final ThreadLocal<Boolean> TL_IN_USE = ThreadLocal.withInitial(() -> Boolean.FALSE);

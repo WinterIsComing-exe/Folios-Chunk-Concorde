@@ -1076,7 +1076,7 @@ public final class FoliosChunkConcorde4 {
             return true;
         }
         static DensityFunction emit(DensityFunction rootDf,Build b,Ir root,List<Ir>u2,List<Ir>u3,List<Ir>lzs,int lc)throws Throwable{
-            String cn=PKG+"/ConcordeDf$"+SEQ.getAndIncrement(),sSig="(L"+cn+";"+CTXD+"III[D[II)V",lSig="(L"+cn+";"+CTXD+"III[D[II)D",iSig="("+DFD+"["+DFD+"["+SMPD+"["+SPLD+"["+DFD+"Z)V";
+            String cn=PKG+"/ConcordeDf$"+SEQ.getAndIncrement(),sSig="(L"+BASE+";"+CTXD+"III[D[II)V",lSig="(L"+BASE+";"+CTXD+"III[D[II)D",iSig="("+DFD+"["+DFD+"["+SMPD+"["+SPLD+"["+DFD+"Z)V";
             ClassWriter cw=new ClassWriter(ClassWriter.COMPUTE_FRAMES|ClassWriter.COMPUTE_MAXS){@Override protected String getCommonSuperClass(String t1,String t2){return"java/lang/Object";}};
             cw.visit(V21,ACC_PUBLIC|ACC_FINAL|ACC_SUPER,cn,null,BASE,null);
             MethodVisitor mv=cw.visitMethod(ACC_PUBLIC,"<init>",iSig,null,null);mv.visitCode();mv.visitVarInsn(ALOAD,0);for(int i=1;i<=6;i++)mv.visitVarInsn(i==6?ILOAD:ALOAD,i);mv.visitMethodInsn(INVOKESPECIAL,BASE,"<init>",iSig,false);mv.visitInsn(RETURN);mv.visitMaxs(0,0);mv.visitEnd();

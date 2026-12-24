@@ -531,8 +531,7 @@ public final class FoliosChunkConcorde4 {
                     if (fns != null && fns.isUnrolled()) noiseUnrolled++;
                 }
             } catch (Throwable t) {
-                if (!WARNED_COMPILE) {
-                    WARNED_COMPILE = true;
+                if (WARN_COUNT.getAndIncrement() < 8) {
                     FoliosChunkConcorde1.LOG.warn("[Concorde v8] ASM DF compiler fallback to AST CSE: {}", t.toString());
                 }
                 optimized = new NoiseRouter(rBarrier, rFlood, rSpread, rLava, rTemp, rVeg,
@@ -905,7 +904,7 @@ public final class FoliosChunkConcorde4 {
     }
 
     private static final class DfCompiler implements Opcodes {
-        private static final int MAX_ISLAND_NODES = 120;
+        private static final int MAX_ISLAND_NODES = 64;
         private static final String PKG_INTERNAL = "com/folios/folioschunkconcorde";
         private static final String DF_INTERNAL = "net/minecraft/world/level/levelgen/DensityFunction";
         private static final String DF_DESC = "L" + DF_INTERNAL + ";";
@@ -1005,13 +1004,14 @@ public final class FoliosChunkConcorde4 {
                 memo.put(compiled, compiled);
                 return compiled;
             } catch (Throwable t) {
-                if (!WARNED_COMPILE) {
-                    WARNED_COMPILE = true;
+                if (WARN_COUNT.getAndIncrement() < 8) {
                     FoliosChunkConcorde1.LOG.warn("[Concorde v8] Hidden-class emit fallback for {}: {}",
                             node.getClass().getSimpleName(), t.toString());
                 }
-                memo.put(node, node);
-                return node;
+                DensityFunction out = compileNonIslandChildren(node, pureSet, memo, noiseCache, compCount, depth);
+                memo.put(node, out);
+                if (out != node) memo.put(out, out);
+                return out;
             }
         }
 

@@ -350,15 +350,15 @@ public final class FoliosChunkConcordeMixin {
             if (f == null) { f = FastPerlinSampler.of((PerlinNoise) (Object) this); concorde$fp = f; }
             return f;
         }
-        @Inject(method = "getValue(DDD)D", at = @At("HEAD"), cancellable = true, require = 0)
-        private void concorde$fp3(double x, double y, double z, CallbackInfoReturnable<Double> cir) {
-            if (!ConcordeConfig.current().enabled || (Object) this.getClass() != PerlinNoise.class) return;
-            FastPerlinSampler f = concorde$get(); if (f != FastPerlinSampler.FAILED) cir.setReturnValue(f.sample3(x, y, z));
+        @WrapMethod(method = "getValue(DDD)D", require = 0)
+        private double concorde$fp3(double x, double y, double z, Operation<Double> original) {
+            if (!ConcordeConfig.current().enabled || (Object) this.getClass() != PerlinNoise.class) return original.call(x, y, z);
+            FastPerlinSampler f = concorde$get(); return f != FastPerlinSampler.FAILED ? f.sample3(x, y, z) : original.call(x, y, z);
         }
-        @Inject(method = "getValue(DDDDDZ)D", at = @At("HEAD"), cancellable = true, require = 0)
-        private void concorde$fp6(double x, double y, double z, double yS, double yM, boolean fixY, CallbackInfoReturnable<Double> cir) {
-            if (!ConcordeConfig.current().enabled || (Object) this.getClass() != PerlinNoise.class) return;
-            FastPerlinSampler f = concorde$get(); if (f != FastPerlinSampler.FAILED) cir.setReturnValue(f.sample6(x, y, z, yS, yM, fixY));
+        @WrapMethod(method = "getValue(DDDDDZ)D", require = 0)
+        private double concorde$fp6(double x, double y, double z, double yS, double yM, boolean fixY, Operation<Double> original) {
+            if (!ConcordeConfig.current().enabled || (Object) this.getClass() != PerlinNoise.class) return original.call(x, y, z, yS, yM, fixY);
+            FastPerlinSampler f = concorde$get(); return f != FastPerlinSampler.FAILED ? f.sample6(x, y, z, yS, yM, fixY) : original.call(x, y, z, yS, yM, fixY);
         }
     }
 

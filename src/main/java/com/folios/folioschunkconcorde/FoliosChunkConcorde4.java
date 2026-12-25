@@ -913,7 +913,7 @@ public final class FoliosChunkConcorde4 {
         }
         public void release() { owner.depth--; }
     }
-        static final class SlabFrame {
+            static final class SlabFrame {
         int depth; RegSlab[] pool = new RegSlab[32];
         RegSlab get(int nr, int ns) {
             int d = depth++; if (d >= pool.length) pool = Arrays.copyOf(pool, Math.max(d + 1, pool.length << 1));
@@ -1027,7 +1027,7 @@ public final class FoliosChunkConcorde4 {
                 try{switch(sn){
                     case"Constant"->{out=mk(O_CONST);out.k0=((Number)ri.accessors[0].invoke(df)).doubleValue();}
                     case"HolderHolder"->out=(ri.accessors[0].invoke(df) instanceof Holder<?>h&&h.isBound()&&h.value() instanceof DensityFunction ch)?lower(ch,d+1):dep(df);
-                                        case "Marker" -> {
+                                                            case "Marker" -> {
                         String mt = null; DensityFunction w = null;
                         for (int i = 0; i < ri.accessors.length; i++) {
                             Object v = ri.accessors[i].invoke(df);

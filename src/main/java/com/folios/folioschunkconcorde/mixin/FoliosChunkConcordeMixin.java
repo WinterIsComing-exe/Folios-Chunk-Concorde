@@ -1118,6 +1118,29 @@ public final class FoliosChunkConcordeMixin {
                 cir.setReturnValue(false);
             }
         }
+
+        @Inject(method = "save(Lnet/minecraft/world/level/chunk/ChunkAccess;)Z", at = @At("HEAD"), cancellable = true, require = 0)
+        private void concorde$stageProtoSave(ChunkAccess c, CallbackInfoReturnable<Boolean> cir) {
+            if (SlipstreamIO.isShuttingDown()) return;
+            if (c.getPersistedStatus() != ChunkStatus.FULL) {
+                CompoundTag tag = ChunkSerializer.write(this.level, c);
+                FoliosChunkConcorde2.ProtoStageCache.put(this.level.dimension(), c.getPos().toLong(), tag);
+                c.setUnsaved(false);
+                cir.setReturnValue(true);
+            } else {
+                FoliosChunkConcorde2.ProtoStageCache.remove(this.level.dimension(), c.getPos().toLong());
+            }
+        }
+
+        @Inject(method = "readChunk", at = @At("HEAD"), cancellable = true, require = 0)
+        private void concorde$readStagedProto(ChunkPos pos, CallbackInfoReturnable<CompletableFuture<java.util.Optional<CompoundTag>>> cir) {
+            CompoundTag staged = FoliosChunkConcorde2.ProtoStageCache.get(this.level.dimension(), pos.toLong());
+            if (staged != null) {
+                ConcordeTelemetry.stageCacheHits.increment();
+                cir.setReturnValue(CompletableFuture.completedFuture(java.util.Optional.of(staged.copy())));
+            }
+        }
+    }
         @Inject(method = "save(Lnet/minecraft/world/level/chunk/ChunkAccess;)Z", at = @At("HEAD"), cancellable = true, require = 0)
         private void concorde$skipEmptyProtoSave(ChunkAccess c, CallbackInfoReturnable<Boolean> cir) {
             if (SlipstreamIO.isShuttingDown() || !(c instanceof ProtoChunk pc) || c.getPersistedStatus() != ChunkStatus.EMPTY) return;

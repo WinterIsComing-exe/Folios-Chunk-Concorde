@@ -1124,6 +1124,7 @@ public final class FoliosChunkConcordeMixin {
             if (!c.getAllStarts().isEmpty() || !c.getAllReferences().isEmpty() || !c.getBlockEntitiesPos().isEmpty()
                     || !pc.getEntities().isEmpty() || c.getBlockTicks().count() > 0 || c.getFluidTicks().count() > 0) return;
             for (LevelChunkSection sec : c.getSections()) if (sec != null && !sec.hasOnlyAir()) return;
+            c.setUnsaved(false);
             cir.setReturnValue(false);
         }
     }

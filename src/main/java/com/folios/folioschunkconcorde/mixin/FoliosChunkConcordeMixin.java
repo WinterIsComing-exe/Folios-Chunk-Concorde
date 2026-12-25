@@ -1141,14 +1141,4 @@ public final class FoliosChunkConcordeMixin {
             }
         }
     }
-        @Inject(method = "save(Lnet/minecraft/world/level/chunk/ChunkAccess;)Z", at = @At("HEAD"), cancellable = true, require = 0)
-        private void concorde$skipEmptyProtoSave(ChunkAccess c, CallbackInfoReturnable<Boolean> cir) {
-            if (SlipstreamIO.isShuttingDown() || !(c instanceof ProtoChunk pc) || c.getPersistedStatus() != ChunkStatus.EMPTY) return;
-            if (!c.getAllStarts().isEmpty() || !c.getAllReferences().isEmpty() || !c.getBlockEntitiesPos().isEmpty()
-                    || !pc.getEntities().isEmpty() || c.getBlockTicks().count() > 0 || c.getFluidTicks().count() > 0) return;
-            for (LevelChunkSection sec : c.getSections()) if (sec != null && !sec.hasOnlyAir()) return;
-            c.setUnsaved(false);
-            cir.setReturnValue(false);
-        }
-    }
 }

@@ -425,12 +425,6 @@ public final class FoliosChunkConcordeMixin {
 
     @Mixin(NoiseChunk.class)
     public abstract static class NoiseChunkBandMixin {
-        @Shadow @Final private int cellCountY;
-        @Shadow @Final private int cellWidth;
-        @Shadow @Final private int cellHeight;
-        @Shadow private boolean fillingCell;
-        @Shadow abstract NoiseChunk forIndex(int arrayIndex);
-
         @Unique private Set<DensityFunction> concorde$pureNodes;
 
         @WrapOperation(method = "<init>",
@@ -459,20 +453,31 @@ public final class FoliosChunkConcordeMixin {
                 cir.setReturnValue(df);
             }
         }
+    }
 
+    /**
+     * NoiseChunk$1 is the provider that fills interpolation slices (one column of
+     * cellCountY+1 samples). While a band is active only the samples the cell loop
+     * will read are computed; entries above the band are never read.
+     */
+    @Mixin(targets = "net.minecraft.world.level.levelgen.NoiseChunk$1")
+    public abstract static class NoiseChunkSliceBandMixin {
         @Inject(method = "fillAllDirectly", at = @At("HEAD"), cancellable = true)
-        private void concorde$bandFillAllDirectly(double[] values, DensityFunction function, CallbackInfo ci) {
-            if (!NoiseBandEngine.hasActiveBand() || !this.fillingCell) return;
-            if (values.length != this.cellCountY + 1
-                    || values.length == this.cellWidth * this.cellWidth * this.cellHeight) return;
+        private void concorde$bandSlice(double[] values, DensityFunction function, CallbackInfo ci) {
+            if (!NoiseBandEngine.hasActiveBand()) return;
             int lo = Math.max(0, NoiseBandEngine.bandLo());
             int hi = Math.min(values.length - 1, NoiseBandEngine.bandHi());
-            if (function instanceof FoliosChunkConcorde4.ColumnCompiledDf col && col.concorde$canColumn() && this.cellWidth == 4 && lo <= hi) {
-                DensityFunction.FunctionContext cLo = this.forIndex(lo); int bx = cLo.blockX(), yLo = cLo.blockY(), bz = cLo.blockZ();
-                if ((bx & 3) == 0 && (bz & 3) == 0 && (hi == lo || this.forIndex(lo + 1).blockY() - yLo == this.cellHeight)) { col.concorde$evalColumn(values, lo, hi, bx, yLo, this.cellHeight, bz); ci.cancel(); return; }
-            }
-            for (int i = lo; i <= hi; i++) {
-                values[i] = function.compute(this.forIndex(i));
+            if (lo > hi) return;
+            DensityFunction.ContextProvider self = (DensityFunction.ContextProvider) (Object) this;
+            if (function instanceof FoliosChunkConcorde4.ColumnCompiledDf col && col.concorde$canColumn() && lo < hi) {
+                DensityFunction.FunctionContext first = self.forIndex(lo);
+                int bx = first.blockX(), yLo = first.blockY(), bz = first.blockZ();
+                int cellH = self.forIndex(lo + 1).blockY() - yLo;
+                col.concorde$evalColumn(values, lo, hi, bx, yLo, cellH, bz);
+            } else {
+                for (int i = lo; i <= hi; i++) {
+                    values[i] = function.compute(self.forIndex(i));
+                }
             }
             ci.cancel();
         }

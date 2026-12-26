@@ -657,6 +657,7 @@ public final class FoliosChunkConcorde1 {
         public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
             if ((mixinClassName.endsWith("$NoiseGenDoFillMixin")
                     || mixinClassName.endsWith("$NoiseChunkBandMixin")
+                    || mixinClassName.endsWith("$NoiseChunkSliceBandMixin")
                     || mixinClassName.endsWith("$RandomStateMixin")
                     || mixinClassName.endsWith("$PerlinNoiseFastMixin")
                     || mixinClassName.endsWith("$ImprovedNoiseFastMixin"))

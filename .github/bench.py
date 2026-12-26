@@ -378,18 +378,12 @@ def populate_parity_base(resolved):
                      os.path.join(PARITY_BASE_DIR, "mods", rec["filename"]))
 
 
-# TEMPORARY same-runner A/B of individual optimizations
-AB_EXTRA = []
-AB_VARIANTS = [("base", "off", "false"), ("column", "column", "false"), ("point", "point", "false"),
-               ("fullpoint", "fullpoint", "false"), ("fullcolumn", "fullcolumn", "false"), ("climate", "off", "true")]
-
-
 def jvm_args(gc_mode, gc_log_path, mwc):
     gc_log = f"-Xlog:gc=info:file={gc_log_path}:time,level,tags"
     common = [
         "-Xms6G", "-Xmx6G",
         "-XX:+AlwaysPreTouch", "-XX:+DisableExplicitGC", "-XX:+PerfDisableSharedMem",
-        f"-Dchunky.maxWorkingCount={mwc}", gc_log, *AB_EXTRA,
+        f"-Dchunky.maxWorkingCount={mwc}", gc_log,
     ]
     if gc_mode == "zgc":
         return common + ["-XX:+UseZGC", "-XX:+ZGenerational"]
@@ -1394,20 +1388,6 @@ def main():
             for rec in resolved.values():
                 manifest_lines.append(f"{rec['slug']}\t{rec['version']}\t{rec['type']}\t{rec['filename']}\t{rec['sha256'][:16]}")
             print(f"\n### Suite '{suite['name']}' resolved {len(resolved)} jars (auto-deps: {auto_deps})", flush=True)
-
-            rows = {}
-            for rep in range(REPS):
-                k = rep % len(AB_VARIANTS)
-                for name, slice_mode, climate in AB_VARIANTS[k:] + AB_VARIANTS[:k]:
-                    AB_EXTRA[:] = [f"-Dconcorde.ab.slice={slice_mode}", f"-Dconcorde.ab.climate={climate}"]
-                    res = run_one(suite["name"], resolved, GC_LIST[0], rep, "supersonic", tag_suffix="_" + name)
-                    cpu = res.get("cpu_ms")
-                    rows.setdefault(name, []).append((res["cps"], res["time_s"]))
-                    print(f"AB_RESULT {suite['name']} rep={rep} {name} cps={res['cps']:.2f}", flush=True)
-            for name, vals in rows.items():
-                c = sorted(v[0] for v in vals)
-                print(f"AB_MEDIAN {suite['name']} {name} median_cps={c[len(c)//2]:.2f} all={[round(x, 2) for x in c]}", flush=True)
-            raise SystemExit(0)
 
             for gc_mode in GC_LIST:
                 for rep in range(REPS):

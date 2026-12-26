@@ -464,21 +464,13 @@ public final class FoliosChunkConcordeMixin {
     public abstract static class NoiseChunkSliceBandMixin {
         @Inject(method = "fillAllDirectly", at = @At("HEAD"), cancellable = true)
         private void concorde$bandSlice(double[] values, DensityFunction function, CallbackInfo ci) {
-            String ab = com.folios.folioschunkconcorde.FlatClimateTree.AB_SLICE;
-            if (!NoiseBandEngine.hasActiveBand() || ab.equals("off")) return;
+            if (!NoiseBandEngine.hasActiveBand()) return;
             int lo = Math.max(0, NoiseBandEngine.bandLo());
             int hi = Math.min(values.length - 1, NoiseBandEngine.bandHi());
             if (lo > hi) return;
             DensityFunction.ContextProvider self = (DensityFunction.ContextProvider) (Object) this;
-            if (ab.endsWith("column") && function instanceof FoliosChunkConcorde4.ColumnCompiledDf col && col.concorde$canColumn() && lo < hi) {
-                DensityFunction.FunctionContext first = self.forIndex(lo);
-                int bx = first.blockX(), yLo = first.blockY(), bz = first.blockZ();
-                int cellH = self.forIndex(lo + 1).blockY() - yLo;
-                col.concorde$evalColumn(values, lo, hi, bx, yLo, cellH, bz);
-            } else {
-                for (int i = lo; i <= hi; i++) {
-                    values[i] = function.compute(self.forIndex(i));
-                }
+            for (int i = lo; i <= hi; i++) {
+                values[i] = function.compute(self.forIndex(i));
             }
             ci.cancel();
         }
@@ -492,7 +484,7 @@ public final class FoliosChunkConcordeMixin {
         @WrapMethod(method = "findValueIndex(Lnet/minecraft/world/level/biome/Climate$TargetPoint;)Ljava/lang/Object;")
         private Object concorde$flatSearch(net.minecraft.world.level.biome.Climate.TargetPoint point,
                                            Operation<Object> original) {
-            if (!ConcordeConfig.current().enabled || !com.folios.folioschunkconcorde.FlatClimateTree.AB_CLIMATE || concorde$flatUnavailable) return original.call(point);
+            if (!ConcordeConfig.current().enabled || concorde$flatUnavailable) return original.call(point);
             com.folios.folioschunkconcorde.FlatClimateTree flat = concorde$flat;
             if (flat == null) {
                 try {
@@ -521,8 +513,7 @@ public final class FoliosChunkConcordeMixin {
         @WrapMethod(method = "fillArray")
         private void concorde$bandedSlice(double[] values, DensityFunction.ContextProvider provider,
                                           Operation<Void> original) {
-            if (com.folios.folioschunkconcorde.FlatClimateTree.AB_SLICE.startsWith("full")
-                    && NoiseBandEngine.hasActiveBand() && !(provider instanceof NoiseChunk)) {
+            if (NoiseBandEngine.hasActiveBand() && !(provider instanceof NoiseChunk)) {
                 provider.fillAllDirectly(values, this.noiseFiller);
             } else {
                 original.call(values, provider);

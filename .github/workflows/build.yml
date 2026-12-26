@@ -30,17 +30,3 @@ jobs:
           name: folioschunkconcorde-jar
           path: build/libs/*.jar
           if-no-files-found: error
-
-      - name: Inspect mixin targets (temporary)
-        run: |
-          JAR=$(ls build/moddev/artifacts/*.jar | grep -v -E 'sources|resources' | head -n 1)
-          echo "$JAR"
-          P=net.minecraft.world.level.levelgen
-          javap -p -classpath "$JAR" "$P.NoiseChunk" "$P.NoiseChunk\$1" "$P.NoiseChunk\$NoiseInterpolator"
-          for c in "$P.structure.templatesystem.StructureTemplate\$Palette"; do
-            javap -p -c -classpath "$JAR" "$c" | grep -E 'class|newHashMap|ConcurrentHashMap|computeIfAbsent|invokestatic'
-          done
-          echo "--- fillSlice / interpolator fill ---"
-          javap -p -c -classpath "$JAR" "$P.NoiseChunk" | awk '/void fillSlice\(/,/areturn|  return/' | grep -E 'invoke|getfield'
-          javap -p -c -classpath "$JAR" "$P.NoiseChunk\$NoiseInterpolator" | awk '/public void fillArray\(/,/  return/'
-          javap -p -s -classpath "$JAR" 'net.minecraft.world.level.biome.Climate$ParameterList' | grep -A1 -E 'findValueIndex|index'

@@ -15,10 +15,6 @@ import java.util.List;
  * distance sum once it can no longer beat the best candidate.
  */
 public final class FlatClimateTree {
-    /* TEMPORARY A/B switches */
-    public static final String AB_SLICE = System.getProperty("concorde.ab.slice", "fullcolumn");
-    public static final boolean AB_CLIMATE = !"false".equals(System.getProperty("concorde.ab.climate"));
-
     private static final int PARAMS = 7;
     private static final int STRIDE = PARAMS * 2;
 

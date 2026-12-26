@@ -101,10 +101,17 @@ public final class FoliosChunkConcorde4 {
                 return p512;
             } catch (Throwable ignored) { return FAILED_P512; }
         }
+        /** SimplexNoise.GRADIENT, padded to four entries per direction. */
+        private static final double[] GRAD = {
+             1, 1, 0, 0,  -1, 1, 0, 0,   1,-1, 0, 0,  -1,-1, 0, 0,
+             1, 0, 1, 0,  -1, 0, 1, 0,   1, 0,-1, 0,  -1, 0,-1, 0,
+             0, 1, 1, 0,   0,-1, 1, 0,   0, 1,-1, 0,   0,-1,-1, 0,
+             1, 1, 0, 0,   0,-1, 1, 0,  -1, 1, 0, 0,   0,-1,-1, 0};
+        /* Multiply through a table, as vanilla does: selecting signs with branches
+           mispredicts on the (effectively random) hash bits. */
         static double gradDot(int h, double x, double y, double z) {
-            int m = h & 15;
-            double u = ((0x50FF >> m) & 1) != 0 ? x : y, v = ((0x500F >> m) & 1) != 0 ? y : z;
-            return (((0xEAAA >> m) & 1) != 0 ? -u : u) + (((0x8CCC >> m) & 1) != 0 ? -v : v);
+            int m = (h & 15) << 2;
+            return GRAD[m] * x + GRAD[m | 1] * y + GRAD[m | 2] * z;
         }
         static double ss(double t) { return t * t * t * (t * (t * 6.0 - 15.0) + 10.0); }
         static double lerpAt(int[] p, int o, int xi, int yi, int zi, double fx, double fyg, double fz, double sx, double sy, double sz) {

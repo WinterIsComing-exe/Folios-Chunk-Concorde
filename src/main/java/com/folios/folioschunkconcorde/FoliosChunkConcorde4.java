@@ -128,9 +128,10 @@ public final class FoliosChunkConcorde4 {
         static final Field F_AM = FoliosChunkConcorde1.findField(PerlinNoise.class, "amplitudes");
         static final Field F_IF = FoliosChunkConcorde1.findField(PerlinNoise.class, "lowestFreqInputFactor");
         static final Field F_VF = FoliosChunkConcorde1.findField(PerlinNoise.class, "lowestFreqValueFactor");
-        public static final FastPerlinSampler FAILED = new FastPerlinSampler(new int[0], new double[0], new double[0], new double[0], new double[0], new double[0]);
-        final int[] pPool; final int[] yi0; final double[] xs, ys, zs, inf, ws, fy0, sy0; final int n;
-        FastPerlinSampler(int[] pPool, double[] xs, double[] ys, double[] zs, double[] inf, double[] ws) {
+        public static final FastPerlinSampler FAILED = new FastPerlinSampler(new int[0], new double[0], new double[0], new double[0], new double[0], new double[0], new double[0]);
+        final int[] pPool; final int[] yi0; final double[] xs, ys, zs, inf, ws, vf, fy0, sy0; final int n;
+        FastPerlinSampler(int[] pPool, double[] xs, double[] ys, double[] zs, double[] inf, double[] ws, double[] vf) {
+            this.vf = vf;
             this.pPool = pPool; this.xs = xs; this.ys = ys; this.zs = zs; this.inf = inf; this.ws = ws; this.n = ws.length;
             this.yi0 = new int[n]; this.fy0 = new double[n]; this.sy0 = new double[n];
             for (int i = 0; i < n; i++) { int iy = Mth.floor(ys[i]); double f = ys[i] - iy; yi0[i] = iy & 255; fy0[i] = f; sy0[i] = FastImprovedNoise.ss(f); }
@@ -144,31 +145,31 @@ public final class FoliosChunkConcorde4 {
                 if (lv == null || am == null || am.size() < lv.length) return FAILED;
                 int c = 0; double s2 = d2;
                 for (int i = 0; i < lv.length; i++) { if (lv[i] != null && am.getDouble(i) * s2 != 0.0) c++; s2 /= 2.0; }
-                int[] pool = new int[c << 9]; double[] xs = new double[c], ys = new double[c], zs = new double[c], inf = new double[c], ws = new double[c];
+                int[] pool = new int[c << 9]; double[] xs = new double[c], ys = new double[c], zs = new double[c], inf = new double[c], ws = new double[c], vf = new double[c];
                 int k = 0;
                 for (int i = 0; i < lv.length; i++) {
-                    ImprovedNoise o = lv[i]; double w = am.getDouble(i) * d2;
-                    if (o != null && w != 0.0) {
+                    ImprovedNoise o = lv[i]; double w = am.getDouble(i);
+                    if (o != null && w * d2 != 0.0) {
                         int[] q = FastImprovedNoise.buildP512(o); if (q.length != 512) return FAILED;
                         System.arraycopy(q, 0, pool, k << 9, 512);
                         xs[k] = FastImprovedNoise.F_XO.getDouble(o); ys[k] = FastImprovedNoise.F_YO.getDouble(o);
-                        zs[k] = FastImprovedNoise.F_ZO.getDouble(o); inf[k] = d1; ws[k] = w; k++;
+                        zs[k] = FastImprovedNoise.F_ZO.getDouble(o); inf[k] = d1; ws[k] = w; vf[k] = d2; k++;
                     }
                     d1 *= 2.0; d2 /= 2.0;
                 }
-                return new FastPerlinSampler(pool, xs, ys, zs, inf, ws);
+                return new FastPerlinSampler(pool, xs, ys, zs, inf, ws, vf);
             } catch (Throwable ignored) { return FAILED; }
         }
         static double wf(double v) { return (v > -1.6777215E7 && v < 1.6777215E7) ? v : v - (double) Mth.lfloor(v / 3.3554432E7 + 0.5) * 3.3554432E7; }
         public double sampleY0(double x, double z) {
             int[] p = pPool;
-            if (n == 1) { double f=inf[0],d0=wf(x*f)+xs[0],d2=wf(z*f)+zs[0]; int ix=Mth.floor(d0),iz=Mth.floor(d2); double fx=d0-ix,fz=d2-iz; return ws[0]*FastImprovedNoise.lerpAt(p,0,ix&255,yi0[0],iz&255,fx,fy0[0],fz,FastImprovedNoise.ss(fx),sy0[0],FastImprovedNoise.ss(fz)); }
-            if (n == 2) { double f0=inf[0],a0=wf(x*f0)+xs[0],b0=wf(z*f0)+zs[0],f1=inf[1],a1=wf(x*f1)+xs[1],b1=wf(z*f1)+zs[1]; int x0=Mth.floor(a0),z0=Mth.floor(b0),x1=Mth.floor(a1),z1=Mth.floor(b1); double fx0=a0-x0,fz0=b0-z0,fx1=a1-x1,fz1=b1-z1; return ws[0]*FastImprovedNoise.lerpAt(p,0,x0&255,yi0[0],z0&255,fx0,fy0[0],fz0,FastImprovedNoise.ss(fx0),sy0[0],FastImprovedNoise.ss(fz0))+ws[1]*FastImprovedNoise.lerpAt(p,512,x1&255,yi0[1],z1&255,fx1,fy0[1],fz1,FastImprovedNoise.ss(fx1),sy0[1],FastImprovedNoise.ss(fz1)); }
+            if (n == 1) { double f=inf[0],d0=wf(x*f)+xs[0],d2=wf(z*f)+zs[0]; int ix=Mth.floor(d0),iz=Mth.floor(d2); double fx=d0-ix,fz=d2-iz; return ws[0]*FastImprovedNoise.lerpAt(p,0,ix&255,yi0[0],iz&255,fx,fy0[0],fz,FastImprovedNoise.ss(fx),sy0[0],FastImprovedNoise.ss(fz))*vf[0]; }
+            if (n == 2) { double f0=inf[0],a0=wf(x*f0)+xs[0],b0=wf(z*f0)+zs[0],f1=inf[1],a1=wf(x*f1)+xs[1],b1=wf(z*f1)+zs[1]; int x0=Mth.floor(a0),z0=Mth.floor(b0),x1=Mth.floor(a1),z1=Mth.floor(b1); double fx0=a0-x0,fz0=b0-z0,fx1=a1-x1,fz1=b1-z1; return ws[0]*FastImprovedNoise.lerpAt(p,0,x0&255,yi0[0],z0&255,fx0,fy0[0],fz0,FastImprovedNoise.ss(fx0),sy0[0],FastImprovedNoise.ss(fz0))*vf[0]+ws[1]*FastImprovedNoise.lerpAt(p,512,x1&255,yi0[1],z1&255,fx1,fy0[1],fz1,FastImprovedNoise.ss(fx1),sy0[1],FastImprovedNoise.ss(fz1))*vf[1]; }
             double sum = 0.0;
             for (int i = 0; i < n; i++) {
                 double f = inf[i], d0 = wf(x * f) + xs[i], d2 = wf(z * f) + zs[i];
                 int ix = Mth.floor(d0), iz = Mth.floor(d2); double fx = d0 - ix, fz = d2 - iz;
-                sum += ws[i] * FastImprovedNoise.lerpAt(p, i << 9, ix & 255, yi0[i], iz & 255, fx, fy0[i], fz, FastImprovedNoise.ss(fx), sy0[i], FastImprovedNoise.ss(fz));
+                sum += ws[i] * FastImprovedNoise.lerpAt(p, i << 9, ix & 255, yi0[i], iz & 255, fx, fy0[i], fz, FastImprovedNoise.ss(fx), sy0[i], FastImprovedNoise.ss(fz)) * vf[i];
             }
             return sum;
         }
@@ -178,14 +179,14 @@ public final class FoliosChunkConcorde4 {
             for (int i = 0; i < n; i++) {
                 double f = inf[i], d0 = wf(x * f) + xs[i], d1 = wf(y * f) + ys[i], d2 = wf(z * f) + zs[i];
                 int ix = Mth.floor(d0), iy = Mth.floor(d1), iz = Mth.floor(d2); double fx = d0 - ix, fy = d1 - iy, fz = d2 - iz;
-                sum += ws[i] * FastImprovedNoise.lerpAt(p, i << 9, ix & 255, iy & 255, iz & 255, fx, fy, fz, FastImprovedNoise.ss(fx), FastImprovedNoise.ss(fy), FastImprovedNoise.ss(fz));
+                sum += ws[i] * FastImprovedNoise.lerpAt(p, i << 9, ix & 255, iy & 255, iz & 255, fx, fy, fz, FastImprovedNoise.ss(fx), FastImprovedNoise.ss(fy), FastImprovedNoise.ss(fz)) * vf[i];
             }
             return sum;
         }
         public double sample6(double x, double y, double z, double yS, double yM, boolean fixY) {
             if (yS == 0.0 && !fixY) return sample3(x, y, z);
             double sum = 0.0; int[] p = pPool;
-            for (int i = 0; i < n; i++) { double f = inf[i]; sum += ws[i] * FastImprovedNoise.sample(p, i << 9, wf(x * f), fixY ? -ys[i] : wf(y * f), wf(z * f), xs[i], ys[i], zs[i], yS * f, yM * f); }
+            for (int i = 0; i < n; i++) { double f = inf[i]; sum += ws[i] * FastImprovedNoise.sample(p, i << 9, wf(x * f), fixY ? -ys[i] : wf(y * f), wf(z * f), xs[i], ys[i], zs[i], yS * f, yM * f) * vf[i]; }
             return sum;
         }
     }

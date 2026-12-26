@@ -822,7 +822,12 @@ def summarize_jfr(jfr_path, label):
     if js.returncode != 0: print(f"  WARN: [{label}] jfr summary rc={js.returncode}: {js.stderr[:200]}", flush=True)
     je = subprocess.run(["jfr", "print", "--events", "jdk.ExecutionSample", jfr_path], capture_output=True, text=True, timeout=60)
     leaf, inc, in_st, got = {}, {}, False, False
+    threads = {}
     for ln in je.stdout.splitlines():
+        mt = re.search(r'sampledThread = "([^"]+)"', ln)
+        if mt:
+            tn = re.sub(r"[-# ]*\d+$", "", mt.group(1))
+            threads[tn] = threads.get(tn, 0) + 1
         if "stackTrace = [" in ln: in_st, got = True, False; continue
         if in_st:
             if ln.strip() == "]": in_st = False; continue
@@ -846,11 +851,21 @@ def summarize_jfr(jfr_path, label):
         mp = re.search(r"parkedClass = ([^\s(]+)", ln)
         if mp: k = mp.group(1); parks[k] = (parks.get(k, (0, 0.0))[0] + 1, parks.get(k, (0, 0.0))[1] + d_cur); d_cur = 0.0
     parts = [js.stdout[:1200].strip()]
-    parts.append("Top Leaf (Self-Time) Frames:\n" + "\n".join(f"  {c:6d}  {f}" for f, c in sorted(leaf.items(), key=lambda x: -x[1])[:12]))
-    parts.append("Top Inclusive Frames:\n" + "\n".join(f"  {c:6d}  {f}" for f, c in sorted(inc.items(), key=lambda x: -x[1])[:12]))
+    parts.append("Top Leaf (Self-Time) Frames:\n" + "\n".join(f"  {c:6d}  {f}" for f, c in sorted(leaf.items(), key=lambda x: -x[1])[:45]))
+    parts.append("Top Inclusive Frames:\n" + "\n".join(f"  {c:6d}  {f}" for f, c in sorted(inc.items(), key=lambda x: -x[1])[:60]))
+    parts.append("Samples By Thread:\n" + "\n".join(f"  {c:6d}  {f}" for f, c in sorted(threads.items(), key=lambda x: -x[1])[:15]))
     parts.append("Top Allocations (MB):\n" + "\n".join(f"  {b/1048576:6.1f}MB  {k}" for k, b in sorted(alloc.items(), key=lambda x: -x[1])[:10]))
     parts.append("Top Thread Parks:\n" + "\n".join(f"  {v[0]:5d}x {v[1]:7.1f}ms  {k}" for k, v in sorted(parks.items(), key=lambda x: -x[1][1])[:10]))
     return "\n\n".join(parts)
+
+def proc_cpu_seconds(pid):
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            parts = f.read().rsplit(")", 1)[1].split()
+        return (int(parts[11]) + int(parts[12])) / os.sysconf("SC_CLK_TCK")
+    except Exception:
+        return 0.0
+
 
 def run_one(suite_name, resolved_mods, gc_mode, rep, mode, radius=RADIUS, mwc=MAX_WORKING,
             stage_profiler=False, prop_overrides=None, tag_suffix="", use_jfr=False, is_soak=False):
@@ -891,10 +906,12 @@ def run_one(suite_name, resolved_mods, gc_mode, rep, mode, radius=RADIUS, mwc=MA
                 soak_samples.append(time.monotonic())
 
         t_meas_0 = time.time()
+        cpu_0 = proc_cpu_seconds(java_pid)
         n, dt, cps, inst, max_gap_s = sess.run_chunky(
             CENTER_X, CENTER_Z, radius, timeout=(4800 if is_soak else 1500),
             sample_cb=(soak_cb if is_soak else None))
         t_meas_1 = time.time()
+        cores_used = max(0.0, proc_cpu_seconds(java_pid) - cpu_0) / max(0.001, t_meas_1 - t_meas_0)
 
         if use_jfr:
             subprocess.run(["jcmd", str(java_pid), "JFR.dump", "name=concorde", f"filename={jfr_path}"],
@@ -903,7 +920,7 @@ def run_one(suite_name, resolved_mods, gc_mode, rep, mode, radius=RADIUS, mwc=MA
                            capture_output=True, text=True, timeout=15)
             jfr_summary = summarize_jfr(jfr_path, label)
 
-        print(f"  MEASURED={n}c in {dt:.1f}s ({cps:.2f} CPS | inst {inst['text']} | maxGap={max_gap_s:.1f}s | zRate={inst['zero_rates']})", flush=True)
+        print(f"  MEASURED={n}c in {dt:.1f}s ({cps:.2f} CPS | inst {inst['text']} | maxGap={max_gap_s:.1f}s | zRate={inst['zero_rates']} | cores={cores_used:.2f} | cpu_ms/chunk={cores_used * 1000.0 / max(0.001, cps):.1f})", flush=True)
 
         stats = diag = stages = post_flush_stats = ""
         if mode != "vanilla":
@@ -1409,10 +1426,11 @@ def main():
                     flush_summary(all_suites, manifest_lines, raw_blocks)
 
             if RUN_JFR and has_budget(300) and (len(suites) == 1 or suite["name"] == "terratonic"):
-                jr = run_one(suite["name"], resolved, GC_LIST[0], 0, "supersonic" if "supersonic" in MODES else "subsonic",
-                             radius=min(RADIUS, 320), mwc=MAX_WORKING, use_jfr=True, tag_suffix="_jfr")
-                sr["jfr"] = jr["jfr_summary"]
-                raw_blocks.append(f"--- JFR {suite['name']} ---\n{jr['jfr_summary']}")
+                for jm in [m for m in ("vanilla", "supersonic") if m in MODES]:
+                    jr = run_one(suite["name"], resolved, GC_LIST[0], 0, jm,
+                                 radius=min(RADIUS, 400), mwc=MAX_WORKING, use_jfr=True, tag_suffix="_jfr")
+                    print(f"\n##### JFR {suite['name']} {jm} #####\n{jr['jfr_summary']}\n##### END JFR #####", flush=True)
+                    sr["jfr"] += f"[{jm}]\n{jr['jfr_summary'][:6000]}\n"
                 flush_summary(all_suites, manifest_lines, raw_blocks)
 
             if RUN_ABLATION and has_budget(420):
@@ -1440,6 +1458,8 @@ def main():
                 break
 
     flush_summary(all_suites, manifest_lines, raw_blocks)
+    with open(os.path.join(OUT_DIR, "summary.md")) as f:
+        print("\n##### SUMMARY #####\n" + f.read() + "\n##### END SUMMARY #####", flush=True)
     print("\n=== Concorde v8.0 Worldgen Lab Complete ===", flush=True)
 
 

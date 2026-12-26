@@ -806,7 +806,7 @@ public final class FoliosChunkConcorde3 {
 
         public static ObjectArrayList<StructureTemplate.StructureBlockInfo> getCachedJigsaw(
                 StructureTemplate tpl, BlockPos offset, StructurePlaceSettings settings, Block block, boolean absolute) {
-            if (block != Blocks.JIGSAW || !isSinglePaletteCacheable(tpl, settings)) return null;
+            if (!absolute || block != Blocks.JIGSAW || !isSinglePaletteCacheable(tpl, settings)) return null;
             int slot = settings.getRotation().ordinal() * 3 + settings.getMirror().ordinal();
             if (slot < 0 || slot >= 12) return null;
             if (!((Object) tpl instanceof StructureTemplateDuck duck)) return null;
@@ -837,7 +837,7 @@ public final class FoliosChunkConcorde3 {
         public static void storeCachedJigsaw(StructureTemplate tpl, StructurePlaceSettings settings,
                                              BlockPos offset, boolean absolute,
                                              ObjectArrayList<StructureTemplate.StructureBlockInfo> list) {
-            if (list == null || !isSinglePaletteCacheable(tpl, settings)) return;
+            if (!absolute || list == null || !isSinglePaletteCacheable(tpl, settings)) return;
             int slot = settings.getRotation().ordinal() * 3 + settings.getMirror().ordinal();
             if (slot < 0 || slot >= 12) return;
             if (!((Object) tpl instanceof StructureTemplateDuck duck)) return;

@@ -30,3 +30,13 @@ jobs:
           name: folioschunkconcorde-jar
           path: build/libs/*.jar
           if-no-files-found: error
+
+      - name: Inspect mixin targets (temporary)
+        run: |
+          JAR=$(ls build/moddev/artifacts/*.jar | grep -v -E 'sources|resources' | head -n 1)
+          echo "$JAR"
+          P=net.minecraft.world.level.levelgen
+          javap -p -classpath "$JAR" "$P.NoiseChunk" "$P.NoiseChunk\$1" "$P.NoiseChunk\$NoiseInterpolator"
+          for c in "$P.structure.templatesystem.StructureTemplate\$Palette"; do
+            javap -p -c -classpath "$JAR" "$c" | grep -E 'class|newHashMap|ConcurrentHashMap|computeIfAbsent|invokestatic'
+          done

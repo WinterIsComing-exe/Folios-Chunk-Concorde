@@ -182,7 +182,6 @@ public final class FoliosChunkConcorde1 {
         FoliosChunkConcorde4.clearCaches();
         BaseHeightCache.clear();
         FastChunkNbt.clearCaches();
-        FoliosChunkConcorde2.ProtoStageCache.clearAll();
     }
 
     public static final class ServerHooks {
@@ -239,7 +238,6 @@ public final class FoliosChunkConcorde1 {
         public static void onLevelUnload(LevelEvent.Unload e) {
             if (e.getLevel() instanceof ServerLevel sl) {
                 ParallelMailbox.clearDim(sl.dimension());
-                FoliosChunkConcorde2.ProtoStageCache.clear(sl.dimension());
             }
         }
 
@@ -791,7 +789,6 @@ public final class FoliosChunkConcorde1 {
         public static final LongAdder deflateChunks = new LongAdder();
         public static final LongAdder autosaveDeferred = new LongAdder();
         public static final LongAdder fallbackErrors = new LongAdder();
-        public static final LongAdder stageCacheHits = new LongAdder();
 
         public static final LongAdder totalFullChunks = new LongAdder();
 

@@ -806,7 +806,7 @@ public final class FoliosChunkConcordeMixin {
                                         curSec.setBlockState(lx, ly, lz, st, false);
                                     }
                                     dirty[sy] = true;
-                                    if (aquifer != null && aquifer.shouldScheduleFluidUpdate()) {
+                                    if (aquifer != null && aquifer.shouldScheduleFluidUpdate() && !st.getFluidState().isEmpty()) {
                                         mpos.set(wx, wy, wz);
                                         chunk.markPosForPostprocessing(mpos);
                                     }
@@ -1116,28 +1116,6 @@ public final class FoliosChunkConcordeMixin {
             if (ParallelMailbox.isChunkBusy(this.level.dimension(), holder.getPos())) {
                 ConcordeTelemetry.autosaveDeferred.increment();
                 cir.setReturnValue(false);
-            }
-        }
-
-        @Inject(method = "save(Lnet/minecraft/world/level/chunk/ChunkAccess;)Z", at = @At("HEAD"), cancellable = true, require = 0)
-        private void concorde$stageProtoSave(ChunkAccess c, CallbackInfoReturnable<Boolean> cir) {
-            if (SlipstreamIO.isShuttingDown()) return;
-            if (c.getPersistedStatus() != ChunkStatus.FULL) {
-                CompoundTag tag = ChunkSerializer.write(this.level, c);
-                FoliosChunkConcorde2.ProtoStageCache.put(this.level.dimension(), c.getPos().toLong(), tag);
-                c.setUnsaved(false);
-                cir.setReturnValue(true);
-            } else {
-                FoliosChunkConcorde2.ProtoStageCache.remove(this.level.dimension(), c.getPos().toLong());
-            }
-        }
-
-        @Inject(method = "readChunk", at = @At("HEAD"), cancellable = true, require = 0)
-        private void concorde$readStagedProto(ChunkPos pos, CallbackInfoReturnable<CompletableFuture<java.util.Optional<CompoundTag>>> cir) {
-            CompoundTag staged = FoliosChunkConcorde2.ProtoStageCache.get(this.level.dimension(), pos.toLong());
-            if (staged != null) {
-                ConcordeTelemetry.stageCacheHits.increment();
-                cir.setReturnValue(CompletableFuture.completedFuture(java.util.Optional.of(staged.copy())));
             }
         }
     }

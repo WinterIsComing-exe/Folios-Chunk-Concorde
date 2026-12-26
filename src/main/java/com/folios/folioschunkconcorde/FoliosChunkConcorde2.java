@@ -1120,29 +1120,4 @@ public final class FoliosChunkConcorde2 {
             }
         }
     }
-    public static final class ProtoStageCache {
-        private static final int CAP = 1024;
-        private static final ConcurrentHashMap<ResourceKey<Level>, it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap<CompoundTag>> DIMS = new ConcurrentHashMap<>(4);
-        private static it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap<CompoundTag> getMap(ResourceKey<Level> dim) {
-            return DIMS.computeIfAbsent(dim, d -> new it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap<>(256));
-        }
-        public static synchronized CompoundTag get(ResourceKey<Level> dim, long key) {
-            it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap<CompoundTag> m = DIMS.get(dim);
-            return m != null ? m.getAndMoveToFirst(key) : null;
-        }
-        public static synchronized void put(ResourceKey<Level> dim, long key, CompoundTag tag) {
-            it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap<CompoundTag> m = getMap(dim);
-            m.putAndMoveToFirst(key, tag);
-            if (m.size() > CAP) m.removeLast();
-        }
-        public static synchronized void remove(ResourceKey<Level> dim, long key) {
-            it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap<CompoundTag> m = DIMS.get(dim);
-            if (m != null) m.remove(key);
-        }
-        public static synchronized void clear(ResourceKey<Level> dim) {
-            it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap<CompoundTag> m = DIMS.get(dim);
-            if (m != null) m.clear();
-        }
-        public static synchronized void clearAll() { DIMS.clear(); }
-    }
 }

@@ -658,6 +658,7 @@ public final class FoliosChunkConcorde1 {
             if ((mixinClassName.endsWith("$NoiseGenDoFillMixin")
                     || mixinClassName.endsWith("$NoiseChunkBandMixin")
                     || mixinClassName.endsWith("$NoiseChunkSliceBandMixin")
+                    || mixinClassName.endsWith("$NoiseInterpolatorSliceMixin")
                     || mixinClassName.endsWith("$RandomStateMixin")
                     || mixinClassName.endsWith("$PerlinNoiseFastMixin")
                     || mixinClassName.endsWith("$ImprovedNoiseFastMixin"))

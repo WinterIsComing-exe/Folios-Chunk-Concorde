@@ -33,6 +33,7 @@
     "FoliosChunkConcordeMixin$NoiseChunkBandMixin",
     "FoliosChunkConcordeMixin$NoiseChunkSliceBandMixin",
     "FoliosChunkConcordeMixin$ClimateIndexMixin",
+    "FoliosChunkConcordeMixin$NoiseInterpolatorSliceMixin",
     "FoliosChunkConcordeMixin$RandomStateMixin",
     "FoliosChunkConcordeMixin$NoiseGenBaseHeightMixin",
     "FoliosChunkConcordeMixin$NoiseGenDoFillMixin",

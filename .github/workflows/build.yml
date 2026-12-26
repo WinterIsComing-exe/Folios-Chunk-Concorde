@@ -40,3 +40,6 @@ jobs:
           for c in "$P.structure.templatesystem.StructureTemplate\$Palette"; do
             javap -p -c -classpath "$JAR" "$c" | grep -E 'class|newHashMap|ConcurrentHashMap|computeIfAbsent|invokestatic'
           done
+          echo "--- fillSlice / interpolator fill ---"
+          javap -p -c -classpath "$JAR" "$P.NoiseChunk" | awk '/void fillSlice\(/,/areturn|  return/' | grep -E 'invoke|getfield'
+          javap -p -c -classpath "$JAR" "$P.NoiseChunk\$NoiseInterpolator" | awk '/public void fillArray\(/,/  return/'

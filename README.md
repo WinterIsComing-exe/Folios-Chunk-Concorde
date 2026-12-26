@@ -1,4 +1,4 @@
-# Folio's Chunk Concorde (`v1.0.0`)
+# Folio's Chunk Concorde (`v1.0.1`)
 
 Standalone, pure-JVM worldgen and pregeneration accelerator for **Minecraft 1.21.1 / NeoForge 21.1.268 / Java 21**.
 
@@ -6,7 +6,7 @@ Standalone, pure-JVM worldgen and pregeneration accelerator for **Minecraft 1.21
 - **Zero C2ME dependency**
 - **Standard vanilla `.mca` saves** — zero custom chunk NBT, safe to install and uninstall
 - **Zero tick skipping** — does not pause farms, spawners, or contraptions at 0 players
-- **Compact & parity-safe** — keeps vanilla terrain, caves, ores, structures, biomes, light, block entities, entities, POI, and loot
+- **Parity-checked** — biomes and structure placement matched vanilla in the checks below; `supersonic` can differ in more individual blocks than two vanilla runs differ from each other
 
 ---
 
@@ -30,19 +30,29 @@ Switch live or in `config/folioschunkconcorde.properties`:
 
 **Protocol:** Cold JVM per mode, interleaved repetitions, Overworld `center=(15000,15000)`, warmup `r=128` (`289c`, excluded), measured `r=400` (`2,601c`), `seed=123456789`, `Chunky 1.4.23 (pattern=region, shape=square, maxWorkingCount=50)`, `-Xms6G -Xmx6G -XX:+UseG1GC -XX:G1HeapRegionSize=4M`. Headline metric = `measured_chunks / wall_clock_seconds` (never trailing-10s peak CPS).
 
-### Measured `v1.0.0` Suite Results *(same-CPU `vs Vanilla`, `r=400 / 2,601c`)*
+### Current results *(3 reps, median CPS, `vs Vanilla` on the same runner)*
+
+| Suite | CPU (4 vCPU) | Vanilla | `subsonic` | `supersonic` |
+|---|---|---:|---:|---:|
+| `vanilla_only` | Xeon 6973P-C | `35.45` | `42.60` (`1.20x`) | **`49.85`** (`1.41x`) |
+| `terratonic` | AMD EPYC 9V45 | `28.65` | `50.06` (`1.75x`) | **`56.96`** (`1.99x`) |
+| `mega_structures` | AMD EPYC 9V74 | `20.21` | `32.11` (`1.59x`) | **`38.70`** (`1.91x`) |
+
+Ratios move with the runner's CPU: `vanilla_only` `supersonic` measured between `1.22x` and `1.41x` across runs.
+
+**Overworld parity (`r=128`, two sites):** no missing chunks, biome diffs, structure diffs or bad palettes. Block-level diffs exist even between two vanilla runs. `subsonic` stays close to that baseline; `supersonic` showed about `1.1x`–`3.5x` as many differing blocks, so use `subsonic` when you want the closest match to vanilla.
+
+### Older `v1.0.0` results *(not re-measured)*
 
 | Suite | Perf Stack | CPU (4 vCPU) | Vanilla | `subsonic` | `supersonic` |
 |---|---|---|---:|---:|---:|
-| `vanilla_only` | none | AMD EPYC 9V74 | `33.87` | **`40.40`** (`1.19x`, `+19.3%`) | **`46.50`** (`1.37x`, `+37.3%`) |
-| `terratonic` | none | AMD EPYC 9V74 | `20.89` | **`32.41`** (`1.55x`, `+55.1%`) | **`36.85`** (`1.76x`, `+76.4%`) |
 | `terratonic_sl_li` *(2r)* | SL + Li | AMD EPYC 9V74 | `23.74` | **`32.67`** (`1.38x`, `+37.6%`) | **`39.26`** (`1.65x`, `+65.4%`) |
 | `terratonic` | zFN + SL + Li | AMD EPYC 7763 | `17.55` | **`21.91`** (`1.25x`, `+24.8%`) | **`25.12`** (`1.43x`, `+43.1%`) |
 | `biomes_o_plenty` | none | Xeon Plat. 8573C | `19.79` | **`24.53`** (`1.24x`, `+24.0%`) | **`33.21`** (`1.68x`, `+67.8%`) |
 | `caves_and_biomes` | none | Xeon 6975P-C | `19.31` | **`20.66`** (`1.07x`, `+7.0%`)* | **`32.31`** (`1.67x`, `+67.4%`) |
 | `soak_100k_mega` | none | AMD EPYC 7763 | — | — | **`29.31`** (`100,489c`, `3,428.6s`, `0` errs, `maxGap 9.4s`, `2,947MB` min heap, `15.8 KB/c`) |
 
-*\*One `caves_and_biomes` `subsonic` rep hit a `138.9s` stall inside Lithostitched 1.8.1's `InStructurePredicate` (`ServerChunkCache.getChunk().join()` off-thread); `supersonic` had 0 stalls (`maxGap 4.4s`). Across all 24 Overworld `.mca` parity checks: `0` missing chunks, `0` biome diffs, `0` structure diffs, `0` bad palettes, and `0` non-full chunks.*
+*\*One `caves_and_biomes` `subsonic` rep hit a `138.9s` stall inside Lithostitched 1.8.1's `InStructurePredicate` (`ServerChunkCache.getChunk().join()` off-thread); `supersonic` had 0 stalls (`maxGap 4.4s`).*
 
 ### Companion Mod Stack Tip
 - **ScalableLux** (`0.1.0.1+`) pairs cleanly with Concorde and removes vanilla lighting bottlenecks on tall modded terrain (Concorde yields `ChunkAccessLightMixin` automatically).

@@ -483,6 +483,32 @@ public final class FoliosChunkConcordeMixin {
         }
     }
 
+    @Mixin(net.minecraft.world.level.biome.Climate.ParameterList.class)
+    public abstract static class ClimateIndexMixin {
+        @Unique private volatile com.folios.folioschunkconcorde.FlatClimateTree concorde$flat;
+        @Unique private volatile boolean concorde$flatUnavailable;
+
+        @WrapMethod(method = "findValueIndex(Lnet/minecraft/world/level/biome/Climate$TargetPoint;)Ljava/lang/Object;")
+        private Object concorde$flatSearch(net.minecraft.world.level.biome.Climate.TargetPoint point,
+                                           Operation<Object> original) {
+            if (!ConcordeConfig.current().enabled || concorde$flatUnavailable) return original.call(point);
+            com.folios.folioschunkconcorde.FlatClimateTree flat = concorde$flat;
+            if (flat == null) {
+                try {
+                    flat = com.folios.folioschunkconcorde.FlatClimateTree.of(this);
+                    if (!flat.agreesWith(original::call)) throw new IllegalStateException("self-test mismatch");
+                    concorde$flat = flat;
+                } catch (Throwable t) {
+                    concorde$flatUnavailable = true;
+                    com.folios.folioschunkconcorde.FoliosChunkConcorde1.LOG.warn(
+                            "[Concorde] flat biome index unavailable, using vanilla search: {}", t.toString());
+                    return original.call(point);
+                }
+            }
+            return flat.find(point);
+        }
+    }
+
     @Mixin(RandomState.class)
     public abstract static class RandomStateMixin implements RandomStateDuck {
         @Unique private volatile RouterProfile concorde$profile;

@@ -968,6 +968,9 @@ public final class FoliosChunkConcorde4 {
             if (m != oldDeps[i]) changed = true;
         }
         DensityFunction out = changed ? self.concorde$withDeps(nextDeps) : (DensityFunction) self;
+        if (out != self && out instanceof BaseCompiledDf next && self instanceof BaseCompiledDf previous) {
+            next.flatLazy = previous.flatLazy;
+        }
         return visitor.apply(out);
     }
 
@@ -980,6 +983,16 @@ public final class FoliosChunkConcorde4 {
         protected abstract double eval3D(DensityFunction.FunctionContext ctx,int bx,int by,int bz,double[] r,int[] st,int g);
         @Override public final double compute(FunctionContext ctx){RegSlab sl=acquireSlab(nr,ns);try{int x=ctx.blockX(),y=ctx.blockY(),z=ctx.blockZ();eval2D(ctx,x,y,z,sl.r,sl.st,sl.g);return eval3D(ctx,x,y,z,sl.r,sl.st,sl.g);}finally{sl.release();}}
         @Override public final void concorde$evalColumn(double[] out,int lo,int hi,int bx,int yLo,int cellH,int bz){RegSlab sl=acquireSlab(nr,ns);try{MutCtx mc=sl.ctx;mc.x=bx;mc.y=0;mc.z=bz;eval2D(mc,bx,0,bz,sl.r,sl.st,sl.g);for(int i=lo;i<=hi;i++){int by=yLo+(i-lo)*cellH;mc.y=by;out[i]=eval3D(mc,bx,by,bz,sl.r,sl.st,hasLazy?bumpGen(sl):sl.g);}}finally{sl.release();}}
+        /* Lazy slots of height-independent nodes; their values survive a step up the column. */
+        int[] flatLazy=new int[0];
+        /* Column walk with the caller's own context: the 2D part runs once, then one
+           column$next per height. Same operations as compute(), so same results. */
+        public final RegSlab column$begin(FunctionContext ctx){RegSlab sl=acquireSlab(nr,ns);boolean ok=false;try{eval2D(ctx,ctx.blockX(),ctx.blockY(),ctx.blockZ(),sl.r,sl.st,sl.g);ok=true;return sl;}finally{if(!ok)sl.release();}}
+        public final double column$next(RegSlab sl,FunctionContext ctx){
+            int g=sl.g;
+            if(hasLazy){int previous=g;g=bumpGen(sl);for(int slot:flatLazy)if(sl.st[slot]==previous)sl.st[slot]=g;}
+            return eval3D(ctx,ctx.blockX(),ctx.blockY(),ctx.blockZ(),sl.r,sl.st,g);
+        }
         @Override public DensityFunction[] concorde$deps(){return deps;}
         @Override public void fillArray(double[] a,ContextProvider cp){cp.fillAllDirectly(a,this);}
         @Override public DensityFunction mapAll(Visitor v){return compiledMapAll(this,v);}
@@ -1006,8 +1019,51 @@ public final class FoliosChunkConcorde4 {
             Build(Set<DensityFunction> p,IdentityHashMap<DensityFunction,DensityFunction> cm,IdentityHashMap<NormalNoise,FastNoiseSampler> nc,int[] cc,int bd){pure=p;this.cm=cm;this.nc=nc;this.cc=cc;this.bd=bd;}
             Ir mk(int op){Ir n=new Ir(nodes.size(),op);nodes.add(n);return n;}
             int addN(NormalNoise nn){Integer k=noiI.get(nn);if(k!=null)return k;int i=noises.size();noiI.put(nn,i);noises.add(nc.computeIfAbsent(nn,FastNoiseSampler::of));return i;}
+            static int depMask(DensityFunction d){return heightFree(d,0)?(DX|DZ):(DDEP|7);}
+            /* True only for shapes vanilla itself treats as independent of blockY. */
+            static boolean heightFree(DensityFunction d,int depth){
+                if(d instanceof BaseCompiledDf compiled)return heightFree(compiled.template,depth+1);
+                if(d==null||depth>48||!d.getClass().getName().startsWith("net.minecraft."))return false;
+                RecordInfo ri=RECORD_INFO.get(d.getClass());if(ri==null)return false;
+                try{
+                    Object[] v=new Object[ri.accessors.length];for(int i=0;i<v.length;i++)v[i]=ri.accessors[i].invoke(d);
+                    switch(d.getClass().getSimpleName()){
+                        case"Constant","ShiftA","ShiftB","BlendAlpha","BlendOffset"->{return true;}
+                        case"Marker"->{
+                            for(Object o:v)if(o instanceof Enum<?> e){String t=e.name().toUpperCase(Locale.ROOT).replace("_","");
+                                if(t.equals("FLATCACHE")||t.equals("CACHE2D"))return true;
+                                if(!t.equals("CACHEONCE"))return false;}
+                            for(Object o:v)if(o instanceof DensityFunction w)return heightFree(w,depth+1);
+                            return false;
+                        }
+                        case"HolderHolder"->{return v[0] instanceof Holder<?> h&&h.isBound()&&h.value() instanceof DensityFunction c&&heightFree(c,depth+1);}
+                        case"Noise"->{return ((Number)v[2]).doubleValue()==0.0;}
+                        case"ShiftedNoise"->{return ((Number)v[4]).doubleValue()==0.0&&heightFree((DensityFunction)v[0],depth+1)&&heightFree((DensityFunction)v[1],depth+1)&&heightFree((DensityFunction)v[2],depth+1);}
+                        case"Clamp","Mapped","MulOrAdd","Ap2","RangeChoice"->{for(Object o:v)if(o instanceof DensityFunction c&&!heightFree(c,depth+1))return false;return true;}
+                        case"Spline"->{return heightFreeSpline(v[0],depth+1);}
+                        default->{return false;}
+                    }
+                }catch(Throwable t){return false;}
+            }
+            static boolean heightFreeSpline(Object spline,int depth)throws Exception{
+                if(spline==null||depth>48)return false;
+                RecordInfo ri=RECORD_INFO.get(spline.getClass());if(ri==null)return false;
+                String kind=spline.getClass().getSimpleName();
+                if(kind.equals("Constant"))return true;
+                if(!kind.equals("Multipoint"))return false;
+                for(int i=0;i<ri.accessors.length;i++){
+                    Class<?> type=ri.components[i].getType();
+                    if(type.isPrimitive()||type.isArray())continue;
+                    Object value=ri.accessors[i].invoke(spline);
+                    if(value instanceof List<?> children){for(Object child:children)if(!heightFreeSpline(child,depth+1))return false;continue;}
+                    RecordInfo coord=RECORD_INFO.get(value.getClass());
+                    if(coord==null||coord.accessors.length!=1)return false;
+                    if(!(coord.accessors[0].invoke(value) instanceof Holder<?> h&&h.isBound()&&h.value() instanceof DensityFunction c&&heightFree(c,depth+1)))return false;
+                }
+                return true;
+            }
             boolean isInterpMarker(DensityFunction d){if(!d.getClass().getSimpleName().equals("Marker"))return false;RecordInfo r=RECORD_INFO.get(d.getClass());if(r==null)return true;try{for(int i=0;i<r.accessors.length;i++){Object v=r.accessors[i].invoke(d);if(v instanceof Enum<?>e)return e.name().equalsIgnoreCase("Interpolated");}}catch(Throwable ignored){}return true;}
-            Ir dep(DensityFunction d){if(isInterpMarker(d))colSafe=false;Integer k=depI.get(d);if(k!=null){Ir n=mk(O_DEP);n.aux=k;n.mask=DDEP|7;return n;}int idx=deps.size();deps.add(compileRoot(d,pure,cm,nc,cc,bd+1));depI.put(d,idx);Ir n=mk(O_DEP);n.aux=idx;n.mask=DDEP|7;return n;}
+            Ir dep(DensityFunction d){if(isInterpMarker(d))colSafe=false;Integer k=depI.get(d);if(k!=null){Ir n=mk(O_DEP);n.aux=k;n.mask=depMask(d);return n;}int idx=deps.size();deps.add(compileRoot(d,pure,cm,nc,cc,bd+1));depI.put(d,idx);Ir n=mk(O_DEP);n.aux=idx;n.mask=depMask(d);return n;}
             /* Off on purpose. A flat spline evaluates every coordinate it can reach up
                front, while vanilla only evaluates the branch it takes; turning this on
                cost Terralith+Tectonic about a quarter of its throughput. */
@@ -1105,6 +1161,7 @@ public final class FoliosChunkConcorde4 {
             for(Ir n:b.nodes){if(!n.inReach||n.op==O_CONST)continue;if(n.uncond){if((n.mask&(DY|DDEP))==0)u2.add(n);else u3.add(n);}else{n.lazy=true;n.li=lc++;lzs.add(n);}}
             try{
                 DensityFunction comp=emit(node,b,root,u2,u3,lzs,lc);
+                ((BaseCompiledDf)comp).flatLazy=lzs.stream().filter(n->(n.mask&(DY|DDEP))==0).mapToInt(n->n.li).toArray();
                 if(!verify(node,comp,b.colSafe)){if(WARN_COUNT.getAndIncrement()<8)FoliosChunkConcorde1.LOG.warn("[Concorde v2] DF self-test failed for {}, using AST.",node.getClass().getSimpleName());memo.put(node,node);return node;}
                 if(b.deps.isEmpty()&&b.flats.isEmpty())pure.add(comp);cc[0]++;memo.put(node,comp);memo.put(comp,comp);return comp;
             }catch(Throwable t){if(WARN_COUNT.getAndIncrement()<8)FoliosChunkConcorde1.LOG.warn("[Concorde v3] DF emit fallback for {}:",node.getClass().getSimpleName(),t);memo.put(node,node);return node;}
@@ -1121,6 +1178,15 @@ public final class FoliosChunkConcorde4 {
             if(colSafe&&cmp instanceof ColumnCompiledDf col){
                 double[]out=new double[16];col.concorde$evalColumn(out,0,15,-64,-64,8,128);
                 for(int i=0;i<16;i++){double a=van.compute(new DensityFunction.SinglePointContext(-64,-64+i*8,128));if(Double.isNaN(a)!=Double.isNaN(out[i])||(!Double.isNaN(a)&&Math.abs(a-out[i])>1e-9*Math.max(1.0,Math.abs(a))))return false;}
+            }
+            if(cmp instanceof BaseCompiledDf walked){
+                for(int column=0;column<4;column++){
+                    MutCtx at=new MutCtx();at.x=column*37-64;at.z=128-column*53;at.y=-64;
+                    RegSlab slab=walked.column$begin(at);
+                    try{for(int i=0;i<24;i++){at.y=-64+i*13;double a=van.compute(new DensityFunction.SinglePointContext(at.x,at.y,at.z)),b=walked.column$next(slab,at);
+                        if(Double.isNaN(a)!=Double.isNaN(b)||(!Double.isNaN(a)&&Math.abs(a-b)>1e-9*Math.max(1.0,Math.abs(a))))return false;}}
+                    finally{slab.release();}
+                }
             }
             return true;
         }

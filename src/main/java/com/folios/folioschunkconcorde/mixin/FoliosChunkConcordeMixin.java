@@ -456,6 +456,49 @@ public final class FoliosChunkConcordeMixin {
     }
 
     /**
+     * Cell fill: walk each of the cellWidth x cellWidth columns from top to bottom so
+     * the height-independent part of a compiled function is evaluated once per column.
+     * Sample order within the array is vanilla's.
+     */
+    @Mixin(NoiseChunk.class)
+    public abstract static class NoiseChunkColumnMixin {
+        @Shadow @Final int cellWidth;
+        @Shadow @Final int cellHeight;
+        @Shadow int inCellX;
+        @Shadow int inCellY;
+        @Shadow int inCellZ;
+        @Shadow int arrayIndex;
+
+        @Inject(method = "fillAllDirectly", at = @At("HEAD"), cancellable = true)
+        private void concorde$columnFill(double[] values, DensityFunction function, CallbackInfo ci) {
+            if (!(function instanceof FoliosChunkConcorde4.BaseCompiledDf compiled) || !ConcordeConfig.current().enabled) return;
+            int width = this.cellWidth, height = this.cellHeight, layer = width * width;
+            if (values.length != layer * height) return;
+            DensityFunction.FunctionContext self = (DensityFunction.FunctionContext) (Object) this;
+            for (int x = 0; x < width; x++) {
+                this.inCellX = x;
+                for (int z = 0; z < width; z++) {
+                    this.inCellZ = z;
+                    this.inCellY = height - 1;
+                    FoliosChunkConcorde4.RegSlab slab = compiled.column$begin(self);
+                    try {
+                        for (int y = height - 1; y >= 0; y--) {
+                            this.inCellY = y;
+                            int index = (height - 1 - y) * layer + x * width + z;
+                            this.arrayIndex = index;
+                            values[index] = compiled.column$next(slab, self);
+                        }
+                    } finally {
+                        slab.release();
+                    }
+                }
+            }
+            this.arrayIndex = values.length;
+            ci.cancel();
+        }
+    }
+
+    /**
      * NoiseChunk$1 is the provider that fills interpolation slices (one column of
      * cellCountY+1 samples). While a band is active only the samples the cell loop
      * will read are computed; entries above the band are never read.
@@ -469,8 +512,19 @@ public final class FoliosChunkConcordeMixin {
             int hi = Math.min(values.length - 1, NoiseBandEngine.bandHi());
             if (lo > hi) return;
             DensityFunction.ContextProvider self = (DensityFunction.ContextProvider) (Object) this;
-            for (int i = lo; i <= hi; i++) {
-                values[i] = function.compute(self.forIndex(i));
+            if (function instanceof FoliosChunkConcorde4.BaseCompiledDf compiled && lo < hi) {
+                FoliosChunkConcorde4.RegSlab slab = compiled.column$begin(self.forIndex(lo));
+                try {
+                    for (int i = lo; i <= hi; i++) {
+                        values[i] = compiled.column$next(slab, self.forIndex(i));
+                    }
+                } finally {
+                    slab.release();
+                }
+            } else {
+                for (int i = lo; i <= hi; i++) {
+                    values[i] = function.compute(self.forIndex(i));
+                }
             }
             ci.cancel();
         }

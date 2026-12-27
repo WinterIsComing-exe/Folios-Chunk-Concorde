@@ -820,29 +820,28 @@ def _parse_bytes(txt):
 def summarize_jfr(jfr_path, label):
     js = subprocess.run(["jfr", "summary", jfr_path], capture_output=True, text=True, timeout=30)
     if js.returncode != 0: print(f"  WARN: [{label}] jfr summary rc={js.returncode}: {js.stderr[:200]}", flush=True)
-    je = subprocess.run(["jfr", "print", "--events", "jdk.ExecutionSample", jfr_path], capture_output=True, text=True, timeout=60)
-    leaf, inc, in_st, got = {}, {}, False, False
-    chains, chain = {}, []
-    threads = {}
-    for ln in je.stdout.splitlines():
-        mt = re.search(r'sampledThread = "([^"]+)"', ln)
-        if mt:
-            tn = re.sub(r"[-# ]*\d+$", "", mt.group(1))
-            threads[tn] = threads.get(tn, 0) + 1
-        if "stackTrace = [" in ln: in_st, got, chain = True, False, []; continue
-        if in_st:
-            if ln.strip() == "]":
-                in_st = False
-                if chain:
-                    key = " <- ".join(chain); chains[key] = chains.get(key, 0) + 1
-                continue
-            m = re.match(r"^\s+([\w.$]+\([^)]*\))", ln)
-            if m:
-                fr = m.group(1)
-                short = re.sub(r"\(.*", "", fr).split(".")
-                if len(chain) < 5: chain.append(".".join(short[-2:]))
-                if not got: got = True; leaf[fr] = leaf.get(fr, 0) + 1
-                if fr.startswith(("com.folios.", "net.minecraft.", "java.util.zip.")): inc[fr] = inc.get(fr, 0) + 1
+    je = subprocess.run(["jfr", "print", "--json", "--events", "jdk.ExecutionSample", jfr_path], capture_output=True, text=True, timeout=180)
+    leaf, inc, chains, threads = {}, {}, {}, {}
+    for ev in json.loads(je.stdout)["recording"]["events"]:
+        val = ev["values"]
+        tn = re.sub(r"[-# ]*\d+$", "", (val.get("sampledThread") or {}).get("javaName") or "?")
+        threads[tn] = threads.get(tn, 0) + 1
+        frames = []
+        for fr in ((val.get("stackTrace") or {}).get("frames") or []):
+            m = fr["method"]
+            name = re.sub(r"\$(mixinextras\$[a-z]+\$|z[a-z]{2}[0-9]+\$folioschunkconcorde\$)", "$", m["name"])
+            frames.append((m["type"]["name"].replace("/", "."), name))
+        if not frames: continue
+        short = [c.split(".")[-1] + "." + n for c, n in frames]
+        leaf[short[0]] = leaf.get(short[0], 0) + 1
+        for key in {s for s, (c, n) in zip(short, frames) if c.startswith(("com.folios.", "net.minecraft."))}:
+            inc[key] = inc.get(key, 0) + 1
+        chain, last = [], None
+        for x in short:
+            if x != last: chain.append(x)
+            last = x
+            if len(chain) == 11: break
+        key = " <- ".join(chain); chains[key] = chains.get(key, 0) + 1
     ja = subprocess.run(["jfr", "print", "--events", "jdk.ObjectAllocationSample", jfr_path], capture_output=True, text=True, timeout=45)
     alloc, w_cur = {}, 0.0
     for ln in ja.stdout.splitlines():

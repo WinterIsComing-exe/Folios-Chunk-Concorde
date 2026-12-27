@@ -31,6 +31,7 @@
     "FoliosChunkConcordeMixin$NoiseChunkAccess",
     "FoliosChunkConcordeMixin$NoiseChunkWrapPrelimMixin",
     "FoliosChunkConcordeMixin$NoiseChunkBandMixin",
+    "FoliosChunkConcordeMixin$NoiseChunkColumnMixin",
     "FoliosChunkConcordeMixin$NoiseChunkSliceBandMixin",
     "FoliosChunkConcordeMixin$ClimateIndexMixin",
     "FoliosChunkConcordeMixin$NoiseInterpolatorSliceMixin",

@@ -95,6 +95,10 @@ import net.minecraft.world.level.levelgen.placement.SurfaceRelativeThresholdFilt
 import net.minecraft.world.level.levelgen.placement.SurfaceWaterDepthFilter;
 import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
+import net.minecraft.world.level.levelgen.structure.pools.JigsawJunction;
+import net.minecraft.world.level.levelgen.structure.PoolElementStructurePiece;
+import net.minecraft.world.level.levelgen.structure.StructurePiece;
+import net.minecraft.world.level.levelgen.structure.TerrainAdjustment;
 import net.minecraft.world.level.levelgen.structure.pieces.StructurePiecesBuilder;
 import net.minecraft.world.level.levelgen.structure.structures.NetherFortressStructure;
 import net.minecraft.world.level.levelgen.structure.structures.StrongholdStructure;
@@ -637,33 +641,34 @@ public final class FoliosChunkConcordeMixin {
 
             NoiseChunk nc;
             int reqMaxY;
-            boolean usedIntervalProof = false;
             NoiseBandEngine.ChunkScratchSlab slab = NoiseBandEngine.SLAB.get();
 
             try {
+                // Old-chunk blending changes the density functions; leave it to vanilla.
+                if (blender != Blender.empty()) return;
                 nc = chunk.getOrCreateNoiseChunk(c -> createNoiseChunk(c, structureManager, blender, random));
                 int[] prelim = NoiseBandEngine.samplePrelimGrid(nc, chunkMinX, chunkMinZ, slab.prelim);
                 int maxPrelimRaw = NoiseBandEngine.maxOf(prelim);
                 if (maxPrelimRaw <= worldMinY || maxPrelimRaw >= worldMaxY) return;
-                int maxPrelim = Math.max(seaLevel, maxPrelimRaw);
 
                 RouterProfile prof = FoliosChunkConcorde4.getOrCompile(random);
                 if (prof == null || prof.initialDensityConstantOrLow) return;
 
-                boolean noStructures = chunk.getAllStarts().isEmpty() && chunk.getAllReferences().isEmpty();
                 /* Air is skipped only where the interval analysis proves it. A guessed
                    ceiling would silently cut off floating terrain from datapacks. */
-                int proved = FoliosChunkConcorde4.proveUpperAirY(
-                        random, Math.max(worldMinY, maxPrelim), worldMaxY, cellH, noStructures);
-                if (proved < worldMaxY) usedIntervalProof = true;
-                reqMaxY = Math.min(proved, worldMaxY);
+                int floorY = concorde$skipFloor(nc, chunk, structureManager, Math.max(seaLevel, maxPrelimRaw));
+                reqMaxY = floorY >= worldMaxY ? worldMaxY : FoliosChunkConcorde4.proveUpperAirY(
+                        random, chunkMinX, chunkMinZ, floorY, worldMaxY, cellH);
                 if (reqMaxY <= worldMinY) return;
             } catch (Throwable t) {
                 ConcordeTelemetry.fallbackErrors.increment();
                 return;
             }
 
-            if (usedIntervalProof) ConcordeTelemetry.noiseIntervalsProved.increment();
+            if (reqMaxY < worldMaxY) {
+                ConcordeTelemetry.noiseIntervalsProved.increment();
+                ConcordeTelemetry.provedCeilingSum.add(reqMaxY);
+            }
 
             int hiIdx = Math.min(cellCountY, (int) Math.ceil((double) reqMaxY / cellH) - cellMinY);
             int loopMaxCy = Math.min(cellCountY - 1, hiIdx - 1);
@@ -748,6 +753,38 @@ public final class FoliosChunkConcordeMixin {
             ConcordeTelemetry.noiseChunksBanded.increment();
             ConcordeTelemetry.noiseNanos.add(System.nanoTime() - t0);
             cir.setReturnValue(chunk);
+        }
+
+        /**
+         * Height below which cells are always computed, whatever the density says:
+         * aquifers can place fluid or barriers above air-density terrain, and the
+         * beardifier adds terrain around structure pieces.
+         */
+        @Unique
+        private static int concorde$skipFloor(NoiseChunk nc, ChunkAccess chunk,
+                                              StructureManager structureManager, int surface) {
+            int minX = chunk.getPos().getMinBlockX(), minZ = chunk.getPos().getMinBlockZ();
+            // Aquifer fluid levels are bounded by the surface around their centres.
+            for (int dz = -16; dz <= 32; dz += 8) {
+                for (int dx = -16; dx <= 32; dx += 8) {
+                    surface = Math.max(surface, nc.preliminarySurfaceLevel(minX + dx, minZ + dz));
+                }
+            }
+            int floor = surface + 8;
+            // Same selection as Beardifier.forStructuresInChunk; its kernel reaches 12 blocks.
+            for (StructureStart start : structureManager.startsForStructure(
+                    chunk.getPos(), s -> s.terrainAdaptation() != TerrainAdjustment.NONE)) {
+                for (StructurePiece piece : start.getPieces()) {
+                    if (!piece.isCloseToChunk(chunk.getPos(), 12)) continue;
+                    floor = Math.max(floor, piece.getBoundingBox().maxY() + 24);
+                    if (piece instanceof PoolElementStructurePiece pool) {
+                        for (JigsawJunction junction : pool.getJunctions()) {
+                            floor = Math.max(floor, junction.getSourceGroundY() + 24);
+                        }
+                    }
+                }
+            }
+            return floor;
         }
 
         @Unique

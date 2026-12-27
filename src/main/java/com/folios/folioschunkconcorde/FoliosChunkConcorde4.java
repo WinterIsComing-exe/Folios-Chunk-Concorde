@@ -372,8 +372,6 @@ public final class FoliosChunkConcorde4 {
     /* =========================================================================
      * 3. ROUTER PROFILE, O(V+E) MAPDAG & SPLINE REBUILD
      * ========================================================================= */
-    private record UpperAirKey(int worldMaxY, int cellH, boolean noStructures, int provedY) { }
-
     public static final class RouterProfile {
         public final NoiseRouter rawRouter;
         public final NoiseRouter optimizedRouter;
@@ -387,9 +385,6 @@ public final class FoliosChunkConcorde4 {
         public final int pureCount;
         public final int compiledCount;
         public final int configVersion;
-
-        volatile UpperAirKey cachedUpperNoStruct;
-        volatile UpperAirKey cachedUpperWithStruct;
 
         RouterProfile(NoiseRouter rawRouter, NoiseRouter optimizedRouter, DensityFunction astFinalDensity,
                       Set<DensityFunction> pureNodes, boolean hasAggressiveJaggedness,
@@ -1265,57 +1260,74 @@ public final class FoliosChunkConcorde4 {
         }
     }
 
-    public static int proveUpperAirY(RandomState rs, int floorY, int worldMaxY, int cellH, boolean noStructures) {
-        RouterProfile prof = getOrCompile(rs);
-        if (prof == null || prof.initialDensityConstantOrLow || cellH <= 0) return worldMaxY;
-        if (!noStructures && prof.hasBeardifier) return worldMaxY;
+    /**
+     * Per-chunk state of the air proof. 2D terrain values (continents, erosion,
+     * offset, factor, jaggedness...) sit behind flat_cache, so their exact values
+     * on this chunk's 5x5 quart grid are the only ones generation can read.
+     */
+    private static final class ProofCtx {
+        final int x0, z0;
+        final IdentityHashMap<DensityFunction, double[]> flat = new IdentityHashMap<>(16);
+        ProofCtx(int x0, int z0) { this.x0 = x0; this.z0 = z0; }
 
-        UpperAirKey cached = noStructures ? prof.cachedUpperNoStruct : prof.cachedUpperWithStruct;
-        if (cached != null && cached.worldMaxY == worldMaxY && cached.cellH == cellH
-                && cached.noStructures == noStructures) {
-            return cached.provedY >= worldMaxY ? worldMaxY : Math.min(worldMaxY, Math.max(floorY, cached.provedY));
+        double[] flatRange(DensityFunction wrapped) {
+            double[] range = flat.get(wrapped);
+            if (range != null) return range;
+            double lo = Double.POSITIVE_INFINITY, hi = Double.NEGATIVE_INFINITY;
+            boolean finite = true;
+            for (int gx = 0; gx <= 4; gx++) {
+                for (int gz = 0; gz <= 4; gz++) {
+                    double v = wrapped.compute(new DensityFunction.SinglePointContext(x0 + gx * 4, 0, z0 + gz * 4));
+                    if (!Double.isFinite(v)) finite = false;
+                    lo = Math.min(lo, v);
+                    hi = Math.max(hi, v);
+                }
+            }
+            range = finite ? new double[]{lo, hi} : UNKNOWN_INTERVAL;
+            flat.put(wrapped, range);
+            return range;
         }
-
-        int provedY = computeUpperAirY(prof.astFinalDensity, worldMaxY, cellH, noStructures);
-        UpperAirKey entry = new UpperAirKey(worldMaxY, cellH, noStructures, provedY);
-        if (noStructures) prof.cachedUpperNoStruct = entry;
-        else prof.cachedUpperWithStruct = entry;
-        return provedY >= worldMaxY ? worldMaxY : Math.min(worldMaxY, Math.max(floorY, provedY));
     }
 
-    private static int computeUpperAirY(DensityFunction fd, int worldMaxY, int cellH, boolean noStructures) {
+    /**
+     * Largest magnitude of one ImprovedNoise sample is 1.536 even with y smearing;
+     * BlendedNoise's weighted sum of them is below that. Vanilla declares a far
+     * looser maxValue() for it, which would make the proof useless.
+     */
+    private static final double[] BLENDED_NOISE_INTERVAL = new double[]{-1.6, 1.6};
+
+    /**
+     * Lowest cell boundary at or above {@code floorY} from which every density
+     * sample of this chunk is provably not positive, or {@code worldMaxY}.
+     * The caller accounts for beardifiers and fluids through {@code floorY}.
+     */
+    public static int proveUpperAirY(RandomState rs, int chunkMinX, int chunkMinZ, int floorY,
+                                     int worldMaxY, int cellH) {
+        RouterProfile prof = getOrCompile(rs);
+        if (prof == null || prof.initialDensityConstantOrLow || cellH <= 0) return worldMaxY;
+        ProofCtx ctx = new ProofCtx(chunkMinX, chunkMinZ);
         IdentityHashMap<DensityFunction, double[]> memo = new IdentityHashMap<>(256);
-        double[] top = evalInterval(fd, worldMaxY - cellH, worldMaxY, noStructures, memo, 0);
-        if (!Double.isFinite(top[1]) || top[1] > 0.0) {
-            if (Double.isFinite(top[1]) && top[1] > 0.0) {
-                LAST_INTV_FAIL = String.format(Locale.ROOT, "top>0(%.3f)", top[1]);
-            }
-            return worldMaxY;
-        }
-
-        int maxCells = 128;
-        int searchLo = worldMaxY - maxCells * cellH;
-        int loIdx = 0;
-        int hiIdx = maxCells - 1;
+        int lo = Math.floorDiv(floorY + cellH - 1, cellH);
+        int hi = Math.floorDiv(worldMaxY, cellH) - 1;
         int best = worldMaxY;
-
-        while (loIdx <= hiIdx) {
-            int midIdx = loIdx + ((hiIdx - loIdx) / 2);
-            int y = searchLo + midIdx * cellH;
+        while (lo <= hi) {
+            int mid = lo + ((hi - lo) >> 1);
             memo.clear();
-            double[] iv = evalInterval(fd, y, worldMaxY, noStructures, memo, 0);
+            double[] iv = evalInterval(prof.astFinalDensity, mid * cellH, worldMaxY, ctx, memo, 0);
             if (Double.isFinite(iv[1]) && iv[1] <= 0.0) {
-                best = y;
-                hiIdx = midIdx - 1;
+                best = mid * cellH;
+                hi = mid - 1;
             } else {
-                loIdx = midIdx + 1;
+                if (hi == Math.floorDiv(worldMaxY, cellH) - 1 && mid == hi) {
+                    LAST_INTV_FAIL = String.format(Locale.ROOT, "top>0(%.3f)", iv[1]);
+                }
+                lo = mid + 1;
             }
         }
         return best;
     }
 
-    private static double[] fallbackInterval(DensityFunction df, boolean noStructures) {
-        if (!noStructures) return UNKNOWN_INTERVAL;
+    private static double[] fallbackInterval(DensityFunction df) {
         try {
             double lo = df.minValue();
             double hi = df.maxValue();
@@ -1328,37 +1340,41 @@ public final class FoliosChunkConcorde4 {
     }
 
     private static double[] evalInterval(DensityFunction df, int yMin, int yMax,
-                                         boolean noStructures,
+                                         ProofCtx ctx,
                                          IdentityHashMap<DensityFunction, double[]> memo,
                                          int depth) {
         if (df == null || depth > 128) {
-            if (noStructures) LAST_INTV_FAIL = "depth";
+            LAST_INTV_FAIL = "depth";
             return UNKNOWN_INTERVAL;
         }
         double[] cached = memo.get(df);
         if (cached != null) return cached;
 
-        double[] res = computeInterval(df, yMin, yMax, noStructures, memo, depth);
+        double[] res = computeInterval(df, yMin, yMax, ctx, memo, depth);
         memo.put(df, res);
         return res;
     }
 
     private static double[] computeInterval(DensityFunction df, int yMin, int yMax,
-                                            boolean noStructures,
+                                            ProofCtx ctx,
                                             IdentityHashMap<DensityFunction, double[]> memo,
                                             int depth) {
         Class<?> cls = df.getClass();
         if (!cls.getName().startsWith("net.minecraft.")) {
-            if (noStructures) LAST_INTV_FAIL = "mod:" + cls.getSimpleName();
+            LAST_INTV_FAIL = "mod:" + cls.getSimpleName();
             return UNKNOWN_INTERVAL;
         }
         String sn = cls.getSimpleName();
         if (sn.equals("BeardifierMarker") || sn.equals("Beardifier")) {
-            return noStructures ? ZERO_INTERVAL : UNKNOWN_INTERVAL;
+            return ZERO_INTERVAL;
         }
+        if (sn.equals("BlendedNoise")) return BLENDED_NOISE_INTERVAL;
+        // The proof only runs without old-chunk blending.
+        if (sn.equals("BlendAlpha")) return new double[]{1.0, 1.0};
+        if (sn.equals("BlendOffset")) return ZERO_INTERVAL;
         RecordInfo info = RECORD_INFO.get(cls);
         if (info == null) {
-            return fallbackInterval(df, noStructures);
+            return fallbackInterval(df);
         }
         try {
             switch (sn) {
@@ -1382,21 +1398,21 @@ public final class FoliosChunkConcorde4 {
                     double lo = ((Number) info.accessors[1].invoke(df)).doubleValue();
                     double hi = ((Number) info.accessors[2].invoke(df)).doubleValue();
                     if (!Double.isFinite(lo) || !Double.isFinite(hi) || lo > hi) return UNKNOWN_INTERVAL;
-                    double[] iv = evalInterval(in, yMin, yMax, noStructures, memo, depth + 1);
+                    double[] iv = evalInterval(in, yMin, yMax, ctx, memo, depth + 1);
                     double r0 = Double.isNaN(iv[0]) ? lo : Math.max(lo, Math.min(hi, iv[0]));
                     double r1 = Double.isNaN(iv[1]) ? hi : Math.max(lo, Math.min(hi, iv[1]));
                     return new double[]{Math.min(r0, r1), Math.max(r0, r1)};
                 }
                 case "BlendDensity" -> {
                     DensityFunction wrapped = (DensityFunction) info.accessors[0].invoke(df);
-                    return evalInterval(wrapped, yMin, yMax, noStructures, memo, depth + 1);
+                    return evalInterval(wrapped, yMin, yMax, ctx, memo, depth + 1);
                 }
                 case "HolderHolder" -> {
                     Object v = info.accessors[0].invoke(df);
                     if (v instanceof Holder<?> h && h.isBound() && h.value() instanceof DensityFunction w) {
-                        return evalInterval(w, yMin, yMax, noStructures, memo, depth + 1);
+                        return evalInterval(w, yMin, yMax, ctx, memo, depth + 1);
                     }
-                    if (noStructures) LAST_INTV_FAIL = "unboundHolder";
+                    LAST_INTV_FAIL = "unboundHolder";
                     return UNKNOWN_INTERVAL;
                 }
                 case "Marker" -> {
@@ -1411,22 +1427,22 @@ public final class FoliosChunkConcorde4 {
                     // Mojang MC 1.21.1 Marker.Type enum names are CamelCase (FlatCache, Interpolated, Cache2D, CacheOnce, CacheAllInCell)!
                     String up = mType.toUpperCase(Locale.ROOT);
                     if (up.equals("FLATCACHE") || up.equals("FLAT_CACHE")) {
-                        return evalInterval(wrapped, 0, 0, noStructures, (yMin == 0 && yMax == 0) ? memo : new IdentityHashMap<>(32), depth + 1);
+                        return ctx.flatRange(wrapped);
                     }
                     if (up.equals("INTERPOLATED") || up.equals("CACHE2D") || up.equals("CACHE_2D")
                             || up.equals("CACHEONCE") || up.equals("CACHE_ONCE")
                             || up.equals("CACHEALLINCELL") || up.equals("CACHE_ALL_IN_CELL")) {
-                        return evalInterval(wrapped, yMin, yMax, noStructures, memo, depth + 1);
+                        return evalInterval(wrapped, yMin, yMax, ctx, memo, depth + 1);
                     }
-                    if (noStructures) LAST_INTV_FAIL = "marker:" + mType;
+                    LAST_INTV_FAIL = "marker:" + mType;
                     return UNKNOWN_INTERVAL;
                 }
                 case "Ap2" -> {
                     String type = String.valueOf(info.accessors[0].invoke(df));
                     DensityFunction a = (DensityFunction) info.accessors[1].invoke(df);
                     DensityFunction b = (DensityFunction) info.accessors[2].invoke(df);
-                    double[] ba = evalInterval(a, yMin, yMax, noStructures, memo, depth + 1);
-                    double[] bb = evalInterval(b, yMin, yMax, noStructures, memo, depth + 1);
+                    double[] ba = evalInterval(a, yMin, yMax, ctx, memo, depth + 1);
+                    double[] bb = evalInterval(b, yMin, yMax, ctx, memo, depth + 1);
                     if (!Double.isFinite(ba[0]) || !Double.isFinite(ba[1])
                             || !Double.isFinite(bb[0]) || !Double.isFinite(bb[1])) {
                         return UNKNOWN_INTERVAL;
@@ -1453,7 +1469,7 @@ public final class FoliosChunkConcorde4 {
                     DensityFunction in = (DensityFunction) info.accessors[1].invoke(df);
                     double arg = ((Number) info.accessors[4].invoke(df)).doubleValue();
                     if (!Double.isFinite(arg)) return UNKNOWN_INTERVAL;
-                    double[] iv = evalInterval(in, yMin, yMax, noStructures, memo, depth + 1);
+                    double[] iv = evalInterval(in, yMin, yMax, ctx, memo, depth + 1);
                     if (!Double.isFinite(iv[0]) || !Double.isFinite(iv[1])) return UNKNOWN_INTERVAL;
                     if (type.equals("ADD")) {
                         double r0 = iv[0] + arg, r1 = iv[1] + arg;
@@ -1469,7 +1485,7 @@ public final class FoliosChunkConcorde4 {
                 case "Mapped" -> {
                     String type = String.valueOf(info.accessors[0].invoke(df));
                     DensityFunction in = (DensityFunction) info.accessors[1].invoke(df);
-                    double[] iv = evalInterval(in, yMin, yMax, noStructures, memo, depth + 1);
+                    double[] iv = evalInterval(in, yMin, yMax, ctx, memo, depth + 1);
                     if (!Double.isFinite(iv[0]) || !Double.isFinite(iv[1])) return UNKNOWN_INTERVAL;
                     return switch (type) {
                         case "ABS" -> (iv[0] <= 0.0 && iv[1] >= 0.0)
@@ -1509,17 +1525,17 @@ public final class FoliosChunkConcorde4 {
                     if (!Double.isFinite(minInc) || !Double.isFinite(maxExc)) return UNKNOWN_INTERVAL;
                     DensityFunction whenIn = (DensityFunction) info.accessors[3].invoke(df);
                     DensityFunction whenOut = (DensityFunction) info.accessors[4].invoke(df);
-                    double[] bi = evalInterval(in, yMin, yMax, noStructures, memo, depth + 1);
+                    double[] bi = evalInterval(in, yMin, yMax, ctx, memo, depth + 1);
                     if (Double.isFinite(bi[0]) && Double.isFinite(bi[1])) {
                         if (bi[1] < minInc || bi[0] >= maxExc) {
-                            return evalInterval(whenOut, yMin, yMax, noStructures, memo, depth + 1);
+                            return evalInterval(whenOut, yMin, yMax, ctx, memo, depth + 1);
                         }
                         if (bi[0] >= minInc && bi[1] < maxExc) {
-                            return evalInterval(whenIn, yMin, yMax, noStructures, memo, depth + 1);
+                            return evalInterval(whenIn, yMin, yMax, ctx, memo, depth + 1);
                         }
                     }
-                    double[] b1 = evalInterval(whenIn, yMin, yMax, noStructures, memo, depth + 1);
-                    double[] b2 = evalInterval(whenOut, yMin, yMax, noStructures, memo, depth + 1);
+                    double[] b1 = evalInterval(whenIn, yMin, yMax, ctx, memo, depth + 1);
+                    double[] b2 = evalInterval(whenOut, yMin, yMax, ctx, memo, depth + 1);
                     if (!Double.isFinite(b1[0]) || !Double.isFinite(b1[1])
                             || !Double.isFinite(b2[0]) || !Double.isFinite(b2[1])) {
                         return UNKNOWN_INTERVAL;
@@ -1528,10 +1544,10 @@ public final class FoliosChunkConcorde4 {
                 }
             }
         } catch (Throwable ignored) {
-            if (noStructures) LAST_INTV_FAIL = "err:" + sn;
+            LAST_INTV_FAIL = "err:" + sn;
             return UNKNOWN_INTERVAL;
         }
-        return fallbackInterval(df, noStructures);
+        return fallbackInterval(df);
     }
 
     private static double clampedMap(double y, double fromY, double toY, double fromV, double toV) {

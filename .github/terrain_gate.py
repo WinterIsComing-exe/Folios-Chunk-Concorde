@@ -1,0 +1,246 @@
+"""Deterministic terrain gate.
+
+Generates the same small patches on a fixed seed with: unmodded (twice), Concorde
+subsonic and Concorde supersonic, and fails on ANY difference in block states,
+biomes, heightmaps or structure data.
+
+Why features are stripped: with features on, two unmodded servers already differ
+by thousands of blocks, because decoration depends on the order chunks happen to
+finish. A datapack removes every placed feature, which leaves noise, aquifers,
+ore veins, surface rules, carvers and structures. That part must be identical.
+Feature decoration itself is NOT covered by this gate.
+"""
+import importlib.util
+import json
+import os
+import queue
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+MODS = [m for m in os.environ.get(
+    "GATE_MODS",
+    "terralith,tectonic,lithostitched,ct-overhaul-village,when-dungeons-arise,"
+    "repurposed-structures-forge,dungeons-and-taverns").split(",") if m]
+# Radius in blocks around each centre; 64 is a 9x9 chunk patch.
+RADIUS = int(os.environ.get("GATE_RADIUS", "64"))
+CENTERS = [tuple(int(v) for v in c.split(",")) for c in os.environ.get(
+    "GATE_CENTERS", "2000,2000;-15008,-15008;40000,-8000;-6000,23008;100000,100000").split(";")]
+
+os.environ.setdefault("BENCH_PRESET", "custom")
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(f"concorde_{name}", os.path.join(HERE, f"{name}.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+bench = _load("bench")
+parity = _load("parity")
+
+STRIP_FEATURES = {
+    "type": "neoforge:remove_features",
+    "biomes": {"type": "neoforge:any"},
+    "features": {"type": "neoforge:any"},
+    "steps": ["raw_generation", "lakes", "local_modifications", "underground_structures",
+              "surface_structures", "strongholds", "underground_ores", "underground_decoration",
+              "fluid_springs", "vegetal_decoration", "top_layer_modification"],
+}
+
+
+def write_datapack(run_dir):
+    pack = os.path.join(run_dir, "world", "datapacks", "concorde_gate")
+    target = os.path.join(pack, "data", "concorde_gate", "neoforge", "biome_modifier")
+    os.makedirs(target, exist_ok=True)
+    with open(os.path.join(pack, "pack.mcmeta"), "w") as f:
+        json.dump({"pack": {"pack_format": 48, "description": "Concorde gate: no features"}}, f)
+    with open(os.path.join(target, "strip_features.json"), "w") as f:
+        json.dump(STRIP_FEATURES, f)
+
+
+def generate(label, mode):
+    run_dir = os.path.join(parity.WORK_ROOT, f"gate_{label}")
+    shutil.rmtree(run_dir, ignore_errors=True)
+    os.makedirs(run_dir)
+    os.symlink(os.path.join(parity.BASE_DIR, "libraries"), os.path.join(run_dir, "libraries"))
+    for name in ("run.sh", "eula.txt", "server.properties"):
+        shutil.copy2(os.path.join(parity.BASE_DIR, name), os.path.join(run_dir, name))
+    shutil.copytree(os.path.join(parity.BASE_DIR, "mods"), os.path.join(run_dir, "mods"))
+    write_datapack(run_dir)
+    if mode != "vanilla":
+        shutil.copy2(bench.CONCORDE_JAR, os.path.join(run_dir, "mods", os.path.basename(bench.CONCORDE_JAR)))
+        os.makedirs(os.path.join(run_dir, "config"))
+        with open(os.path.join(run_dir, "config", "folioschunkconcorde.properties"), "w") as f:
+            for k, v in bench.make_concorde_props(mode).items():
+                f.write(f"{k}={v}\n")
+    with open(os.path.join(run_dir, "user_jvm_args.txt"), "w") as f:
+        f.write("-Xms2G\n-Xmx6G\n-XX:+UseG1GC\n")
+
+    lines = []
+    p = subprocess.Popen(["bash", "run.sh", "nogui"], cwd=run_dir, stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                         bufsize=1, start_new_session=True)
+    q = queue.Queue()
+    threading.Thread(target=lambda: ([q.put(l) for l in p.stdout], q.put(None)), daemon=True).start()
+
+    def send(command):
+        p.stdin.write(command + "\n")
+        p.stdin.flush()
+
+    def wait_for(needle, limit=420):
+        start = time.monotonic()
+        while True:
+            left = limit - (time.monotonic() - start)
+            if left <= 0:
+                raise TimeoutError(f"gate[{label}] timed out before '{needle}'")
+            try:
+                line = q.get(timeout=left)
+            except queue.Empty:
+                continue
+            if line is None:
+                raise RuntimeError(f"gate[{label}] server exited before '{needle}'\n{''.join(lines[-60:])}")
+            lines.append(line)
+            if "preparing crash report" in line.lower():
+                time.sleep(3)
+                raise RuntimeError(f"gate[{label}] crashed\n{''.join(lines[-60:])}")
+            if needle.lower() in line.lower():
+                return
+
+    try:
+        print(f"[gate] {label} ({mode})", flush=True)
+        wait_for("Done (")
+        for command in ("tick freeze", "gamerule randomTickSpeed 0", "gamerule doFireTick false",
+                        "gamerule doMobSpawning false", "gamerule spawnChunkRadius 0"):
+            send(command)
+        for cx, cz in CENTERS:
+            for command in ("chunky world minecraft:overworld", "chunky pattern region",
+                            "chunky shape square", f"chunky center {cx} {cz}",
+                            f"chunky radius {RADIUS}", "chunky start"):
+                send(command)
+            wait_for("task finished")
+        if mode != "vanilla":
+            send("concorde stats")
+            send("say GATE_STATS_END")
+            wait_for("GATE_STATS_END", 60)
+        send("save-all flush")
+        wait_for("Saved the game", 180)
+        send("stop")
+        p.wait(timeout=60)
+        while True:
+            try:
+                line = q.get(timeout=5)
+            except queue.Empty:
+                break
+            if line is None:
+                break
+            lines.append(line)
+
+        region = os.path.join(run_dir, "world", "region")
+        half = (RADIUS + 15) // 16
+        chunks = {}
+        for cx, cz in CENTERS:
+            got, _, _ = parity.read_mca_folder(region, cx >> 4, cz >> 4, half, "region")
+            chunks.update(got)
+        return chunks, "".join(lines)
+    finally:
+        if p.poll() is None:
+            try:
+                os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+            except Exception:
+                p.kill()
+        os.makedirs(bench.OUT_DIR, exist_ok=True)
+        with open(os.path.join(bench.OUT_DIR, f"gate_{label}.log"), "w") as f:
+            f.write("".join(lines))
+        shutil.rmtree(run_dir, ignore_errors=True)
+
+
+def count_block(chunks, block):
+    total = 0
+    for chunk in chunks.values():
+        for section in chunk["sections"].values():
+            states = section["bs_raw"]
+            if not states or not any(parity.canon_state(s).startswith(block) for s in states.get("palette", [])):
+                continue
+            decoded, _ = parity.decode_palette(states, 4, 4096)
+            total += sum(1 for s in decoded if s.startswith(block))
+    return total
+
+
+def log_problems(label, mode, log):
+    problems = []
+    for needle in ("DF self-test failed", "DF emit fallback", "DensityGraph compile fallback",
+                   "ASM DF compiler fallback", "Parallel surface error", "Parallel carvers error",
+                   "Parallel features error", "spireExtends fallback"):
+        if needle.lower() in log.lower():
+            problems.append(f"{label}: log contains '{needle}'")
+    if "DF compile:" not in log:
+        problems.append(f"{label}: density compiler never ran, so the mod was not exercised")
+    if mode == "supersonic":
+        steps = re.findall(r"parSteps=(\d+)", log)
+        if not steps or int(steps[-1]) == 0:
+            problems.append(f"{label}: no parallel steps ran, so supersonic was not exercised")
+    return problems
+
+
+def main():
+    hard, _, auto_add = bench.analyze_compat(MODS, [])
+    if hard:
+        raise SystemExit(f"[gate] mod conflict: {hard}")
+    os.makedirs(bench.JAR_CACHE_DIR, exist_ok=True)
+    os.makedirs(bench.META_CACHE_DIR, exist_ok=True)
+    resolved, deps = bench.resolve_suite_mods(MODS, [], auto_add)
+    print("[gate] mods: " + ", ".join(f"{k} {v['version']}" for k, v in sorted(resolved.items())), flush=True)
+    bench.populate_parity_base(resolved)
+
+    expected = len(CENTERS) * (2 * ((RADIUS + 15) // 16) + 1) ** 2
+    reference, reference_log = generate("vanilla_a", "vanilla")
+    failures = []
+    if len(reference) < expected:
+        failures.append(f"reference has {len(reference)} full chunks, expected {expected}")
+    ores = count_block(reference, "minecraft:coal_ore") + count_block(reference, "minecraft:diamond_ore")
+    if ores > 2 * len(reference):
+        failures.append(f"feature-stripping datapack did not apply ({ores} coal/diamond ore blocks)")
+
+    rows = ["| Case | Chunks | Missing | Block states | Biomes | Heightmap chunks | Structure chunks "
+            "| Block-entity chunks | Bad palettes | Result |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---|"]
+    for label, mode in (("vanilla_b", "vanilla"), ("subsonic", "subsonic"), ("supersonic", "supersonic")):
+        chunks, log = generate(label, mode)
+        d = parity.compare({"region": reference, "meta": {"crad": 2}}, {"region": chunks})
+        bad = {"missing chunks": d["miss"], "block states": d["blk_total"], "biomes": d["bio_total"],
+               "heightmap chunks": d["hm_chunks"], "structure chunks": d["struct_chunks"],
+               "bad palettes": d["corrupt_pal"]}
+        wrong = [f"{k}={v}" for k, v in bad.items() if v]
+        problems = [] if mode == "vanilla" else log_problems(label, mode, log)
+        rows.append(f"| {label} | {d['chunks']} | {d['miss']} | {d['blk_total']} | {d['bio_total']} "
+                    f"| {d['hm_chunks']} | {d['struct_chunks']} | {d['be_chunks']} | {d['corrupt_pal']} "
+                    f"| {'FAIL' if wrong or problems else 'PASS'} |")
+        if wrong:
+            note = " (unmodded differs from itself, so the gate cannot judge)" if mode == "vanilla" else ""
+            failures.append(f"{label}: {', '.join(wrong)}; first: {d['first']}{note}")
+        failures.extend(problems)
+
+    report = [f"## Terrain gate: {len(reference)} chunks, seed from server.properties, features stripped",
+              ""] + rows + [""]
+    report += ["**FAILED**"] + [f"- {f}" for f in failures] if failures else ["**PASSED**: identical to unmodded."]
+    text = "\n".join(report)
+    print("\n" + text + "\n", flush=True)
+    with open(os.path.join(bench.OUT_DIR, "terrain_gate.md"), "w") as f:
+        f.write(text + "\n")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a") as f:
+            f.write(text + "\n")
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    main()

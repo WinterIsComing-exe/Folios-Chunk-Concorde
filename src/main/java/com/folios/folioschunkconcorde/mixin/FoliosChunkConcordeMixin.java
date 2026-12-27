@@ -530,36 +530,6 @@ public final class FoliosChunkConcordeMixin {
         }
     }
 
-    @Mixin(net.minecraft.world.level.biome.Climate.ParameterList.class)
-    public abstract static class ClimateIndexMixin {
-        @Unique private volatile com.folios.folioschunkconcorde.FlatClimateTree concorde$flat;
-        @Unique private volatile boolean concorde$flatUnavailable;
-
-        @WrapMethod(method = "findValueIndex(Lnet/minecraft/world/level/biome/Climate$TargetPoint;)Ljava/lang/Object;")
-        private Object concorde$flatSearch(net.minecraft.world.level.biome.Climate.TargetPoint point,
-                                           Operation<Object> original) {
-            if (!ConcordeConfig.current().enabled || concorde$flatUnavailable) return original.call(point);
-            com.folios.folioschunkconcorde.FlatClimateTree flat = concorde$flat;
-            if (flat == null) {
-                try {
-                    flat = com.folios.folioschunkconcorde.FlatClimateTree.of(this);
-                    if (!flat.agreesWith(original::call)) throw new IllegalStateException("self-test mismatch");
-                    concorde$flat = flat;
-                } catch (Throwable t) {
-                    concorde$flatUnavailable = true;
-                    com.folios.folioschunkconcorde.FoliosChunkConcorde1.LOG.warn(
-                            "[Concorde] flat biome index unavailable, using vanilla search: {}", t.toString());
-                    return original.call(point);
-                }
-            }
-            return flat.find(point);
-        }
-    }
-
-    /**
-     * Vanilla function types with their own fillArray loops never reach the slice
-     * provider, so send each interpolator's slice through it as a whole.
-     */
     @Mixin(targets = "net.minecraft.world.level.levelgen.NoiseChunk$NoiseInterpolator")
     public abstract static class NoiseInterpolatorSliceMixin {
         @Shadow @Final private DensityFunction noiseFiller;
@@ -681,17 +651,13 @@ public final class FoliosChunkConcordeMixin {
                 if (prof == null || prof.initialDensityConstantOrLow) return;
 
                 boolean noStructures = chunk.getAllStarts().isEmpty() && chunk.getAllReferences().isEmpty();
+                /* Air is skipped only where the interval analysis proves it. A guessed
+                   ceiling would silently cut off floating terrain from datapacks. */
                 int proved = FoliosChunkConcorde4.proveUpperAirY(
                         random, Math.max(worldMinY, maxPrelim), worldMaxY, cellH, noStructures);
-                if (proved < worldMaxY) {
-                    reqMaxY = proved;
-                    usedIntervalProof = true;
-                } else if (cfg.strictIntervalBanding) {
-                    reqMaxY = worldMaxY;
-                } else {
-                    reqMaxY = FoliosChunkConcorde4.initialUpperY(random, maxPrelim, cellH, worldMaxY);
-                }
-                if (reqMaxY <= worldMinY || reqMaxY >= worldMaxY) return;
+                if (proved < worldMaxY) usedIntervalProof = true;
+                reqMaxY = Math.min(proved, worldMaxY);
+                if (reqMaxY <= worldMinY) return;
             } catch (Throwable t) {
                 ConcordeTelemetry.fallbackErrors.increment();
                 return;
@@ -737,33 +703,15 @@ public final class FoliosChunkConcordeMixin {
             }
 
             BlockState air = Blocks.AIR.defaultBlockState();
-            boolean hitTopPlane = false;
-            boolean checkTop = !usedIntervalProof && loopMaxCy < cellCountY - 1;
 
             NoiseBandEngine.setActiveBand(0, hiIdx);
             try {
-                hitTopPlane = concorde$runCellLoop(nc, chunk, cellMinY, cellCountXZ, cellW, cellH,
+                concorde$runCellLoop(nc, chunk, cellMinY, cellCountXZ, cellW, cellH,
                         chunkMinX, chunkMinZ, worldMinY, worldMaxY,
-                        0, loopMaxCy, checkTop, defaultBlock, air, useDirect, slab);
+                        loopMaxCy, defaultBlock, air, useDirect, slab);
             } finally {
                 NoiseBandEngine.clearActiveBand();
                 nc.stopInterpolation();
-            }
-
-            if (hitTopPlane && loopMaxCy + 1 < cellCountY) {
-                ConcordeTelemetry.spireExtends.increment();
-                NoiseChunk topNc = createNoiseChunk(chunk, structureManager, blender, random);
-                NoiseBandEngine.setActiveBand(loopMaxCy + 1, cellCountY);
-                try {
-                    concorde$runCellLoop(topNc, chunk, cellMinY, cellCountXZ, cellW, cellH,
-                            chunkMinX, chunkMinZ, worldMinY, worldMaxY,
-                            loopMaxCy + 1, cellCountY - 1, false, defaultBlock, air, useDirect, slab);
-                } catch (Throwable t) {
-                    ConcordeTelemetry.fallbackErrors.increment(); com.folios.folioschunkconcorde.FoliosChunkConcorde1.LOG.warn("[Concorde v{}] spireExtends fallback: {}", com.folios.folioschunkconcorde.FoliosChunkConcorde1.MOD_VERSION, t.toString());
-                } finally {
-                    NoiseBandEngine.clearActiveBand();
-                    topNc.stopInterpolation();
-                }
             }
 
             if (useDirect) {
@@ -803,13 +751,12 @@ public final class FoliosChunkConcordeMixin {
         }
 
         @Unique
-        private static boolean concorde$runCellLoop(NoiseChunk nc, ChunkAccess chunk,
+        private static void concorde$runCellLoop(NoiseChunk nc, ChunkAccess chunk,
                                                     int cellMinY, int cellCountXZ, int cellW, int cellH,
                                                     int chunkMinX, int chunkMinZ, int worldMinY, int worldMaxY,
-                                                    int loopMinCy, int loopMaxCy, boolean checkTopPlane,
+                                                    int loopMaxCy,
                                                     BlockState defaultBlock, BlockState air, boolean useDirect,
                                                     NoiseBandEngine.ChunkScratchSlab slab) {
-            boolean hitTop = false;
             nc.initializeForFirstCellX();
             NoiseChunkAccess acc = (NoiseChunkAccess) (Object) nc;
             Aquifer aquifer = acc.concorde$getAquifer();
@@ -838,10 +785,9 @@ public final class FoliosChunkConcordeMixin {
                     BlockState[] curBuf = null;
                     int needWorld = 0xFFFF;
                     int needOcean = 0xFFFF;
-                    for (int cy = loopMaxCy; cy >= loopMinCy; cy--) {
+                    for (int cy = loopMaxCy; cy >= 0; cy--) {
                         nc.selectCellYZ(cy, cz);
                         int cellBaseY = (cellMinY + cy) * cellH;
-                        boolean isTopCell = checkTopPlane && (cy == loopMaxCy);
                         for (int dy = cellH - 1; dy >= 0; dy--) {
                             int wy = cellBaseY + dy;
                             if (wy < worldMinY || wy >= worldMaxY) continue;
@@ -861,7 +807,6 @@ public final class FoliosChunkConcordeMixin {
                                 }
                             }
                             int ly = wy & 15;
-                            boolean isTopRow = isTopCell && (dy == cellH - 1);
                             nc.updateForY(wy, (double) dy / (double) cellH);
                             for (int dx = 0; dx < cellW; dx++) {
                                 int lx = cx * cellW + dx;
@@ -880,7 +825,6 @@ public final class FoliosChunkConcordeMixin {
                                         else { lastIsAir = st.isAir(); if (!lastIsAir) { lastTickBlk = st.isRandomlyTicking(); lastTickFld = st.getFluidState().isRandomlyTicking(); lastBlocksMotion = st.blocksMotion(); } }
                                     }
                                     if (lastIsAir) continue;
-                                    if (isTopRow) hitTop = true;
                                     if (useDirect) {
                                         if (curWasEmpty) {
                                             if (curBuf == null) {
@@ -923,7 +867,6 @@ public final class FoliosChunkConcordeMixin {
                 }
                 nc.swapSlices();
             }
-            return hitTop;
         }
     }
 
@@ -1054,6 +997,41 @@ public final class FoliosChunkConcordeMixin {
             if (cfg.enabled && cfg.jigsawLayout) {
                 cir.setReturnValue(FeatureShield.fastCanAttach(info1, info2));
             }
+        }
+    }
+
+    /* Vanilla places structures on one thread. Pieces, processors and some mods keep
+       mutable state across chunks, so parallel FEATURES steps must take turns here. */
+    @Mixin(StructureStart.class)
+    public abstract static class StructurePlaceSerialMixin {
+        @Unique private static final ReentrantLock CONCORDE$PLACE_LOCK = new ReentrantLock();
+
+        @WrapMethod(method = "placeInChunk")
+        private void concorde$serialPlace(WorldGenLevel level, StructureManager structureManager,
+                                          net.minecraft.world.level.chunk.ChunkGenerator generator,
+                                          RandomSource random,
+                                          net.minecraft.world.level.levelgen.structure.BoundingBox box,
+                                          net.minecraft.world.level.ChunkPos chunkPos,
+                                          Operation<Void> original) {
+            CONCORDE$PLACE_LOCK.lock();
+            try {
+                original.call(level, structureManager, generator, random, box, chunkPos);
+            } finally {
+                CONCORDE$PLACE_LOCK.unlock();
+            }
+        }
+    }
+
+    /* Jigsaw assembly and structure placement can now read one template palette from two
+       threads, and vanilla fills this per-block cache lazily in a plain HashMap. */
+    @Mixin(StructureTemplate.Palette.class)
+    public static class PaletteCacheMixin {
+        @Shadow @Final @Mutable
+        private java.util.Map<Block, List<StructureTemplate.StructureBlockInfo>> cache;
+
+        @Inject(method = "<init>", at = @At("TAIL"))
+        private void concorde$concurrentCache(CallbackInfo ci) {
+            this.cache = new java.util.concurrent.ConcurrentHashMap<>(this.cache);
         }
     }
 

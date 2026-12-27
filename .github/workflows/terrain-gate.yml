@@ -1,0 +1,64 @@
+name: Terrain Gate
+
+on:
+  push:
+    paths: ["src/**", ".github/terrain_gate.py", ".github/parity.py", ".github/workflows/terrain-gate.yml", "build.gradle", "gradle.properties"]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          java-version: "21"
+          distribution: "temurin"
+      - uses: gradle/actions/setup-gradle@v5
+
+      - name: Build Concorde jar
+        run: ./gradlew build
+
+      - name: Cache NeoForge installer and Modrinth jars
+        uses: actions/cache@v5
+        with:
+          path: /tmp/mc-cache
+          key: mc-1.21.1-nf-21.1.268-worldgen-lab-v4
+
+      - name: Install clean NeoForge base server
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/mc-cache/jars /tmp/mc-cache/meta /tmp/mc-base-nf /tmp/bench-out
+          if [ ! -f /tmp/mc-cache/neoforge-21.1.268-installer.jar ]; then
+            curl -sSLo /tmp/mc-cache/neoforge-21.1.268-installer.jar \
+              https://maven.neoforged.net/releases/net/neoforged/neoforge/21.1.268/neoforge-21.1.268-installer.jar
+          fi
+          cp build/libs/folioschunkconcorde-*.jar /tmp/concorde.jar
+          cd /tmp/mc-base-nf
+          cp /tmp/mc-cache/neoforge-21.1.268-installer.jar .
+          java -jar neoforge-21.1.268-installer.jar --installServer > /tmp/bench-out/neoforge_install.log
+          rm -f neoforge-21.1.268-installer.jar
+          echo "eula=true" > eula.txt
+          cat > server.properties <<'EOF'
+          sync-chunk-writes=false
+          online-mode=false
+          view-distance=4
+          simulation-distance=4
+          level-seed=123456789
+          spawn-protection=0
+          max-tick-time=-1
+          EOF
+
+      - name: Compare terrain against unmodded
+        run: python3 -B .github/terrain_gate.py
+
+      - name: Upload gate logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: terrain-gate-logs
+          path: /tmp/bench-out/
+          if-no-files-found: warn

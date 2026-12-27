@@ -133,7 +133,6 @@ SUBSONIC_ABLATION_TOGGLES = [
     ("noiseBanding", "false"),
     ("dfCse", "false"),
     ("wrapShortCircuit", "false"),
-    ("jaggedGuard", "false"),
     ("surfaceCompiler", "false"),
     ("placementStreams", "false"),
     ("fastOre", "false"),

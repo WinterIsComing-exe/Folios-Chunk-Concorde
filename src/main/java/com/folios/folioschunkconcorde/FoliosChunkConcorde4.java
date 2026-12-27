@@ -1182,8 +1182,8 @@ public final class FoliosChunkConcorde4 {
         static void markReach(List<Ir>all,Ir n,boolean[]v){if(n==null||v[n.id])return;v[n.id]=true;n.inReach=true;switch(n.op){case O_CLM,O_MAP,O_MA,O_WRD->markReach(all,all.get(n.c0),v);case O_AP2->{markReach(all,all.get(n.c0),v);markReach(all,all.get(n.c1),v);}case O_RNG,O_SHN->{markReach(all,all.get(n.c0),v);markReach(all,all.get(n.c1),v);markReach(all,all.get(n.c2),v);}case O_SPL->{for(int u:n.ex)markReach(all,all.get(u),v);}}}
         static boolean verify(DensityFunction van,DensityFunction cmp,boolean colSafe){
             long seed=0x9E3779B97F4A7C15L;
-            for(int i=0;i<32;i++){
-                int x=i<4?(i==0?0:(i==1?15:(i==2?-16:15000))):(int)((seed=FoliosChunkConcorde1.mix64(seed+i))%20000),y=i<4?(i*64-64):((int)((seed=FoliosChunkConcorde1.mix64(seed))&255)-64),z=i<4?(i==0?0:-15000):(int)((seed=FoliosChunkConcorde1.mix64(seed))%20000);
+            for(int i=0;i<256;i++){
+                int x=i<4?(i==0?0:(i==1?15:(i==2?-16:15000))):(int)((seed=FoliosChunkConcorde1.mix64(seed+i))%20000),y=i<4?(i*64-64):((int)((seed=FoliosChunkConcorde1.mix64(seed))&383)-64),z=i<4?(i==0?0:-15000):(int)((seed=FoliosChunkConcorde1.mix64(seed))%20000);
                 var ctx=new DensityFunction.SinglePointContext(x,y,z);double a=van.compute(ctx),b=cmp.compute(ctx);
                 if(Double.isNaN(a)!=Double.isNaN(b)||(!Double.isNaN(a)&&Math.abs(a-b)>1e-9*Math.max(1.0,Math.abs(a))))return false;
             }
@@ -1263,16 +1263,6 @@ public final class FoliosChunkConcorde4 {
         } catch (Throwable ignored) {
             return Double.POSITIVE_INFINITY;
         }
-    }
-
-    public static int initialUpperY(RandomState rs, int maxPrelim, int cellH, int worldMaxY) {
-        if (maxPrelim >= worldMaxY) return worldMaxY;
-        RouterProfile prof = getOrCompile(rs);
-        if (prof == null || prof.initialDensityConstantOrLow) return worldMaxY;
-        ConfigSnapshot cfg = ConcordeConfig.current();
-        int margin = (cfg.jaggedGuard && prof.hasAggressiveJaggedness) ? 24 : 16;
-        long cand = (long) maxPrelim + (long) margin + (long) cellH;
-        return (int) Math.min((long) worldMaxY, cand);
     }
 
     public static int proveUpperAirY(RandomState rs, int floorY, int worldMaxY, int cellH, boolean noStructures) {

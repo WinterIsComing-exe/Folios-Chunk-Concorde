@@ -569,7 +569,7 @@ public final class FoliosChunkConcorde1 {
                     enabled,
                     profile,
                     getBool(props, "noiseBanding", true),
-                    getBool(props, "strictIntervalBanding", false),
+                    getBool(props, "strictIntervalBanding", true),
                     getBool(props, "jaggedGuard", true),
                     getBool(props, "dfCse", true),
                     getBool(props, "wrapShortCircuit", true),
@@ -700,6 +700,9 @@ public final class FoliosChunkConcorde1 {
             if ((mixinClassName.endsWith("$JigsawLayoutMixin")
                     || mixinClassName.endsWith("$StructureTemplateMixin"))
                     && (ModFlags.HAS_SLO || ModFlags.HAS_THREEDASH)) return false;
+
+            // Precaution: leave jigsaw attachment rules to mods that extend jigsaws.
+            if (mixinClassName.endsWith("$JigsawLayoutMixin") && ModFlags.HAS_LITHOSTITCHED) return false;
 
             if ((mixinClassName.endsWith("$SurfaceRulesContextMixin")
                     || mixinClassName.endsWith("$SurfaceSystemMixin"))

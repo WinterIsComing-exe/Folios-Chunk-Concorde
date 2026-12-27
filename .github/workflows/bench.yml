@@ -84,13 +84,23 @@ on:
         description: "Run separate JDK Flight Recorder CPU/lock pass (r=320)"
         type: boolean
         default: false
+      run_gate:
+        description: "Run the terrain determinism gate first and stop if it fails"
+        type: boolean
+        default: true
       custom_mods:
         description: "[custom] CSV: terralith,tectonic,bop,bwg,ru,ns,wwoo,geophilic,ctov,tt,wda,rs,dnt,bc"
         type: string
         default: "terralith,tectonic"
 
 jobs:
+  gate:
+    if: ${{ inputs.run_gate }}
+    uses: ./.github/workflows/terrain-gate.yml
+
   bench:
+    needs: gate
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 355
     steps:

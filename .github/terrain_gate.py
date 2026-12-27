@@ -9,6 +9,12 @@ by thousands of blocks, because decoration depends on the order chunks happen to
 finish. A datapack removes every placed feature, which leaves noise, aquifers,
 ore veins, surface rules, carvers and structures. That part must be identical.
 Feature decoration itself is NOT covered by this gate.
+
+Mineshafts are switched off for the strict cases. A spider corridor remembers
+whether its spawner was already placed, which changes the random numbers later
+chunks draw, so its cobwebs and supports depend on which chunk is decorated
+first. Vanilla does the same when a world is explored from another direction.
+A separate pair with mineshafts on reports how much differed, without failing.
 """
 import importlib.util
 import json
@@ -57,7 +63,7 @@ STRIP_FEATURES = {
 }
 
 
-def write_datapack(run_dir):
+def write_datapack(run_dir, mineshafts):
     pack = os.path.join(run_dir, "world", "datapacks", "concorde_gate")
     target = os.path.join(pack, "data", "concorde_gate", "neoforge", "biome_modifier")
     os.makedirs(target, exist_ok=True)
@@ -65,9 +71,15 @@ def write_datapack(run_dir):
         json.dump({"pack": {"pack_format": 48, "description": "Concorde gate: no features"}}, f)
     with open(os.path.join(target, "strip_features.json"), "w") as f:
         json.dump(STRIP_FEATURES, f)
+    if not mineshafts:
+        tags = os.path.join(pack, "data", "minecraft", "tags", "worldgen", "biome", "has_structure")
+        os.makedirs(tags, exist_ok=True)
+        for name in ("mineshaft", "mineshaft_mesa"):
+            with open(os.path.join(tags, f"{name}.json"), "w") as f:
+                json.dump({"replace": True, "values": []}, f)
 
 
-def generate(label, mode):
+def generate(label, mode, mineshafts=False):
     run_dir = os.path.join(parity.WORK_ROOT, f"gate_{label}")
     shutil.rmtree(run_dir, ignore_errors=True)
     os.makedirs(run_dir)
@@ -75,7 +87,7 @@ def generate(label, mode):
     for name in ("run.sh", "eula.txt", "server.properties"):
         shutil.copy2(os.path.join(parity.BASE_DIR, name), os.path.join(run_dir, name))
     shutil.copytree(os.path.join(parity.BASE_DIR, "mods"), os.path.join(run_dir, "mods"))
-    write_datapack(run_dir)
+    write_datapack(run_dir, mineshafts)
     if mode != "vanilla":
         shutil.copy2(bench.CONCORDE_JAR, os.path.join(run_dir, "mods", os.path.basename(bench.CONCORDE_JAR)))
         os.makedirs(os.path.join(run_dir, "config"))
@@ -215,7 +227,7 @@ def log_problems(label, mode, log):
             problems.append(f"{label}: log contains '{needle}'")
     if "DF compile:" not in log:
         problems.append(f"{label}: density compiler never ran, so the mod was not exercised")
-    if mode == "supersonic":
+    if mode.startswith("supersonic"):
         steps = re.findall(r"parSteps=(\d+)", log)
         if not steps or int(steps[-1]) == 0:
             problems.append(f"{label}: no parallel steps ran, so supersonic was not exercised")
@@ -270,8 +282,30 @@ def main():
         if wrong:
             failures.extend(f"{label}: {line}" for line in describe_diffs(reference, chunks))
 
-    report = [f"## Terrain gate: {len(reference)} chunks, seed from server.properties, features stripped",
-              ""] + rows + [""]
+    if any("minecraft:mineshaft" in c["structure_ids"] for c in reference.values()):
+        failures.append("mineshafts were not switched off in the strict cases")
+
+    # Informational only: see the module docstring.
+    shafts_reference, _ = generate("vanilla_shafts", "vanilla", mineshafts=True)
+    shafts, shafts_log = generate("supersonic_shafts", "supersonic", mineshafts=True)
+    failures.extend(log_problems("supersonic_shafts", "supersonic", shafts_log))
+    d = parity.compare({"region": shafts_reference, "meta": {"crad": 2}}, {"region": shafts})
+    with_shaft = sum("minecraft:mineshaft" in c["structure_ids"] for c in shafts_reference.values())
+    note = [f"Mineshafts on (not judged): {with_shaft} chunks touch a mineshaft, {d['blk_total']} block states "
+            f"and {d['be_chunks']} chunks' block entities differ from unmodded."]
+    note += [f"- {line}" for line in describe_diffs(shafts_reference, shafts)]
+
+    cut, cut_log = generate("supersonic_cut", "supersonic-cut")
+    for line in cut_log.splitlines():
+        if "NOISE:" in line:
+            print("[gate] supersonic_cut " + line[line.index("NOISE:"):], flush=True)
+    d = parity.compare({"region": reference, "meta": {"crad": 2}}, {"region": cut})
+    note += ["", f"Optional height shortcut, strictIntervalBanding=false (not judged): {d['blk_total']} block states "
+             f"and {d['hm_chunks']} chunks' heightmaps differ from unmodded."]
+    note += [f"- {line}" for line in describe_diffs(reference, cut)]
+
+    report = [f"## Terrain gate: {len(reference)} chunks, seed from server.properties, features stripped, no mineshafts",
+              ""] + rows + [""] + note + [""]
     report += ["**FAILED**"] + [f"- {f}" for f in failures] if failures else ["**PASSED**: identical to unmodded."]
     text = "\n".join(report)
     print("\n" + text + "\n", flush=True)

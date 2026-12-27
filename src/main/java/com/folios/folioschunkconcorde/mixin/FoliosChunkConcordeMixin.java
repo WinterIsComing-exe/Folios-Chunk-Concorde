@@ -641,11 +641,10 @@ public final class FoliosChunkConcordeMixin {
 
             NoiseChunk nc;
             int reqMaxY;
+            boolean guessed = false;
             NoiseBandEngine.ChunkScratchSlab slab = NoiseBandEngine.SLAB.get();
 
             try {
-                // Old-chunk blending changes the density functions; leave it to vanilla.
-                if (blender != Blender.empty()) return;
                 nc = chunk.getOrCreateNoiseChunk(c -> createNoiseChunk(c, structureManager, blender, random));
                 int[] prelim = NoiseBandEngine.samplePrelimGrid(nc, chunkMinX, chunkMinZ, slab.prelim);
                 int maxPrelimRaw = NoiseBandEngine.maxOf(prelim);
@@ -659,13 +658,18 @@ public final class FoliosChunkConcordeMixin {
                 int floorY = concorde$skipFloor(nc, chunk, structureManager, Math.max(seaLevel, maxPrelimRaw));
                 reqMaxY = floorY >= worldMaxY ? worldMaxY : FoliosChunkConcorde4.proveUpperAirY(
                         random, chunkMinX, chunkMinZ, floorY, worldMaxY, cellH);
+                if (reqMaxY >= worldMaxY && !cfg.strictIntervalBanding) {
+                    reqMaxY = FoliosChunkConcorde4.initialUpperY(
+                            random, Math.max(seaLevel, maxPrelimRaw), cellH, worldMaxY);
+                    guessed = reqMaxY < worldMaxY;
+                }
                 if (reqMaxY <= worldMinY) return;
             } catch (Throwable t) {
                 ConcordeTelemetry.fallbackErrors.increment();
                 return;
             }
 
-            if (reqMaxY < worldMaxY) {
+            if (reqMaxY < worldMaxY && !guessed) {
                 ConcordeTelemetry.noiseIntervalsProved.increment();
                 ConcordeTelemetry.provedCeilingSum.add(reqMaxY);
             }
@@ -709,14 +713,30 @@ public final class FoliosChunkConcordeMixin {
 
             BlockState air = Blocks.AIR.defaultBlockState();
 
+            boolean hitTopPlane = false;
             NoiseBandEngine.setActiveBand(0, hiIdx);
             try {
-                concorde$runCellLoop(nc, chunk, cellMinY, cellCountXZ, cellW, cellH,
+                hitTopPlane = concorde$runCellLoop(nc, chunk, cellMinY, cellCountXZ, cellW, cellH,
                         chunkMinX, chunkMinZ, worldMinY, worldMaxY,
-                        loopMaxCy, defaultBlock, air, useDirect, slab);
+                        0, loopMaxCy, guessed && loopMaxCy < cellCountY - 1, defaultBlock, air, useDirect, slab);
             } finally {
                 NoiseBandEngine.clearActiveBand();
                 nc.stopInterpolation();
+            }
+
+            // Terrain touching a guessed ceiling: compute the rest of the column too.
+            if (hitTopPlane) {
+                ConcordeTelemetry.spireExtends.increment();
+                NoiseChunk topNc = createNoiseChunk(chunk, structureManager, blender, random);
+                NoiseBandEngine.setActiveBand(loopMaxCy + 1, cellCountY);
+                try {
+                    concorde$runCellLoop(topNc, chunk, cellMinY, cellCountXZ, cellW, cellH,
+                            chunkMinX, chunkMinZ, worldMinY, worldMaxY,
+                            loopMaxCy + 1, cellCountY - 1, false, defaultBlock, air, useDirect, slab);
+                } finally {
+                    NoiseBandEngine.clearActiveBand();
+                    topNc.stopInterpolation();
+                }
             }
 
             if (useDirect) {
@@ -788,12 +808,13 @@ public final class FoliosChunkConcordeMixin {
         }
 
         @Unique
-        private static void concorde$runCellLoop(NoiseChunk nc, ChunkAccess chunk,
+        private static boolean concorde$runCellLoop(NoiseChunk nc, ChunkAccess chunk,
                                                     int cellMinY, int cellCountXZ, int cellW, int cellH,
                                                     int chunkMinX, int chunkMinZ, int worldMinY, int worldMaxY,
-                                                    int loopMaxCy,
+                                                    int loopMinCy, int loopMaxCy, boolean checkTopPlane,
                                                     BlockState defaultBlock, BlockState air, boolean useDirect,
                                                     NoiseBandEngine.ChunkScratchSlab slab) {
+            boolean hitTop = false;
             nc.initializeForFirstCellX();
             NoiseChunkAccess acc = (NoiseChunkAccess) (Object) nc;
             Aquifer aquifer = acc.concorde$getAquifer();
@@ -822,9 +843,10 @@ public final class FoliosChunkConcordeMixin {
                     BlockState[] curBuf = null;
                     int needWorld = 0xFFFF;
                     int needOcean = 0xFFFF;
-                    for (int cy = loopMaxCy; cy >= 0; cy--) {
+                    for (int cy = loopMaxCy; cy >= loopMinCy; cy--) {
                         nc.selectCellYZ(cy, cz);
                         int cellBaseY = (cellMinY + cy) * cellH;
+                        boolean isTopCell = checkTopPlane && (cy == loopMaxCy);
                         for (int dy = cellH - 1; dy >= 0; dy--) {
                             int wy = cellBaseY + dy;
                             if (wy < worldMinY || wy >= worldMaxY) continue;
@@ -844,6 +866,7 @@ public final class FoliosChunkConcordeMixin {
                                 }
                             }
                             int ly = wy & 15;
+                            boolean isTopRow = isTopCell && (dy == cellH - 1);
                             nc.updateForY(wy, (double) dy / (double) cellH);
                             for (int dx = 0; dx < cellW; dx++) {
                                 int lx = cx * cellW + dx;
@@ -862,6 +885,7 @@ public final class FoliosChunkConcordeMixin {
                                         else { lastIsAir = st.isAir(); if (!lastIsAir) { lastTickBlk = st.isRandomlyTicking(); lastTickFld = st.getFluidState().isRandomlyTicking(); lastBlocksMotion = st.blocksMotion(); } }
                                     }
                                     if (lastIsAir) continue;
+                                    if (isTopRow) hitTop = true;
                                     if (useDirect) {
                                         if (curWasEmpty) {
                                             if (curBuf == null) {
@@ -904,6 +928,7 @@ public final class FoliosChunkConcordeMixin {
                 }
                 nc.swapSlices();
             }
+            return hitTop;
         }
     }
 

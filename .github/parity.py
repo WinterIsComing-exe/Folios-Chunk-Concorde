@@ -379,7 +379,7 @@ def base_props(overrides):
         "enabled": "true",
         "profile": "subsonic",
         "noiseBanding": "false",
-        "strictIntervalBanding": "false",
+        "strictIntervalBanding": "true",
         "jaggedGuard": "true",
         "dfCse": "false",
         "wrapShortCircuit": "false",
@@ -684,7 +684,7 @@ def main():
     sub_ov = {
         "profile": "subsonic",
         "noiseBanding": "true",
-        "strictIntervalBanding": "false",
+        "strictIntervalBanding": "true",
         "dfCse": "true",
         "wrapShortCircuit": "true",
         "baseHeightCache": "true",

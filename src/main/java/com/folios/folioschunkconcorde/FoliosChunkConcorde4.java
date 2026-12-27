@@ -1263,6 +1263,20 @@ public final class FoliosChunkConcorde4 {
     }
 
     /**
+     * Guessed ceiling, used only with strictIntervalBanding=false. It is not a
+     * proof: terrain further above the surface than the margin is lost.
+     */
+    public static int initialUpperY(RandomState rs, int maxPrelim, int cellH, int worldMaxY) {
+        if (maxPrelim >= worldMaxY) return worldMaxY;
+        RouterProfile prof = getOrCompile(rs);
+        if (prof == null || prof.initialDensityConstantOrLow) return worldMaxY;
+        ConfigSnapshot cfg = ConcordeConfig.current();
+        int margin = (cfg.jaggedGuard && prof.hasAggressiveJaggedness) ? 24 : 16;
+        long cand = (long) maxPrelim + (long) margin + (long) cellH;
+        return (int) Math.min((long) worldMaxY, cand);
+    }
+
+    /**
      * Per-chunk state of the air proof. 2D terrain values (continents, erosion,
      * offset, factor, jaggedness...) sit behind flat_cache, so their exact values
      * on this chunk's 5x5 quart grid are the only ones generation can read.

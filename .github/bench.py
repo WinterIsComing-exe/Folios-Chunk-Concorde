@@ -75,15 +75,15 @@ COMPETITORS = {
     "lithium": ["lithium", "scalablelux"],
 }
 COMPETITOR_JARS = {}
-CONCORDE_MODES = ("subsonic", "supersonic")
+CONCORDE_MODES = ("subsonic", "supersonic", "supersonic-cut")
 
 MODE_ALIAS = {"safe": "subsonic", "safe_dag": "supersonic", "parallel": "supersonic"}
 RAW_MODES = [m.strip().lower() for m in os.environ.get("CONCORDE_MODES", "vanilla,subsonic,supersonic").split(",") if m.strip()]
 MODES = []
 for m in RAW_MODES:
     nm = MODE_ALIAS.get(m, m)
-    if nm not in {"vanilla", "subsonic", "supersonic"} | set(COMPETITORS):
-        raise SystemExit(f"Invalid mode '{m}'. Allowed: vanilla, subsonic, supersonic, {', '.join(COMPETITORS)}")
+    if nm not in {"vanilla", *CONCORDE_MODES} | set(COMPETITORS):
+        raise SystemExit(f"Invalid mode '{m}'. Allowed: vanilla, subsonic, supersonic, supersonic-cut, {', '.join(COMPETITORS)}")
     if nm not in MODES:
         MODES.append(nm)
 
@@ -517,12 +517,14 @@ def inst_cps_summary(lines):
 
 
 def make_concorde_props(mode, stage_profiler=False, overrides=None):
-    is_super = (mode == "supersonic")
+    # supersonic-cut: supersonic plus the guessed height ceiling (off by default in the mod).
+    is_cut = (mode == "supersonic-cut")
+    is_super = is_cut or mode == "supersonic"
     props = {
         "enabled": "true",
-        "profile": mode,
+        "profile": "supersonic" if is_cut else mode,
         "noiseBanding": "true",
-        "strictIntervalBanding": "false",
+        "strictIntervalBanding": "true",
         "jaggedGuard": "true",
         "dfCse": "true",
         "wrapShortCircuit": "true",
@@ -544,6 +546,8 @@ def make_concorde_props(mode, stage_profiler=False, overrides=None):
         "compressionMode": "server",
         "deflateLevel": "1",
     }
+    if is_cut:
+        props["strictIntervalBanding"] = "false"
     if overrides:
         props.update(overrides)
     return props
@@ -1025,7 +1029,7 @@ def run_suite_parity(parity_mod, suite_name, resolved_mods, parity_radius):
     sub_ov = {
         "profile": "subsonic",
         "noiseBanding": "true",
-        "strictIntervalBanding": "false",
+        "strictIntervalBanding": "true",
         "dfCse": "true",
         "wrapShortCircuit": "true",
         "baseHeightCache": "true",

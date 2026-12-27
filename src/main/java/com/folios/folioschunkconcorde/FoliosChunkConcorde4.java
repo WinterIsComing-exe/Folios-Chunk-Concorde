@@ -561,8 +561,8 @@ public final class FoliosChunkConcorde4 {
             LAST_FINAL_CLS = fc;
         }
         FoliosChunkConcorde1.LOG.info(
-                "[Concorde v{}] DF compile: pure={}, deduped={}, compiled={}, flatSplines={}, fastNoise={}, finalCls={}, hasBeard={}",
-                FoliosChunkConcorde1.MOD_VERSION, pureSet.size(), deduped[0], compiledTotal, DfCompiler.FLAT_SPLINES.get(),
+                "[Concorde v{}] DF compile: pure={}, deduped={}, compiled={}, fastNoise={}, finalCls={}, hasBeard={}",
+                FoliosChunkConcorde1.MOD_VERSION, pureSet.size(), deduped[0], compiledTotal,
                 fnInfo, fc, finalHasBeardifier);
 
         return new RouterProfile(raw, optimized, rFinal, pureSet.isEmpty() ? null : pureSet,
@@ -996,7 +996,6 @@ public final class FoliosChunkConcorde4 {
         static final String SPC=DF+"$SinglePointContext",SMP=C4+"$FastNoiseSampler",SMPD="L"+SMP+";",SPL=C4+"$FlatSpline",SPLD="L"+SPL+";";
         static final String SLB=C4+"$RegSlab",SLBD="L"+SLB+";",MUT=C4+"$MutCtx",MUTD="L"+MUT+";";
         static final AtomicInteger SEQ = new AtomicInteger(1);
-        static final AtomicInteger FLAT_SPLINES = new AtomicInteger();
         static final class Ir{final int id,op;int aux,mask,li=-1,c0=-1,c1=-1,c2=-1;double k0,k1;boolean uncond,lazy,inReach;int[]ex;Ir(int i,int o){id=i;op=o;}}
         static final class Build{
             final List<Ir> nodes=new ArrayList<>(32); final IdentityHashMap<DensityFunction,Ir> memo=new IdentityHashMap<>(32);
@@ -1009,12 +1008,16 @@ public final class FoliosChunkConcorde4 {
             int addN(NormalNoise nn){Integer k=noiI.get(nn);if(k!=null)return k;int i=noises.size();noiI.put(nn,i);noises.add(nc.computeIfAbsent(nn,FastNoiseSampler::of));return i;}
             boolean isInterpMarker(DensityFunction d){if(!d.getClass().getSimpleName().equals("Marker"))return false;RecordInfo r=RECORD_INFO.get(d.getClass());if(r==null)return true;try{for(int i=0;i<r.accessors.length;i++){Object v=r.accessors[i].invoke(d);if(v instanceof Enum<?>e)return e.name().equalsIgnoreCase("Interpolated");}}catch(Throwable ignored){}return true;}
             Ir dep(DensityFunction d){if(isInterpMarker(d))colSafe=false;Integer k=depI.get(d);if(k!=null){Ir n=mk(O_DEP);n.aux=k;n.mask=DDEP|7;return n;}int idx=deps.size();deps.add(compileRoot(d,pure,cm,nc,cc,bd+1));depI.put(d,idx);Ir n=mk(O_DEP);n.aux=idx;n.mask=DDEP|7;return n;}
+            /* Off on purpose. A flat spline evaluates every coordinate it can reach up
+               front, while vanilla only evaluates the branch it takes; turning this on
+               cost Terralith+Tectonic about a quarter of its throughput. */
+            static final boolean FLATTEN_SPLINES=false;
             FlatSpline lowerSp(Object o,List<Integer> used,int depth){
-                if(o==null||depth>24||!o.getClass().getName().startsWith("net.minecraft."))return null;
+                if(!FLATTEN_SPLINES||o==null||depth>24||!o.getClass().getName().startsWith("net.minecraft."))return null;
                 RecordInfo ri=RECORD_INFO.get(o.getClass());if(ri==null||!o.getClass().getSimpleName().equals("Multipoint"))return null;
                 try{
                     float[]locs=null,der=null;List<?>vals=null;Object coord=null;
-                    for(int i=0;i<ri.components.length;i++){Class<?>ct=ri.components[i].getType();Object v=ri.accessors[i].invoke(o);if(ct==float[].class){if(locs==null)locs=(float[])v;else der=(float[])v;}else if(List.class.isAssignableFrom(ct))vals=(List<?>)v;else if(!ct.isPrimitive())coord=v;}
+                    for(int i=0;i<ri.components.length;i++){Class<?>ct=ri.components[i].getType();Object v=ri.accessors[i].invoke(o);if(ct==float[].class){if(locs==null)locs=(float[])v;else der=(float[])v;}else if(List.class.isAssignableFrom(ct))vals=(List<?>)v;else coord=v;}
                     if(locs==null||der==null||vals==null||coord==null||locs.length==0||locs.length!=der.length||locs.length!=vals.size())return null;
                     RecordInfo ci=RECORD_INFO.get(coord.getClass());if(ci==null||ci.accessors.length!=1)return null;
                     if(!(ci.accessors[0].invoke(coord) instanceof Holder<?>h)||!h.isBound()||!(h.value() instanceof DensityFunction cdf))return null;
@@ -1103,7 +1106,7 @@ public final class FoliosChunkConcorde4 {
             try{
                 DensityFunction comp=emit(node,b,root,u2,u3,lzs,lc);
                 if(!verify(node,comp,b.colSafe)){if(WARN_COUNT.getAndIncrement()<8)FoliosChunkConcorde1.LOG.warn("[Concorde v2] DF self-test failed for {}, using AST.",node.getClass().getSimpleName());memo.put(node,node);return node;}
-                FLAT_SPLINES.addAndGet(b.splines.size());if(b.deps.isEmpty()&&b.flats.isEmpty())pure.add(comp);cc[0]++;memo.put(node,comp);memo.put(comp,comp);return comp;
+                if(b.deps.isEmpty()&&b.flats.isEmpty())pure.add(comp);cc[0]++;memo.put(node,comp);memo.put(comp,comp);return comp;
             }catch(Throwable t){if(WARN_COUNT.getAndIncrement()<8)FoliosChunkConcorde1.LOG.warn("[Concorde v3] DF emit fallback for {}:",node.getClass().getSimpleName(),t);memo.put(node,node);return node;}
         }
         static void markUncond(List<Ir>all,Ir n,boolean[]v){if(n==null||v[n.id])return;v[n.id]=true;n.uncond=true;switch(n.op){case O_CLM,O_MAP,O_MA,O_WRD,O_RNG->markUncond(all,all.get(n.c0),v);case O_AP2->{markUncond(all,all.get(n.c0),v);if(n.aux!=1)markUncond(all,all.get(n.c1),v);}case O_SHN->{markUncond(all,all.get(n.c0),v);markUncond(all,all.get(n.c1),v);markUncond(all,all.get(n.c2),v);}case O_SPL->{for(int u:n.ex)markUncond(all,all.get(u),v);}}}

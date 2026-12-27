@@ -520,7 +520,8 @@ public final class FoliosChunkConcorde4 {
         int noiseTotal = 0, noiseUnrolled = 0;
         if (cfg.dfCse) {
             try {
-                IdentityHashMap<DensityFunction, DensityFunction> compMemo = new IdentityHashMap<>(512);
+                /* Keyed by equals, like NoiseChunk's own wrap cache, so equal subtrees stay shared. */
+                Map<DensityFunction, DensityFunction> compMemo = new HashMap<>(512);
                 IdentityHashMap<NormalNoise, FastNoiseSampler> noiseCache = new IdentityHashMap<>(64);
                 int[] compCount = new int[1];
                 optimized = new NoiseRouter(
@@ -1000,6 +1001,15 @@ public final class FoliosChunkConcorde4 {
         @Override public double maxValue(){return template.maxValue();}
         @Override public net.minecraft.util.KeyDispatchDataCodec<? extends DensityFunction> codec(){return template.codec();}
         @Override public boolean concorde$canColumn(){return colSafe;}
+        /* NoiseChunk shares one cache between equal functions. Compiled copies of the
+           same function over equal inputs must compare equal or every use gets its own. */
+        @Override public final boolean equals(Object o){
+            if(o==this)return true;
+            if(o==null||o.getClass()!=getClass())return false;
+            BaseCompiledDf other=(BaseCompiledDf)o;
+            return template==other.template&&Arrays.equals(deps,other.deps)&&Arrays.equals(flats,other.flats);
+        }
+        @Override public final int hashCode(){return 31*System.identityHashCode(template)+Arrays.hashCode(deps);}
     }
     private static final class DfCompiler implements Opcodes {
         static final int MAX_NODES=160,SEG_SIZE=20,DX=1,DY=2,DZ=4,DDEP=8;
@@ -1011,12 +1021,12 @@ public final class FoliosChunkConcorde4 {
         static final AtomicInteger SEQ = new AtomicInteger(1);
         static final class Ir{final int id,op;int aux,mask,li=-1,c0=-1,c1=-1,c2=-1;double k0,k1;boolean uncond,lazy,inReach;int[]ex;Ir(int i,int o){id=i;op=o;}}
         static final class Build{
-            final List<Ir> nodes=new ArrayList<>(32); final IdentityHashMap<DensityFunction,Ir> memo=new IdentityHashMap<>(32);
-            final List<DensityFunction> deps=new ArrayList<>(8),flats=new ArrayList<>(4); final IdentityHashMap<DensityFunction,Integer> depI=new IdentityHashMap<>(8);
+            final List<Ir> nodes=new ArrayList<>(32); final Map<DensityFunction,Ir> memo=new HashMap<>(32);
+            final List<DensityFunction> deps=new ArrayList<>(8),flats=new ArrayList<>(4); final Map<DensityFunction,Integer> depI=new HashMap<>(8);
             final List<FastNoiseSampler> noises=new ArrayList<>(8); final IdentityHashMap<NormalNoise,Integer> noiI=new IdentityHashMap<>(8);
             final List<FlatSpline> splines=new ArrayList<>(4); final IdentityHashMap<NormalNoise,FastNoiseSampler> nc;
-            final Set<DensityFunction> pure; final IdentityHashMap<DensityFunction,DensityFunction> cm; final int[] cc; final int bd; boolean colSafe=true;
-            Build(Set<DensityFunction> p,IdentityHashMap<DensityFunction,DensityFunction> cm,IdentityHashMap<NormalNoise,FastNoiseSampler> nc,int[] cc,int bd){pure=p;this.cm=cm;this.nc=nc;this.cc=cc;this.bd=bd;}
+            final Set<DensityFunction> pure; final Map<DensityFunction,DensityFunction> cm; final int[] cc; final int bd; boolean colSafe=true; DensityFunction self;
+            Build(Set<DensityFunction> p,Map<DensityFunction,DensityFunction> cm,IdentityHashMap<NormalNoise,FastNoiseSampler> nc,int[] cc,int bd){pure=p;this.cm=cm;this.nc=nc;this.cc=cc;this.bd=bd;}
             Ir mk(int op){Ir n=new Ir(nodes.size(),op);nodes.add(n);return n;}
             int addN(NormalNoise nn){Integer k=noiI.get(nn);if(k!=null)return k;int i=noises.size();noiI.put(nn,i);noises.add(nc.computeIfAbsent(nn,FastNoiseSampler::of));return i;}
             static int depMask(DensityFunction d){return heightFree(d,0)?(DX|DZ):(DDEP|7);}
@@ -1063,7 +1073,9 @@ public final class FoliosChunkConcorde4 {
                 return true;
             }
             boolean isInterpMarker(DensityFunction d){if(!d.getClass().getSimpleName().equals("Marker"))return false;RecordInfo r=RECORD_INFO.get(d.getClass());if(r==null)return true;try{for(int i=0;i<r.accessors.length;i++){Object v=r.accessors[i].invoke(d);if(v instanceof Enum<?>e)return e.name().equalsIgnoreCase("Interpolated");}}catch(Throwable ignored){}return true;}
-            Ir dep(DensityFunction d){if(isInterpMarker(d))colSafe=false;Integer k=depI.get(d);if(k!=null){Ir n=mk(O_DEP);n.aux=k;n.mask=depMask(d);return n;}int idx=deps.size();deps.add(compileRoot(d,pure,cm,nc,cc,bd+1));depI.put(d,idx);Ir n=mk(O_DEP);n.aux=idx;n.mask=depMask(d);return n;}
+            Ir dep(DensityFunction d){if(isInterpMarker(d))colSafe=false;Integer k=depI.get(d);if(k!=null){Ir n=mk(O_DEP);n.aux=k;n.mask=depMask(d);return n;}/* A root that cannot be lowered is its own dependency; recursing on it
+               would only burn the depth budget and leave its children uncompiled. */
+            int idx=deps.size();deps.add(d==self?d:compileRoot(d,pure,cm,nc,cc,bd+1));depI.put(d,idx);Ir n=mk(O_DEP);n.aux=idx;n.mask=depMask(d);return n;}
             /* Off on purpose. A flat spline evaluates every coordinate it can reach up
                front, while vanilla only evaluates the branch it takes; turning this on
                cost Terralith+Tectonic about a quarter of its throughput. */
@@ -1127,7 +1139,7 @@ public final class FoliosChunkConcorde4 {
             }
         }
         @SuppressWarnings({"unchecked","rawtypes"})
-        static <C,I extends ToFloatFunction<C>> CubicSpline<C,I> compSpKids(CubicSpline<C,I> cs,Set<DensityFunction> pure,IdentityHashMap<DensityFunction,DensityFunction> memo,IdentityHashMap<NormalNoise,FastNoiseSampler> nc,int[] cc,int d){
+        static <C,I extends ToFloatFunction<C>> CubicSpline<C,I> compSpKids(CubicSpline<C,I> cs,Set<DensityFunction> pure,Map<DensityFunction,DensityFunction> memo,IdentityHashMap<NormalNoise,FastNoiseSampler> nc,int[] cc,int d){
             return cs.mapAll((CubicSpline.CoordinateVisitor<I>) coord -> {
                 RecordInfo ci=RECORD_INFO.get(coord.getClass()); if(ci==null||ci.ctor==null||ci.accessors.length!=1)return coord;
                 try{Object rh=ci.accessors[0].invoke(coord);if(rh instanceof Holder<?>h&&h.isBound()&&h.value() instanceof DensityFunction ch){DensityFunction c=compileRoot(ch,pure,memo,nc,cc,d+1);if(c!=ch&&h.kind()==Holder.Kind.DIRECT)return(I)ci.ctor.newInstance(Holder.direct(c));}}catch(Throwable ignored){}
@@ -1135,7 +1147,7 @@ public final class FoliosChunkConcorde4 {
             });
         }
         @SuppressWarnings({"unchecked","rawtypes"})
-        static DensityFunction compileKids(DensityFunction node,Set<DensityFunction> pure,IdentityHashMap<DensityFunction,DensityFunction> memo,IdentityHashMap<NormalNoise,FastNoiseSampler> nc,int[] cc,int d){
+        static DensityFunction compileKids(DensityFunction node,Set<DensityFunction> pure,Map<DensityFunction,DensityFunction> memo,IdentityHashMap<NormalNoise,FastNoiseSampler> nc,int[] cc,int d){
             if(node==null||d>MAX_DAG_DEPTH)return node; Class<?>cls=node.getClass(); String fqn=cls.getName();
             if(fqn.startsWith("net.minecraft.")&&cls.getSimpleName().equals("Spline")){
                 RecordInfo ri=RECORD_INFO.get(cls); if(ri==null||ri.ctor==null)return node;
@@ -1151,9 +1163,9 @@ public final class FoliosChunkConcorde4 {
             if(chg)try{return(DensityFunction)ri.ctor.newInstance(args);}catch(Throwable ignored){}
             return node;
         }
-        static DensityFunction compileRoot(DensityFunction node,Set<DensityFunction>pure,IdentityHashMap<DensityFunction,DensityFunction>memo,IdentityHashMap<NormalNoise,FastNoiseSampler>nc,int[]cc,int depth){
+        static DensityFunction compileRoot(DensityFunction node,Set<DensityFunction>pure,Map<DensityFunction,DensityFunction>memo,IdentityHashMap<NormalNoise,FastNoiseSampler>nc,int[]cc,int depth){
             if(node==null||depth>MAX_DAG_DEPTH)return node;DensityFunction hit=memo.get(node);if(hit!=null)return hit;
-            Build b=new Build(pure,memo,nc,cc,depth);Ir root=b.lower(node,0);
+            Build b=new Build(pure,memo,nc,cc,depth);b.self=node;Ir root=b.lower(node,0);
             int useful=0; for(Ir n:b.nodes)if(n.op!=O_CONST&&n.op!=O_DEP)useful++;
             if(root==null||(b.noises.isEmpty()&&b.splines.isEmpty()&&useful<6)){DensityFunction ck=compileKids(node,pure,memo,nc,cc,depth);memo.put(node,ck);if(ck!=node)memo.put(ck,ck);return ck;}
             markUncond(b.nodes,root,new boolean[b.nodes.size()]);markReach(b.nodes,root,new boolean[b.nodes.size()]);

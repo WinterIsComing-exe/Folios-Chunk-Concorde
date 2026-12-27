@@ -1174,9 +1174,43 @@ public final class FoliosChunkConcorde4 {
             try{
                 DensityFunction comp=emit(node,b,root,u2,u3,lzs,lc);
                 ((BaseCompiledDf)comp).flatLazy=lzs.stream().filter(n->(n.mask&(DY|DDEP))==0).mapToInt(n->n.li).toArray();
-                if(!verify(node,comp,b.colSafe)){if(WARN_COUNT.getAndIncrement()<8)FoliosChunkConcorde1.LOG.warn("[Concorde v2] DF self-test failed for {}, using AST.",node.getClass().getSimpleName());memo.put(node,node);return node;}
+                if(!verify(node,comp,b.colSafe)){diag(node,comp,b);if(WARN_COUNT.getAndIncrement()<8)FoliosChunkConcorde1.LOG.warn("[Concorde v2] DF self-test failed for {}, using AST.",node.getClass().getSimpleName());memo.put(node,node);return node;}
                 if(b.deps.isEmpty()&&b.flats.isEmpty())pure.add(comp);cc[0]++;memo.put(node,comp);memo.put(comp,comp);return comp;
             }catch(Throwable t){if(WARN_COUNT.getAndIncrement()<8)FoliosChunkConcorde1.LOG.warn("[Concorde v3] DF emit fallback for {}:",node.getClass().getSimpleName(),t);memo.put(node,node);return node;}
+        }
+        /* TEMPORARY diagnostic */
+        static String tree(Object o,int d){
+            if(o==null)return"null";String n=o.getClass().getSimpleName();
+            if(d>5)return n;RecordInfo ri=RECORD_INFO.get(o.getClass());if(ri==null)return n;
+            StringBuilder sb=new StringBuilder(n).append('(');
+            try{for(Method m:ri.accessors){Object v=m.invoke(o);if(v instanceof Holder<?> h&&h.isBound())v=h.value();if(v instanceof DensityFunction)sb.append(tree(v,d+1)).append(',');else if(v instanceof Enum<?>||v instanceof Number)sb.append(v).append(',');}}catch(Throwable ignored){}
+            return sb.append(')').toString();
+        }
+        static void diag(DensityFunction van,DensityFunction cmp,Build b){
+            try{
+                DensityFunction[] raw=new DensityFunction[b.deps.size()];
+                for(Map.Entry<DensityFunction,Integer> e:b.depI.entrySet())raw[e.getValue()]=e.getKey();
+                DensityFunction plain=((CompiledDfHandle)cmp).concorde$withDeps(raw);
+                BaseCompiledDf walked=(BaseCompiledDf)cmp;int bad=0;
+                for(int column=0;column<4&&bad<3;column++){
+                    MutCtx at=new MutCtx();at.x=column*37-64;at.z=128-column*53;at.y=-64;
+                    RegSlab slab=walked.column$begin(at);
+                    try{for(int i=0;i<24&&bad<3;i++){at.y=-64+i*13;var pt=new DensityFunction.SinglePointContext(at.x,at.y,at.z);
+                        double a=van.compute(pt),w=walked.column$next(slab,at),c=cmp.compute(pt),r=plain.compute(pt);
+                        if(Math.abs(a-w)>1e-9*Math.max(1.0,Math.abs(a))||Math.abs(a-c)>1e-9*Math.max(1.0,Math.abs(a))){bad++;
+                            FoliosChunkConcorde1.LOG.warn("DIAG column x={} y={} z={} van={} walk={} point={} pointRawDeps={}",at.x,at.y,at.z,a,w,c,r);
+                            for(int k=0;k<raw.length;k++){double p=raw[k].compute(pt),q=b.deps.get(k).compute(pt);if(p!=q)FoliosChunkConcorde1.LOG.warn("DIAG dep {} raw={} compiled={} tree={}",k,p,q,tree(raw[k],0));}
+                        }}}
+                    finally{slab.release();}
+                }
+                long seed=0x9E3779B97F4A7C15L;
+                for(int i=0;i<32;i++){
+                    int x=i<4?(i==0?0:(i==1?15:(i==2?-16:15000))):(int)((seed=FoliosChunkConcorde1.mix64(seed+i))%20000),y=i<4?(i*64-64):((int)((seed=FoliosChunkConcorde1.mix64(seed))&255)-64),z=i<4?(i==0?0:-15000):(int)((seed=FoliosChunkConcorde1.mix64(seed))%20000);
+                    var pt=new DensityFunction.SinglePointContext(x,y,z);double a=van.compute(pt),c=cmp.compute(pt);
+                    if(Math.abs(a-c)>1e-9*Math.max(1.0,Math.abs(a))){FoliosChunkConcorde1.LOG.warn("DIAG point x={} y={} z={} van={} cmp={} pointRawDeps={}",x,y,z,a,c,plain.compute(pt));break;}
+                }
+                FoliosChunkConcorde1.LOG.warn("DIAG deps={} colSafe={} root={}",raw.length,b.colSafe,tree(van,0));
+            }catch(Throwable t){FoliosChunkConcorde1.LOG.warn("DIAG failed",t);}
         }
         static void markUncond(List<Ir>all,Ir n,boolean[]v){if(n==null||v[n.id])return;v[n.id]=true;n.uncond=true;switch(n.op){case O_CLM,O_MAP,O_MA,O_WRD,O_RNG->markUncond(all,all.get(n.c0),v);case O_AP2->{markUncond(all,all.get(n.c0),v);if(n.aux!=1)markUncond(all,all.get(n.c1),v);}case O_SHN->{markUncond(all,all.get(n.c0),v);markUncond(all,all.get(n.c1),v);markUncond(all,all.get(n.c2),v);}case O_SPL->{for(int u:n.ex)markUncond(all,all.get(u),v);}}}
         static void markReach(List<Ir>all,Ir n,boolean[]v){if(n==null||v[n.id])return;v[n.id]=true;n.inReach=true;switch(n.op){case O_CLM,O_MAP,O_MA,O_WRD->markReach(all,all.get(n.c0),v);case O_AP2->{markReach(all,all.get(n.c0),v);markReach(all,all.get(n.c1),v);}case O_RNG,O_SHN->{markReach(all,all.get(n.c0),v);markReach(all,all.get(n.c1),v);markReach(all,all.get(n.c2),v);}case O_SPL->{for(int u:n.ex)markReach(all,all.get(u),v);}}}

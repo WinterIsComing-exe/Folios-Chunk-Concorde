@@ -6,7 +6,7 @@ Standalone, pure-JVM worldgen and pregeneration accelerator for **Minecraft 1.21
 - **Zero C2ME dependency**
 - **Standard vanilla `.mca` saves** — zero custom chunk NBT, safe to install and uninstall
 - **Zero tick skipping** — does not pause farms, spawners, or contraptions at 0 players
-- **Parity-checked** — biomes and structure placement matched vanilla in the checks below; `supersonic` can differ in more individual blocks than two vanilla runs differ from each other
+- **Terrain checked in CI** — with decoration features and mineshafts switched off, both modes match unmodded block for block (see [Parity and Safety](#parity-and-safety) for what that leaves out)
 
 ---
 
@@ -26,51 +26,107 @@ Switch live or in `config/folioschunkconcorde.properties`:
 
 ---
 
-## Measured Benchmarks *(Full-Run Wall-Clock CPS vs Unmodded Vanilla)*
+## Benchmarks
 
-**Protocol:** Cold JVM per mode, interleaved repetitions, Overworld `center=(15000,15000)`, warmup `r=128` (`289c`, excluded), measured `r=400` (`2,601c`), `seed=123456789`, `Chunky 1.4.23 (pattern=region, shape=square, maxWorkingCount=50)`, `-Xms6G -Xmx6G -XX:+UseG1GC -XX:G1HeapRegionSize=4M`. Headline metric = `measured_chunks / wall_clock_seconds` (never trailing-10s peak CPS).
+Full-run chunks per second (`measured_chunks / wall_clock_seconds`), median of 3 reps, each compared only with unmodded on the **same runner**. GitHub runners have 4 vCPUs but different CPU models, so absolute CPS is not comparable between rows.
 
-### Current results *(3 reps, median CPS, `vs Vanilla` on the same runner)*
+**Protocol:** cold JVM per run, interleaved reps, Overworld centre `(15000,15000)`, warmup `r=128` (excluded), measured `r=400` (2,601 chunks), `seed=123456789`, Chunky 1.4.23 (`maxWorkingCount=50`), `-Xms6G -Xmx6G` G1.
 
-| Suite | CPU (4 vCPU) | Vanilla | `subsonic` | `supersonic` |
-|---|---|---:|---:|---:|
-| `vanilla_only` | Xeon 6973P-C | `35.45` | `42.60` (`1.20x`) | **`49.85`** (`1.41x`) |
-| `terratonic` | AMD EPYC 9V45 | `28.65` | `50.06` (`1.75x`) | **`56.96`** (`1.99x`) |
-| `mega_structures` | AMD EPYC 9V74 | `20.21` | `32.11` (`1.59x`) | **`38.70`** (`1.91x`) |
+### Current build (2026-12-27)
 
-Ratios move with the runner's CPU: `vanilla_only` `supersonic` measured between `1.22x` and `1.41x` across runs.
+| Suite | CPU | Unmodded | `supersonic` (default) | `supersonic` + `unsafeHeightShortcut` | C2ME |
+|---|---|---:|---:|---:|---:|
+| `terratonic` | Xeon 8370C | 15.71 | **23.33** (1.49x) | **35.97** (2.29x) | 23.38 (1.49x) |
+| `mega_structures` | Xeon 6975P-C | 22.90 | **33.64** (1.47x) | **50.07** (2.19x) | 33.00 (1.44x) |
 
-**Overworld parity (`r=128`, two sites):** no missing chunks, biome diffs, structure diffs or bad palettes. Block-level diffs exist even between two vanilla runs. `subsonic` stays close to that baseline; `supersonic` showed about `1.1x`–`3.5x` as many differing blocks, so use `subsonic` when you want the closest match to vanilla.
+Slowest rep against the fastest unmodded rep: default `1.38x` in both suites; with the shortcut `2.14x` and `2.11x`.
 
-### Older `v1.0.0` results *(not re-measured)*
+A second default-settings run on `terratonic` (EPYC 9V74) measured `1.68x` for `supersonic` and `1.50x` for C2ME. In earlier runs the same day, Noisiumed and zFastNoise, each installed alone, measured `0.98x`–`1.02x` on both suites. `subsonic` has not been re-measured since these changes.
 
-| Suite | Perf Stack | CPU (4 vCPU) | Vanilla | `subsonic` | `supersonic` |
-|---|---|---|---:|---:|---:|
-| `terratonic_sl_li` *(2r)* | SL + Li | AMD EPYC 9V74 | `23.74` | **`32.67`** (`1.38x`, `+37.6%`) | **`39.26`** (`1.65x`, `+65.4%`) |
-| `terratonic` | zFN + SL + Li | AMD EPYC 7763 | `17.55` | **`21.91`** (`1.25x`, `+24.8%`) | **`25.12`** (`1.43x`, `+43.1%`) |
-| `biomes_o_plenty` | none | Xeon Plat. 8573C | `19.79` | **`24.53`** (`1.24x`, `+24.0%`) | **`33.21`** (`1.68x`, `+67.8%`) |
-| `caves_and_biomes` | none | Xeon 6975P-C | `19.31` | **`20.66`** (`1.07x`, `+7.0%`)* | **`32.31`** (`1.67x`, `+67.4%`) |
-| `soak_100k_mega` | none | AMD EPYC 7763 | — | — | **`29.31`** (`100,489c`, `3,428.6s`, `0` errs, `maxGap 9.4s`, `2,947MB` min heap, `15.8 KB/c`) |
+### The height shortcut (off by default)
 
-*\*One `caves_and_biomes` `subsonic` rep hit a `138.9s` stall inside Lithostitched 1.8.1's `InStructurePredicate` (`ServerChunkCache.getChunk().join()` off-thread); `supersonic` had 0 stalls (`maxGap 4.4s`).*
+To get **2.1x or more** on these two suites, set this in `config/folioschunkconcorde.properties`:
 
-### Companion Mod Stack Tip
-- **ScalableLux** (`0.1.0.1+`) pairs cleanly with Concorde and removes vanilla lighting bottlenecks on tall modded terrain (Concorde yields `ChunkAccessLightMixin` automatically).
-- **Lithium** (`0.15.4+`) is supported cleanly (Concorde disables unchecked palette writes to preserve Lithium section tracking).
+```text
+unsafeHeightShortcut=true
+```
+
+It stops computing terrain 16–24 blocks above the estimated surface, and computes the rest of the column only if blocks reach that ceiling. That is a guess, not a proof: **floating or detached terrain higher up can be silently lost.** In the CI gate (405 chunks) it matched unmodded exactly, which is a small sample. Test it on your own modpack before using it on a world you care about. `/concorde toggle strictbanding` flips the same setting.
+
+Earlier README figures (up to `1.99x`, and the `v1.0.0` table) have been removed: the old default had this shortcut on, and they predate the fixes below.
+
+---
+
+## How It Compares
+
+Scores are out of 100, higher is better. **Measured** rows come from the CI runs above (4 vCPUs, two modpack suites). **Judgment** rows are opinions based on each project's published claims and design, not on tests here.
+
+| Aspect | Basis | Concorde (default) | C2ME | Noisiumed | zFastNoise | Lithium | Moonrise |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Pregen speed, 4 vCPU | Measured | 68 | 65 | 45 | 45 | not run | not run |
+| Smoothness (longest stall) | Measured | 60 | 90 | 40 | 40 | not run | not run |
+| Memory allocated per chunk | Measured | 60 | 90 | 35 | 30 | not run | not run |
+| Vanilla parity | Judgment (Concorde tested) | 80 | 85 | 90 | 80 | 95 | 85 |
+| Mod compatibility | Judgment | 65 | 70 | 80 | 75 | 95 | 60 |
+| Scaling past 4 cores | Judgment | 40 | 95 | 40 | 40 | 40 | 85 |
+| Track record | Judgment | 20 | 85 | 65 | 55 | 98 | 75 |
+
+Speed is scaled so the best measured result (Concorde with the shortcut, about 2.2x) is 100. With the shortcut, Concorde's speed score is 100 and its parity score should be read as much lower.
+
+**Where Concorde is behind C2ME**
+- **Allocation:** more than twice as much per chunk (roughly 32–42 MB against 13–18 MB).
+- **Stalls:** longest gaps of 5–10 s against 2–3 s.
+- **CPU per chunk:** higher; Concorde reaches its speed partly by using more of the 4 vCPUs.
+- **Many cores:** untested here. C2ME's authors publish about 11x at 16 threads.
+- **Terrain height:** on Tectonic the exact height proof never succeeds, so upper air is computed in full.
+
+Speed claims by other projects: [C2ME](https://modrinth.com/mod/c2me-fabric), [Noisium](https://modrinth.com/mod/Noisium), [zFastNoise](https://www.curseforge.com/minecraft/mc-mods/zfastnoise), [Moonrise](https://modrinth.com/mod/moonrise-opt).
+
+### Companion mods
+ScalableLux and Lithium are handled by the yields below. Their speed effect with the current build has not been measured.
+
+---
+
+## Parity and Safety
+
+### Terrain gate
+`.github/workflows/terrain-gate.yml` runs on every source change (and before each manual benchmark). On a fixed seed it generates five 9x9-chunk patches with unmodded (twice), `subsonic` and `supersonic` (three times), with Terralith, Tectonic, Lithostitched, CTOV, When Dungeons Arise, Repurposed Structures and Dungeons & Taverns. It fails on any difference in block states, biomes, heightmaps or structure data, a missing chunk, a bad palette, a density-compiler self-test failure, or a parallel step error.
+
+**Not covered**
+- **Decoration features** (trees, ores, vegetation) are removed for the comparison, because two unmodded servers already differ with them on.
+- **Mineshafts** are removed from the strict cases. A spider corridor remembers whether it has placed its spawner, which changes the random numbers later chunks draw, so cobwebs, supports, rails and the spawner position depend on which chunk is decorated first. Under `supersonic` that order varies between runs; unmodded has the same dependence on exploration direction. The gate reports this difference without failing. Use `subsonic` if you need it to match.
+- Only the Overworld, on one seed. No save/reload test.
+- Features from other mods that keep static mutable state could misbehave under parallel `FEATURES`; that cannot be checked from here.
+
+### Fixed on 2026-12-27
+- The project did not compile; a stage cache that could lose data was removed.
+- Fluid post-processing, the jigsaw cache key and fast Perlin noise now match vanilla.
+- Density-function subtrees are now compiled; a `ShiftB` sampling error that this exposed is fixed, and compiled functions are self-tested on 256 points.
+- Structure placement runs one chunk at a time, and the structure template palette cache is thread-safe.
+- Upper air is skipped only where proved (per chunk, respecting fluid and beardifier reach). Old configs cannot switch the shortcut back on.
+- The flat biome index was removed: no measurable gain, and ties could resolve differently.
+- The `strictIntervalBanding` config key is no longer read.
+
+### Likely next speed targets
+1. Support Tectonic's custom density functions and tighter spline bounds in the height proof. The shortcut's numbers show what is at stake.
+2. Reduce allocation in noise and surface stages.
+3. Profile the aquifer, surface palette writes and beardifier (exact-math changes only).
 
 ---
 
 ## Compatibility & Automatic Yielding
 
-Concorde uses `IMixinConfigPlugin` to yield overlapping hooks automatically (check `/concorde diag` or `/concorde stats` for `par=ACTIVE` vs `par=YIELDED(<reason>)`):
+Concorde uses `IMixinConfigPlugin` to yield overlapping hooks automatically (check `/concorde diag` or `/concorde stats` for `par=ACTIVE` vs `par=YIELDED(<reason>)`). Only the mods in the terrain gate have been checked with the current build; the other rows describe what the code does.
 
-| Mod(s) | Behavior in v1.0.0 |
+| Mod(s) | Behavior |
 |---|---|
-| Terralith, Tectonic, Lithostitched, TerraBlender, Biomes O' Plenty, CTOV, Towns & Towers, WDA, Repurposed Structures, Dungeons & Taverns, YUNG's Better Caves | Supported (`terratonic`, `bop_villages`, `mega_structures` tested in CI) |
+| Terralith, Tectonic, CTOV, WDA, Repurposed Structures, Dungeons & Taverns | Supported — covered by the terrain gate |
+| Lithostitched | Supported — covered by the terrain gate; Concorde yields `JigsawLayoutMixin` to it |
+| TerraBlender, Biomes O' Plenty, Towns & Towers, YUNG's Better Caves | Expected to work (benchmark presets exist); not re-tested since these changes |
 | ScalableLux / Starlight | Supported — yields `ChunkAccessLightMixin` |
 | Lithium / Radium / Canary / Harium | Supported — disables unchecked palette writes |
 | Structure Layout Optimizer / ThreeDash | Supported — yields `JigsawLayoutMixin` & `StructureTemplateMixin` |
-| **zFastNoise** | Yields noise/router mixins (keeps parallel stages active for v8.0 CI verification). *Note: in v7.0.1 testing, `zFastNoise 1.0.13 + SL + Li` alone was `-2.0%` vs `SL + Li` and yielded Concorde's noise/parallel hooks.* |
+| **zFastNoise** | Yields noise/router mixins, keeps parallel stages |
 | Noisium / Noisiumed / FastNoise / NoiseBoost / WGAccel | Auto-yields overlapping noise (and `Noisium*` yields parallel stages) |
 | C2ME / Moonrise / ChunkOpt / FastChunkGen / Sleepium / Polycore / ZeroSeek | Auto-yields overlapping noise, light, IO, structure sync, and parallel hooks |
 | Create | `supersonic` currently auto-yields to `subsonic` (`par=YIELDED(mod:create)`) pending CI verification with Create 6.0.x |
@@ -80,7 +136,7 @@ Concorde uses `IMixinConfigPlugin` to yield overlapping hooks automatically (che
 
 ## Commands (OP level 2)
 
-- `/concorde stats` | `/concorde stats reset` — internal module metrics & active `par=` status
+- `/concorde stats` | `/concorde stats reset` — internal module metrics & active `par=` status (`intvOk`/`avgCeil`: chunks where upper air was proved, and the average ceiling; `spireExt`: shortcut ceiling extensions)
 - `/concorde cps` — live trailing-10s CPS, total chunks, profile & parallel status
 - `/concorde diag` — active mod yields, `SurfaceCompiler`, `PlacementStreams`, and `ParallelMailbox` state
 - `/concorde profile <subsonic|supersonic>` — switch mode and clear non-locking caches
@@ -93,7 +149,9 @@ Concorde uses `IMixinConfigPlugin` to yield overlapping hooks automatically (che
 
 ---
 
-## Recommended Java 21 JVM Flags
+## Suggested Java 21 JVM Flags
+
+Starting points only; the benchmarks above use G1 with `-Xms6G -Xmx6G`, and these variants were not re-measured.
 
 **Headless Pregen (`0` players, throughput priority):**
 ```text

@@ -174,6 +174,37 @@ def count_block(chunks, block):
     return total
 
 
+def describe_diffs(reference, chunks, limit=8):
+    """Says what differs, where, and which structures touch the chunk."""
+    out = []
+    for pos in sorted(set(reference) & set(chunks)):
+        a, b = reference[pos], chunks[pos]
+        pairs, ys, count = {}, [], 0
+        for sy in sorted(set(a["sections"]) | set(b["sections"])):
+            sa, sb = a["sections"].get(sy), b["sections"].get(sy)
+            if not sa or not sb or sa["bs_hash"] == sb["bs_hash"]:
+                continue
+            da, _ = parity.decode_palette(sa["bs_raw"], 4, 4096)
+            db, _ = parity.decode_palette(sb["bs_raw"], 4, 4096)
+            for i, (x, y) in enumerate(zip(da, db)):
+                if x != y:
+                    count += 1
+                    pairs[(x, y)] = pairs.get((x, y), 0) + 1
+                    ys.append(sy * 16 + (i >> 8))
+        only_a = sorted(set(a["be_ids"]) - set(b["be_ids"]))
+        only_b = sorted(set(b["be_ids"]) - set(a["be_ids"]))
+        if not count and not only_a and not only_b:
+            continue
+        top = ", ".join(f"{x} -> {y} x{n}" for (x, y), n in sorted(pairs.items(), key=lambda kv: -kv[1])[:4])
+        line = f"chunk {pos}: {count} blocks"
+        if ys:
+            line += f" at y {min(ys)}..{max(ys)}: {top}"
+        if only_a or only_b:
+            line += f"; block entities only unmodded {only_a[:3]}, only this mode {only_b[:3]}"
+        out.append(line + f"; structures {a['structure_ids'] or 'none'}")
+    return out[:limit]
+
+
 def log_problems(label, mode, log):
     problems = []
     for needle in ("DF self-test failed", "DF emit fallback", "DensityGraph compile fallback",
@@ -227,6 +258,8 @@ def main():
             note = " (unmodded differs from itself, so the gate cannot judge)" if mode == "vanilla" else ""
             failures.append(f"{label}: {', '.join(wrong)}; first: {d['first']}{note}")
         failures.extend(problems)
+        if wrong:
+            failures.extend(f"{label}: {line}" for line in describe_diffs(reference, chunks))
 
     report = [f"## Terrain gate: {len(reference)} chunks, seed from server.properties, features stripped",
               ""] + rows + [""]

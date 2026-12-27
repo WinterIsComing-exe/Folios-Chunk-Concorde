@@ -289,6 +289,9 @@ def summarize_chunk(nbt, nbt_typed):
         "heightmaps": hms,
         "is_light_on": nbt.get("isLightOn", 0),
         "has_struct": has_struct,
+        "structure_ids": sorted(set((structs or {}).get("starts") or {}) | set((structs or {}).get("References") or {})),
+        "be_ids": sorted("%s@%s,%s,%s" % (b.get("id"), b.get("x"), b.get("y"), b.get("z"))
+                         for b in (nbt.get("block_entities") or [])),
         "structures_hash": hash_obj(nbt_typed.get("structures")),
         "be_hash": hash_obj(nbt_typed.get("block_entities")),
         "tick_hash": hash_obj((nbt_typed.get("block_ticks"), nbt_typed.get("fluid_ticks"), nbt_typed.get("PostProcessing"))),

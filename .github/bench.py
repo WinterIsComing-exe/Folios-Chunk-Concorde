@@ -822,18 +822,25 @@ def summarize_jfr(jfr_path, label):
     if js.returncode != 0: print(f"  WARN: [{label}] jfr summary rc={js.returncode}: {js.stderr[:200]}", flush=True)
     je = subprocess.run(["jfr", "print", "--events", "jdk.ExecutionSample", jfr_path], capture_output=True, text=True, timeout=60)
     leaf, inc, in_st, got = {}, {}, False, False
+    chains, chain = {}, []
     threads = {}
     for ln in je.stdout.splitlines():
         mt = re.search(r'sampledThread = "([^"]+)"', ln)
         if mt:
             tn = re.sub(r"[-# ]*\d+$", "", mt.group(1))
             threads[tn] = threads.get(tn, 0) + 1
-        if "stackTrace = [" in ln: in_st, got = True, False; continue
+        if "stackTrace = [" in ln: in_st, got, chain = True, False, []; continue
         if in_st:
-            if ln.strip() == "]": in_st = False; continue
+            if ln.strip() == "]":
+                in_st = False
+                if chain:
+                    key = " <- ".join(chain); chains[key] = chains.get(key, 0) + 1
+                continue
             m = re.match(r"^\s+([\w.$]+\([^)]*\))", ln)
             if m:
                 fr = m.group(1)
+                short = re.sub(r"\(.*", "", fr).split(".")
+                if len(chain) < 5: chain.append(".".join(short[-2:]))
                 if not got: got = True; leaf[fr] = leaf.get(fr, 0) + 1
                 if fr.startswith(("com.folios.", "net.minecraft.", "java.util.zip.")): inc[fr] = inc.get(fr, 0) + 1
     ja = subprocess.run(["jfr", "print", "--events", "jdk.ObjectAllocationSample", jfr_path], capture_output=True, text=True, timeout=45)
@@ -853,6 +860,7 @@ def summarize_jfr(jfr_path, label):
     parts = [js.stdout[:1200].strip()]
     parts.append("Top Leaf (Self-Time) Frames:\n" + "\n".join(f"  {c:6d}  {f}" for f, c in sorted(leaf.items(), key=lambda x: -x[1])[:45]))
     parts.append("Top Inclusive Frames:\n" + "\n".join(f"  {c:6d}  {f}" for f, c in sorted(inc.items(), key=lambda x: -x[1])[:60]))
+    parts.append("Top Call Chains:\n" + "\n".join(f"  {c:6d}  {f}" for f, c in sorted(chains.items(), key=lambda x: -x[1])[:45]))
     parts.append("Samples By Thread:\n" + "\n".join(f"  {c:6d}  {f}" for f, c in sorted(threads.items(), key=lambda x: -x[1])[:15]))
     parts.append("Top Allocations (MB):\n" + "\n".join(f"  {b/1048576:6.1f}MB  {k}" for k, b in sorted(alloc.items(), key=lambda x: -x[1])[:10]))
     parts.append("Top Thread Parks:\n" + "\n".join(f"  {v[0]:5d}x {v[1]:7.1f}ms  {k}" for k, v in sorted(parks.items(), key=lambda x: -x[1][1])[:10]))

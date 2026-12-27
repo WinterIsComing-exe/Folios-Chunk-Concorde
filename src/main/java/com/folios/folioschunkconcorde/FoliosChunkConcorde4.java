@@ -1198,8 +1198,8 @@ public final class FoliosChunkConcorde4 {
                     try{for(int i=0;i<24&&bad<3;i++){at.y=-64+i*13;var pt=new DensityFunction.SinglePointContext(at.x,at.y,at.z);
                         double a=van.compute(pt),w=walked.column$next(slab,at),c=cmp.compute(pt),r=plain.compute(pt);
                         if(Math.abs(a-w)>1e-9*Math.max(1.0,Math.abs(a))||Math.abs(a-c)>1e-9*Math.max(1.0,Math.abs(a))){bad++;
-                            FoliosChunkConcorde1.LOG.warn("DIAG column x={} y={} z={} van={} walk={} point={} pointRawDeps={}",at.x,at.y,at.z,a,w,c,r);
-                            for(int k=0;k<raw.length;k++){double p=raw[k].compute(pt),q=b.deps.get(k).compute(pt);if(p!=q)FoliosChunkConcorde1.LOG.warn("DIAG dep {} raw={} compiled={} tree={}",k,p,q,tree(raw[k],0));}
+                            FoliosChunkConcorde1.LOG.warn("[Concorde DIAG] column x={} y={} z={} van={} walk={} point={} pointRawDeps={}",at.x,at.y,at.z,a,w,c,r);
+                            for(int k=0;k<raw.length;k++){double p=raw[k].compute(pt),q=b.deps.get(k).compute(pt);if(p!=q)FoliosChunkConcorde1.LOG.warn("[Concorde DIAG] dep {} raw={} compiled={} tree={}",k,p,q,tree(raw[k],0));}
                         }}}
                     finally{slab.release();}
                 }
@@ -1207,10 +1207,10 @@ public final class FoliosChunkConcorde4 {
                 for(int i=0;i<32;i++){
                     int x=i<4?(i==0?0:(i==1?15:(i==2?-16:15000))):(int)((seed=FoliosChunkConcorde1.mix64(seed+i))%20000),y=i<4?(i*64-64):((int)((seed=FoliosChunkConcorde1.mix64(seed))&255)-64),z=i<4?(i==0?0:-15000):(int)((seed=FoliosChunkConcorde1.mix64(seed))%20000);
                     var pt=new DensityFunction.SinglePointContext(x,y,z);double a=van.compute(pt),c=cmp.compute(pt);
-                    if(Math.abs(a-c)>1e-9*Math.max(1.0,Math.abs(a))){FoliosChunkConcorde1.LOG.warn("DIAG point x={} y={} z={} van={} cmp={} pointRawDeps={}",x,y,z,a,c,plain.compute(pt));break;}
+                    if(Math.abs(a-c)>1e-9*Math.max(1.0,Math.abs(a))){FoliosChunkConcorde1.LOG.warn("[Concorde DIAG] point x={} y={} z={} van={} cmp={} pointRawDeps={}",x,y,z,a,c,plain.compute(pt));break;}
                 }
-                FoliosChunkConcorde1.LOG.warn("DIAG deps={} colSafe={} root={}",raw.length,b.colSafe,tree(van,0));
-            }catch(Throwable t){FoliosChunkConcorde1.LOG.warn("DIAG failed",t);}
+                FoliosChunkConcorde1.LOG.warn("[Concorde DIAG] deps={} colSafe={} root={}",raw.length,b.colSafe,tree(van,0));
+            }catch(Throwable t){FoliosChunkConcorde1.LOG.warn("[Concorde DIAG] failed",t);}
         }
         static void markUncond(List<Ir>all,Ir n,boolean[]v){if(n==null||v[n.id])return;v[n.id]=true;n.uncond=true;switch(n.op){case O_CLM,O_MAP,O_MA,O_WRD,O_RNG->markUncond(all,all.get(n.c0),v);case O_AP2->{markUncond(all,all.get(n.c0),v);if(n.aux!=1)markUncond(all,all.get(n.c1),v);}case O_SHN->{markUncond(all,all.get(n.c0),v);markUncond(all,all.get(n.c1),v);markUncond(all,all.get(n.c2),v);}case O_SPL->{for(int u:n.ex)markUncond(all,all.get(u),v);}}}
         static void markReach(List<Ir>all,Ir n,boolean[]v){if(n==null||v[n.id])return;v[n.id]=true;n.inReach=true;switch(n.op){case O_CLM,O_MAP,O_MA,O_WRD->markReach(all,all.get(n.c0),v);case O_AP2->{markReach(all,all.get(n.c0),v);markReach(all,all.get(n.c1),v);}case O_RNG,O_SHN->{markReach(all,all.get(n.c0),v);markReach(all,all.get(n.c1),v);markReach(all,all.get(n.c2),v);}case O_SPL->{for(int u:n.ex)markReach(all,all.get(u),v);}}}

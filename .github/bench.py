@@ -820,28 +820,32 @@ def _parse_bytes(txt):
 def summarize_jfr(jfr_path, label):
     js = subprocess.run(["jfr", "summary", jfr_path], capture_output=True, text=True, timeout=30)
     if js.returncode != 0: print(f"  WARN: [{label}] jfr summary rc={js.returncode}: {js.stderr[:200]}", flush=True)
-    je = subprocess.run(["jfr", "print", "--json", "--events", "jdk.ExecutionSample", jfr_path], capture_output=True, text=True, timeout=180)
-    leaf, inc, chains, threads = {}, {}, {}, {}
-    for ev in json.loads(je.stdout)["recording"]["events"]:
-        val = ev["values"]
-        tn = re.sub(r"[-# ]*\d+$", "", (val.get("sampledThread") or {}).get("javaName") or "?")
+    dumper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "JfrStacks.java")
+    je = subprocess.run(["java", dumper, jfr_path], capture_output=True, text=True, timeout=180)
+    leaf, inc, chains, noise, threads = {}, {}, {}, {}, {}
+    def clean(frame):
+        cls, name = frame.split("#", 1)
+        name = re.sub(r"\$(mixinextras\$[a-z]+\$|z[a-z]{2}[0-9]+\$folioschunkconcorde\$)", "$", name)
+        return cls, cls.split(".")[-1] + "." + name
+    for ln in je.stdout.splitlines():
+        parts_ = ln.split("\t")
+        if len(parts_) < 2: continue
+        tn = re.sub(r"[-# ]*\d+$", "", parts_[0])
         threads[tn] = threads.get(tn, 0) + 1
-        frames = []
-        for fr in ((val.get("stackTrace") or {}).get("frames") or []):
-            m = fr["method"]
-            name = re.sub(r"\$(mixinextras\$[a-z]+\$|z[a-z]{2}[0-9]+\$folioschunkconcorde\$)", "$", m["name"])
-            frames.append((m["type"]["name"].replace("/", "."), name))
-        if not frames: continue
-        short = [c.split(".")[-1] + "." + n for c, n in frames]
+        frames = [clean(f) for f in parts_[1:]]
+        short = [s for _, s in frames]
         leaf[short[0]] = leaf.get(short[0], 0) + 1
-        for key in {s for s, (c, n) in zip(short, frames) if c.startswith(("com.folios.", "net.minecraft."))}:
+        for key in {s for c, s in frames if c.startswith(("com.folios.", "net.minecraft."))}:
             inc[key] = inc.get(key, 0) + 1
         chain, last = [], None
         for x in short:
             if x != last: chain.append(x)
             last = x
-            if len(chain) == 11: break
-        key = " <- ".join(chain); chains[key] = chains.get(key, 0) + 1
+        key = " <- ".join(chain[:12]); chains[key] = chains.get(key, 0) + 1
+        # who asks for vanilla-path noise: skip the noise frames themselves
+        if "NormalNoise.getValue" in short:
+            rest = chain[chain.index("NormalNoise.getValue") + 1:]
+            key = " <- ".join(rest[:9]); noise[key] = noise.get(key, 0) + 1
     ja = subprocess.run(["jfr", "print", "--events", "jdk.ObjectAllocationSample", jfr_path], capture_output=True, text=True, timeout=45)
     alloc, w_cur = {}, 0.0
     for ln in ja.stdout.splitlines():
@@ -860,6 +864,7 @@ def summarize_jfr(jfr_path, label):
     parts.append("Top Leaf (Self-Time) Frames:\n" + "\n".join(f"  {c:6d}  {f}" for f, c in sorted(leaf.items(), key=lambda x: -x[1])[:45]))
     parts.append("Top Inclusive Frames:\n" + "\n".join(f"  {c:6d}  {f}" for f, c in sorted(inc.items(), key=lambda x: -x[1])[:60]))
     parts.append("Top Call Chains:\n" + "\n".join(f"  {c:6d}  {f}" for f, c in sorted(chains.items(), key=lambda x: -x[1])[:45]))
+    parts.append("Callers Of NormalNoise.getValue:\n" + "\n".join(f"  {c:6d}  {f}" for f, c in sorted(noise.items(), key=lambda x: -x[1])[:25]))
     parts.append("Samples By Thread:\n" + "\n".join(f"  {c:6d}  {f}" for f, c in sorted(threads.items(), key=lambda x: -x[1])[:15]))
     parts.append("Top Allocations (MB):\n" + "\n".join(f"  {b/1048576:6.1f}MB  {k}" for k, b in sorted(alloc.items(), key=lambda x: -x[1])[:10]))
     parts.append("Top Thread Parks:\n" + "\n".join(f"  {v[0]:5d}x {v[1]:7.1f}ms  {k}" for k, v in sorted(parks.items(), key=lambda x: -x[1][1])[:10]))

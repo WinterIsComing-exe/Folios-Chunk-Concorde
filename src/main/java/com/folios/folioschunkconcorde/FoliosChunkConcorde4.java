@@ -68,6 +68,7 @@ public final class FoliosChunkConcorde4 {
     private static volatile String LAST_FAST_NOISE = "0/0";
     private static volatile String LAST_FINAL_CLS = "none";
     private static volatile String LAST_INTV_FAIL = "none";
+    private static final java.util.concurrent.atomic.AtomicBoolean EXPLAINED = new java.util.concurrent.atomic.AtomicBoolean();
     private static final AtomicInteger WARN_COUNT = new AtomicInteger(0);
 
     private static final int MAX_DAG_DEPTH = 256;
@@ -457,6 +458,7 @@ public final class FoliosChunkConcorde4 {
         LAST_FAST_NOISE = "0/0";
         LAST_FINAL_CLS = "none";
         LAST_INTV_FAIL = "none";
+        EXPLAINED.set(false);
     }
 
     private static RouterProfile compileRouter(NoiseRouter raw, ConfigSnapshot cfg) {
@@ -1318,13 +1320,37 @@ public final class FoliosChunkConcorde4 {
                 best = mid * cellH;
                 hi = mid - 1;
             } else {
-                if (hi == Math.floorDiv(worldMaxY, cellH) - 1 && mid == hi) {
-                    LAST_INTV_FAIL = String.format(Locale.ROOT, "top>0(%.3f)", iv[1]);
-                }
                 lo = mid + 1;
             }
         }
+        if (best >= worldMaxY && EXPLAINED.compareAndSet(false, true)) {
+            StringBuilder why = new StringBuilder();
+            explain(prof.astFinalDensity, worldMaxY - cellH, worldMaxY, ctx, why, 0, new int[]{60});
+            LAST_INTV_FAIL = "top";
+            FoliosChunkConcorde1.LOG.warn("[Concorde] air proof fails below the world top for this noise router; "
+                    + "upper air is computed normally. Bounding nodes:{}", why);
+        }
         return best;
+    }
+
+    /** Lists, once, the nodes whose upper bound keeps the top of the world from being provably air. */
+    private static void explain(DensityFunction df, int yMin, int yMax, ProofCtx ctx,
+                                StringBuilder out, int depth, int[] budget) {
+        if (df == null || depth > 48 || budget[0]-- <= 0) return;
+        double[] iv = evalInterval(df, yMin, yMax, ctx, new IdentityHashMap<>(32), 0);
+        if (iv[1] <= 0.0) return;
+        RecordInfo info = RECORD_INFO.get(df.getClass());
+        out.append(String.format(Locale.ROOT, "%n[Concorde proof] %s%s [%.3f, %.3f]",
+                ". ".repeat(depth), df.getClass().getSimpleName(), iv[0], iv[1]));
+        if (info == null) return;
+        try {
+            for (var accessor : info.accessors) {
+                Object child = accessor.invoke(df);
+                if (child instanceof Holder<?> holder && holder.isBound()) child = holder.value();
+                if (child instanceof DensityFunction next) explain(next, yMin, yMax, ctx, out, depth + 1, budget);
+                else if (child instanceof Enum<?> kind) out.append(' ').append(kind.name());
+            }
+        } catch (Throwable ignored) { }
     }
 
     private static double[] fallbackInterval(DensityFunction df) {

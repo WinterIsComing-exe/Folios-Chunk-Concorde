@@ -250,6 +250,8 @@ def main():
     for label, mode in cases:
         chunks, log = generate(label, mode)
         for line in log.splitlines():
+            if label == "subsonic" and ("[Concorde proof]" in line or "air proof" in line):
+                print(line.rstrip(), flush=True)
             if re.search(r"(NOISE|DFGRAPH|STRUCT/PAR):", line):
                 print(f"[gate] {label} " + line[line.index(re.search(r"(NOISE|DFGRAPH|STRUCT/PAR):", line).group(0)):], flush=True)
         d = parity.compare({"region": reference, "meta": {"crad": 2}}, {"region": chunks})

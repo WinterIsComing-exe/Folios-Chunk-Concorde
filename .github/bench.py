@@ -67,13 +67,23 @@ for g in GC_LIST:
     if g not in {"g1", "parallel", "zgc"}:
         raise SystemExit(f"Invalid GC '{g}'. Allowed: g1, parallel, zgc, both, all")
 
+# Other worldgen mods, run in place of Concorde so they share a runner and seed.
+COMPETITORS = {
+    "c2me": ["c2me-neoforge"],
+    "noisiumed": ["noisiumed"],
+    "zfastnoise": ["zfastnoise"],
+    "lithium": ["lithium", "scalablelux"],
+}
+COMPETITOR_JARS = {}
+CONCORDE_MODES = ("subsonic", "supersonic")
+
 MODE_ALIAS = {"safe": "subsonic", "safe_dag": "supersonic", "parallel": "supersonic"}
 RAW_MODES = [m.strip().lower() for m in os.environ.get("CONCORDE_MODES", "vanilla,subsonic,supersonic").split(",") if m.strip()]
 MODES = []
 for m in RAW_MODES:
     nm = MODE_ALIAS.get(m, m)
-    if nm not in {"vanilla", "subsonic", "supersonic"}:
-        raise SystemExit(f"Invalid mode '{m}'. Allowed: vanilla, subsonic, supersonic")
+    if nm not in {"vanilla", "subsonic", "supersonic"} | set(COMPETITORS):
+        raise SystemExit(f"Invalid mode '{m}'. Allowed: vanilla, subsonic, supersonic, {', '.join(COMPETITORS)}")
     if nm not in MODES:
         MODES.append(nm)
 
@@ -549,7 +559,10 @@ def prepare_run_dir(run_dir, resolved_mods, mode, gc_mode, gc_log_path, mwc, sta
     for rec in resolved_mods.values():
         shutil.copy2(os.path.join(JAR_CACHE_DIR, rec["filename"]),
                      os.path.join(run_dir, "mods", rec["filename"]))
-    if mode != "vanilla":
+    for rec in COMPETITOR_JARS.get(mode, {}).values():
+        shutil.copy2(os.path.join(JAR_CACHE_DIR, rec["filename"]),
+                     os.path.join(run_dir, "mods", rec["filename"]))
+    if mode in CONCORDE_MODES:
         shutil.copy2(CONCORDE_JAR, os.path.join(run_dir, "mods", os.path.basename(CONCORDE_JAR)))
         cfg_dir = os.path.join(run_dir, "config")
         os.makedirs(cfg_dir, exist_ok=True)
@@ -899,7 +912,7 @@ def run_one(suite_name, resolved_mods, gc_mode, rep, mode, radius=RADIUS, mwc=MA
         nw, tw, cw, _, _ = sess.run_chunky(0, 0, WARMUP_RADIUS, timeout=600)
         print(f"  boot={boot_s:.1f}s | warmup={nw}c in {tw:.1f}s ({cw:.2f} CPS)", flush=True)
 
-        if mode != "vanilla":
+        if mode in CONCORDE_MODES:
             sess.send("concorde stats reset")
             if stage_profiler:
                 sess.send("concorde stages reset")
@@ -911,7 +924,7 @@ def run_one(suite_name, resolved_mods, gc_mode, rep, mode, radius=RADIUS, mwc=MA
                            capture_output=True, text=True, timeout=15)
 
         def soak_cb():
-            if mode != "vanilla":
+            if mode in CONCORDE_MODES:
                 sess.send("concorde stats")
                 sess.send("concorde diag")
                 soak_samples.append(time.monotonic())
@@ -934,7 +947,7 @@ def run_one(suite_name, resolved_mods, gc_mode, rep, mode, radius=RADIUS, mwc=MA
         print(f"  MEASURED={n}c in {dt:.1f}s ({cps:.2f} CPS | inst {inst['text']} | maxGap={max_gap_s:.1f}s | zRate={inst['zero_rates']} | cores={cores_used:.2f} | cpu_ms/chunk={cores_used * 1000.0 / max(0.001, cps):.1f})", flush=True)
 
         stats = diag = stages = post_flush_stats = ""
-        if mode != "vanilla":
+        if mode in CONCORDE_MODES:
             stats = sess.dump("concorde stats", "__STATS_END__")
             diag = sess.dump("concorde diag", "__DIAG_END__")
             if stage_profiler:
@@ -942,7 +955,7 @@ def run_one(suite_name, resolved_mods, gc_mode, rep, mode, radius=RADIUS, mwc=MA
 
         sess.send("save-all flush")
         sess.wait_for("Saved the game", timeout=240)
-        if mode != "vanilla":
+        if mode in CONCORDE_MODES:
             post_flush_stats = sess.dump("concorde stats", "__PF_STATS_END__")
         sess.stop()
 
@@ -1400,6 +1413,13 @@ def main():
                 manifest_lines.append(f"{rec['slug']}\t{rec['version']}\t{rec['type']}\t{rec['filename']}\t{rec['sha256'][:16]}")
             print(f"\n### Suite '{suite['name']}' resolved {len(resolved)} jars (auto-deps: {auto_deps})", flush=True)
 
+            for mode in MODES:
+                if mode in COMPETITORS:
+                    every, _ = resolve_suite_mods(suite["mods"] + COMPETITORS[mode], perf_slugs, auto_add)
+                    COMPETITOR_JARS[mode] = {k: v for k, v in every.items() if k not in resolved}
+                    print(f"  competitor '{mode}': " + ", ".join(
+                        f"{k} {v['version']}" for k, v in COMPETITOR_JARS[mode].items()), flush=True)
+
             for gc_mode in GC_LIST:
                 for rep in range(REPS):
                     order = MODES if (rep % 2 == 0) else list(reversed(MODES))
@@ -1407,7 +1427,13 @@ def main():
                         if not has_budget(180):
                             print("[BUDGET] Skipping remaining headline runs to save summary.", flush=True)
                             break
-                        res = run_one(suite["name"], resolved, gc_mode, rep, mode, radius=RADIUS, mwc=MAX_WORKING)
+                        try:
+                            res = run_one(suite["name"], resolved, gc_mode, rep, mode, radius=RADIUS, mwc=MAX_WORKING)
+                        except Exception as e:
+                            if mode not in COMPETITORS:
+                                raise
+                            print(f"[WARN] competitor '{mode}' failed: {type(e).__name__}: {str(e)[:2000]}", flush=True)
+                            continue
                         sr["runs"].append(res)
                         if res["stats"] or res["diag"]:
                             raw_blocks.append(f"--- {suite['name']} {gc_mode} r{rep} {mode} ---\n{res['stats']}\n{res['diag']}")

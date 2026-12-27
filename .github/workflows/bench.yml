@@ -65,7 +65,7 @@ on:
         type: string
         default: ""
       modes:
-        description: "Modes (vanilla,subsonic,supersonic)"
+        description: "Modes (vanilla,subsonic,supersonic; competitors: c2me,noisiumed,zfastnoise,lithium)"
         type: string
         default: "vanilla,subsonic,supersonic"
       run_parity:

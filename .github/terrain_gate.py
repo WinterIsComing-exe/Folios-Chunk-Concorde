@@ -30,6 +30,7 @@ MODS = [m for m in os.environ.get(
     "repurposed-structures-forge,dungeons-and-taverns").split(",") if m]
 # Radius in blocks around each centre; 64 is a 9x9 chunk patch.
 RADIUS = int(os.environ.get("GATE_RADIUS", "64"))
+SUPER_RUNS = int(os.environ.get("GATE_SUPERSONIC_RUNS", "3"))
 CENTERS = [tuple(int(v) for v in c.split(",")) for c in os.environ.get(
     "GATE_CENTERS", "2000,2000;-15008,-15008;40000,-8000;-6000,23008;100000,100000").split(";")]
 
@@ -243,8 +244,14 @@ def main():
     rows = ["| Case | Chunks | Missing | Block states | Biomes | Heightmap chunks | Structure chunks "
             "| Block-entity chunks | Bad palettes | Result |",
             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---|"]
-    for label, mode in (("vanilla_b", "vanilla"), ("subsonic", "subsonic"), ("supersonic", "supersonic")):
+    cases = [("vanilla_b", "vanilla"), ("subsonic", "subsonic")]
+    # Parallel scheduling differs from run to run, so one clean supersonic run proves little.
+    cases += [(f"supersonic_{i + 1}", "supersonic") for i in range(SUPER_RUNS)]
+    for label, mode in cases:
         chunks, log = generate(label, mode)
+        for line in log.splitlines():
+            if re.search(r"(NOISE|DFGRAPH|STRUCT/PAR):", line):
+                print(f"[gate] {label} " + line[line.index(re.search(r"(NOISE|DFGRAPH|STRUCT/PAR):", line).group(0)):], flush=True)
         d = parity.compare({"region": reference, "meta": {"crad": 2}}, {"region": chunks})
         bad = {"missing chunks": d["miss"], "block states": d["blk_total"], "biomes": d["bio_total"],
                "heightmap chunks": d["hm_chunks"], "structure chunks": d["struct_chunks"],

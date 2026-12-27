@@ -300,7 +300,7 @@ def main():
         if "NOISE:" in line:
             print("[gate] supersonic_cut " + line[line.index("NOISE:"):], flush=True)
     d = parity.compare({"region": reference, "meta": {"crad": 2}}, {"region": cut})
-    note += ["", f"Optional height shortcut, strictIntervalBanding=false (not judged): {d['blk_total']} block states "
+    note += ["", f"Optional height shortcut, unsafeHeightShortcut=true (not judged): {d['blk_total']} block states "
              f"and {d['hm_chunks']} chunks' heightmaps differ from unmodded."]
     note += [f"- {line}" for line in describe_diffs(reference, cut)]
 

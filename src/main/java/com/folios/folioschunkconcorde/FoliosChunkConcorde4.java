@@ -1263,7 +1263,7 @@ public final class FoliosChunkConcorde4 {
     }
 
     /**
-     * Guessed ceiling, used only with strictIntervalBanding=false. It is not a
+     * Guessed ceiling, used only with unsafeHeightShortcut=true. It is not a
      * proof: terrain further above the surface than the margin is lost.
      */
     public static int initialUpperY(RandomState rs, int maxPrelim, int cellH, int worldMaxY) {

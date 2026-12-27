@@ -524,7 +524,6 @@ def make_concorde_props(mode, stage_profiler=False, overrides=None):
         "enabled": "true",
         "profile": "supersonic" if is_cut else mode,
         "noiseBanding": "true",
-        "strictIntervalBanding": "true",
         "jaggedGuard": "true",
         "dfCse": "true",
         "wrapShortCircuit": "true",
@@ -547,7 +546,7 @@ def make_concorde_props(mode, stage_profiler=False, overrides=None):
         "deflateLevel": "1",
     }
     if is_cut:
-        props["strictIntervalBanding"] = "false"
+        props["unsafeHeightShortcut"] = "true"
     if overrides:
         props.update(overrides)
     return props
@@ -1029,7 +1028,6 @@ def run_suite_parity(parity_mod, suite_name, resolved_mods, parity_radius):
     sub_ov = {
         "profile": "subsonic",
         "noiseBanding": "true",
-        "strictIntervalBanding": "true",
         "dfCse": "true",
         "wrapShortCircuit": "true",
         "baseHeightCache": "true",

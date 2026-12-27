@@ -569,7 +569,8 @@ public final class FoliosChunkConcorde1 {
                     enabled,
                     profile,
                     getBool(props, "noiseBanding", true),
-                    getBool(props, "strictIntervalBanding", true),
+                    // Older versions saved strictIntervalBanding=false, so that key is not read.
+                    !getBool(props, "unsafeHeightShortcut", false),
                     getBool(props, "jaggedGuard", true),
                     getBool(props, "dfCse", true),
                     getBool(props, "wrapShortCircuit", true),
@@ -599,7 +600,7 @@ public final class FoliosChunkConcorde1 {
             props.setProperty("enabled", Boolean.toString(c.enabled));
             props.setProperty("profile", c.profile);
             props.setProperty("noiseBanding", Boolean.toString(c.noiseBanding));
-            props.setProperty("strictIntervalBanding", Boolean.toString(c.strictIntervalBanding));
+            props.setProperty("unsafeHeightShortcut", Boolean.toString(!c.strictIntervalBanding));
             props.setProperty("jaggedGuard", Boolean.toString(c.jaggedGuard));
             props.setProperty("dfCse", Boolean.toString(c.dfCse));
             props.setProperty("wrapShortCircuit", Boolean.toString(c.wrapShortCircuit));

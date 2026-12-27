@@ -1174,43 +1174,9 @@ public final class FoliosChunkConcorde4 {
             try{
                 DensityFunction comp=emit(node,b,root,u2,u3,lzs,lc);
                 ((BaseCompiledDf)comp).flatLazy=lzs.stream().filter(n->(n.mask&(DY|DDEP))==0).mapToInt(n->n.li).toArray();
-                if(!verify(node,comp,b.colSafe)){diag(node,comp,b);if(WARN_COUNT.getAndIncrement()<8)FoliosChunkConcorde1.LOG.warn("[Concorde v2] DF self-test failed for {}, using AST.",node.getClass().getSimpleName());memo.put(node,node);return node;}
+                if(!verify(node,comp,b.colSafe)){if(WARN_COUNT.getAndIncrement()<8)FoliosChunkConcorde1.LOG.warn("[Concorde v2] DF self-test failed for {}, using AST.",node.getClass().getSimpleName());DensityFunction ck=compileKids(node,pure,memo,nc,cc,depth);memo.put(node,ck);return ck;}
                 if(b.deps.isEmpty()&&b.flats.isEmpty())pure.add(comp);cc[0]++;memo.put(node,comp);memo.put(comp,comp);return comp;
             }catch(Throwable t){if(WARN_COUNT.getAndIncrement()<8)FoliosChunkConcorde1.LOG.warn("[Concorde v3] DF emit fallback for {}:",node.getClass().getSimpleName(),t);memo.put(node,node);return node;}
-        }
-        /* TEMPORARY diagnostic */
-        static String tree(Object o,int d){
-            if(o==null)return"null";String n=o.getClass().getSimpleName();
-            if(d>5)return n;RecordInfo ri=RECORD_INFO.get(o.getClass());if(ri==null)return n;
-            StringBuilder sb=new StringBuilder(n).append('(');
-            try{for(Method m:ri.accessors){Object v=m.invoke(o);if(v instanceof Holder<?> h&&h.isBound())v=h.value();if(v instanceof DensityFunction)sb.append(tree(v,d+1)).append(',');else if(v instanceof Enum<?>||v instanceof Number)sb.append(v).append(',');}}catch(Throwable ignored){}
-            return sb.append(')').toString();
-        }
-        static void diag(DensityFunction van,DensityFunction cmp,Build b){
-            try{
-                DensityFunction[] raw=new DensityFunction[b.deps.size()];
-                for(Map.Entry<DensityFunction,Integer> e:b.depI.entrySet())raw[e.getValue()]=e.getKey();
-                DensityFunction plain=((CompiledDfHandle)cmp).concorde$withDeps(raw);
-                BaseCompiledDf walked=(BaseCompiledDf)cmp;int bad=0;
-                for(int column=0;column<4&&bad<3;column++){
-                    MutCtx at=new MutCtx();at.x=column*37-64;at.z=128-column*53;at.y=-64;
-                    RegSlab slab=walked.column$begin(at);
-                    try{for(int i=0;i<24&&bad<3;i++){at.y=-64+i*13;var pt=new DensityFunction.SinglePointContext(at.x,at.y,at.z);
-                        double a=van.compute(pt),w=walked.column$next(slab,at),c=cmp.compute(pt),r=plain.compute(pt);
-                        if(Math.abs(a-w)>1e-9*Math.max(1.0,Math.abs(a))||Math.abs(a-c)>1e-9*Math.max(1.0,Math.abs(a))){bad++;
-                            FoliosChunkConcorde1.LOG.warn("[Concorde DIAG] column x={} y={} z={} van={} walk={} point={} pointRawDeps={}",at.x,at.y,at.z,a,w,c,r);
-                            for(int k=0;k<raw.length;k++){double p=raw[k].compute(pt),q=b.deps.get(k).compute(pt);if(p!=q)FoliosChunkConcorde1.LOG.warn("[Concorde DIAG] dep {} raw={} compiled={} tree={}",k,p,q,tree(raw[k],0));}
-                        }}}
-                    finally{slab.release();}
-                }
-                long seed=0x9E3779B97F4A7C15L;
-                for(int i=0;i<32;i++){
-                    int x=i<4?(i==0?0:(i==1?15:(i==2?-16:15000))):(int)((seed=FoliosChunkConcorde1.mix64(seed+i))%20000),y=i<4?(i*64-64):((int)((seed=FoliosChunkConcorde1.mix64(seed))&255)-64),z=i<4?(i==0?0:-15000):(int)((seed=FoliosChunkConcorde1.mix64(seed))%20000);
-                    var pt=new DensityFunction.SinglePointContext(x,y,z);double a=van.compute(pt),c=cmp.compute(pt);
-                    if(Math.abs(a-c)>1e-9*Math.max(1.0,Math.abs(a))){FoliosChunkConcorde1.LOG.warn("[Concorde DIAG] point x={} y={} z={} van={} cmp={} pointRawDeps={}",x,y,z,a,c,plain.compute(pt));break;}
-                }
-                FoliosChunkConcorde1.LOG.warn("[Concorde DIAG] deps={} colSafe={} root={}",raw.length,b.colSafe,tree(van,0));
-            }catch(Throwable t){FoliosChunkConcorde1.LOG.warn("[Concorde DIAG] failed",t);}
         }
         static void markUncond(List<Ir>all,Ir n,boolean[]v){if(n==null||v[n.id])return;v[n.id]=true;n.uncond=true;switch(n.op){case O_CLM,O_MAP,O_MA,O_WRD,O_RNG->markUncond(all,all.get(n.c0),v);case O_AP2->{markUncond(all,all.get(n.c0),v);if(n.aux!=1)markUncond(all,all.get(n.c1),v);}case O_SHN->{markUncond(all,all.get(n.c0),v);markUncond(all,all.get(n.c1),v);markUncond(all,all.get(n.c2),v);}case O_SPL->{for(int u:n.ex)markUncond(all,all.get(u),v);}}}
         static void markReach(List<Ir>all,Ir n,boolean[]v){if(n==null||v[n.id])return;v[n.id]=true;n.inReach=true;switch(n.op){case O_CLM,O_MAP,O_MA,O_WRD->markReach(all,all.get(n.c0),v);case O_AP2->{markReach(all,all.get(n.c0),v);markReach(all,all.get(n.c1),v);}case O_RNG,O_SHN->{markReach(all,all.get(n.c0),v);markReach(all,all.get(n.c1),v);markReach(all,all.get(n.c2),v);}case O_SPL->{for(int u:n.ex)markReach(all,all.get(u),v);}}}
@@ -1279,7 +1245,7 @@ public final class FoliosChunkConcorde4 {
                 case O_RNG->{Label op=new Label(),ou=new Label(),dn=new Label();emitLd(mv,cn,lSig,all,all.get(n.c0),1,5,6,7,2,3,4);mv.visitInsn(DUP2);mv.visitLdcInsn(n.k0);mv.visitInsn(DCMPL);mv.visitJumpInsn(IFLT,op);mv.visitLdcInsn(n.k1);mv.visitInsn(DCMPG);mv.visitJumpInsn(IFGE,ou);emitLd(mv,cn,lSig,all,all.get(n.c1),1,5,6,7,2,3,4);mv.visitJumpInsn(GOTO,dn);mv.visitLabel(op);mv.visitInsn(POP2);mv.visitLabel(ou);emitLd(mv,cn,lSig,all,all.get(n.c2),1,5,6,7,2,3,4);mv.visitLabel(dn);}
                 case O_NOI->{mv.visitVarInsn(ALOAD,0);mv.visitFieldInsn(GETFIELD,BASE,"noises","["+SMPD);mv.visitLdcInsn(n.aux);mv.visitInsn(AALOAD);mv.visitVarInsn(ILOAD,2);mv.visitInsn(I2D);mv.visitLdcInsn(n.k0);mv.visitInsn(DMUL);if(n.k1==0.0){mv.visitVarInsn(ILOAD,4);mv.visitInsn(I2D);mv.visitLdcInsn(n.k0);mv.visitInsn(DMUL);mv.visitMethodInsn(INVOKEVIRTUAL,SMP,"sampleY0","(DD)D",false);}else{mv.visitVarInsn(ILOAD,3);mv.visitInsn(I2D);mv.visitLdcInsn(n.k1);mv.visitInsn(DMUL);mv.visitVarInsn(ILOAD,4);mv.visitInsn(I2D);mv.visitLdcInsn(n.k0);mv.visitInsn(DMUL);mv.visitMethodInsn(INVOKEVIRTUAL,SMP,"sample","(DDD)D",false);}}
                 case O_SHN->{boolean y0=n.k1==0.0&&all.get(n.c1).op==O_CONST&&all.get(n.c1).k0==0.0;mv.visitVarInsn(ALOAD,0);mv.visitFieldInsn(GETFIELD,BASE,"noises","["+SMPD);mv.visitLdcInsn(n.aux);mv.visitInsn(AALOAD);mv.visitVarInsn(ILOAD,2);mv.visitInsn(I2D);mv.visitLdcInsn(n.k0);mv.visitInsn(DMUL);emitLd(mv,cn,lSig,all,all.get(n.c0),1,5,6,7,2,3,4);mv.visitInsn(DADD);if(!y0){mv.visitVarInsn(ILOAD,3);mv.visitInsn(I2D);mv.visitLdcInsn(n.k1);mv.visitInsn(DMUL);emitLd(mv,cn,lSig,all,all.get(n.c1),1,5,6,7,2,3,4);mv.visitInsn(DADD);}mv.visitVarInsn(ILOAD,4);mv.visitInsn(I2D);mv.visitLdcInsn(n.k0);mv.visitInsn(DMUL);emitLd(mv,cn,lSig,all,all.get(n.c2),1,5,6,7,2,3,4);mv.visitInsn(DADD);mv.visitMethodInsn(INVOKEVIRTUAL,SMP,y0?"sampleY0":"sample",y0?"(DD)D":"(DDD)D",false);}
-                case O_SA,O_SB,O_SH->{mv.visitVarInsn(ALOAD,0);mv.visitFieldInsn(GETFIELD,BASE,"noises","["+SMPD);mv.visitLdcInsn(n.aux);mv.visitInsn(AALOAD);if(n.op==O_SA){mv.visitVarInsn(ILOAD,2);mv.visitInsn(I2D);mv.visitLdcInsn(0.25D);mv.visitInsn(DMUL);mv.visitVarInsn(ILOAD,4);mv.visitInsn(I2D);mv.visitLdcInsn(0.25D);mv.visitInsn(DMUL);mv.visitMethodInsn(INVOKEVIRTUAL,SMP,"sampleY0","(DD)D",false);}else if(n.op==O_SB){mv.visitVarInsn(ILOAD,4);mv.visitInsn(I2D);mv.visitLdcInsn(0.25D);mv.visitInsn(DMUL);mv.visitVarInsn(ILOAD,2);mv.visitInsn(I2D);mv.visitLdcInsn(0.25D);mv.visitInsn(DMUL);mv.visitMethodInsn(INVOKEVIRTUAL,SMP,"sampleY0","(DD)D",false);}else{mv.visitVarInsn(ILOAD,2);mv.visitInsn(I2D);mv.visitLdcInsn(0.25D);mv.visitInsn(DMUL);mv.visitVarInsn(ILOAD,3);mv.visitInsn(I2D);mv.visitLdcInsn(0.25D);mv.visitInsn(DMUL);mv.visitVarInsn(ILOAD,4);mv.visitInsn(I2D);mv.visitLdcInsn(0.25D);mv.visitInsn(DMUL);mv.visitMethodInsn(INVOKEVIRTUAL,SMP,"sample","(DDD)D",false);}mv.visitLdcInsn(4.0D);mv.visitInsn(DMUL);}
+                case O_SA,O_SB,O_SH->{mv.visitVarInsn(ALOAD,0);mv.visitFieldInsn(GETFIELD,BASE,"noises","["+SMPD);mv.visitLdcInsn(n.aux);mv.visitInsn(AALOAD);if(n.op==O_SA){mv.visitVarInsn(ILOAD,2);mv.visitInsn(I2D);mv.visitLdcInsn(0.25D);mv.visitInsn(DMUL);mv.visitVarInsn(ILOAD,4);mv.visitInsn(I2D);mv.visitLdcInsn(0.25D);mv.visitInsn(DMUL);mv.visitMethodInsn(INVOKEVIRTUAL,SMP,"sampleY0","(DD)D",false);}else if(n.op==O_SB){mv.visitVarInsn(ILOAD,4);mv.visitInsn(I2D);mv.visitLdcInsn(0.25D);mv.visitInsn(DMUL);mv.visitVarInsn(ILOAD,2);mv.visitInsn(I2D);mv.visitLdcInsn(0.25D);mv.visitInsn(DMUL);mv.visitInsn(DCONST_0);mv.visitMethodInsn(INVOKEVIRTUAL,SMP,"sample","(DDD)D",false);}else{mv.visitVarInsn(ILOAD,2);mv.visitInsn(I2D);mv.visitLdcInsn(0.25D);mv.visitInsn(DMUL);mv.visitVarInsn(ILOAD,3);mv.visitInsn(I2D);mv.visitLdcInsn(0.25D);mv.visitInsn(DMUL);mv.visitVarInsn(ILOAD,4);mv.visitInsn(I2D);mv.visitLdcInsn(0.25D);mv.visitInsn(DMUL);mv.visitMethodInsn(INVOKEVIRTUAL,SMP,"sample","(DDD)D",false);}mv.visitLdcInsn(4.0D);mv.visitInsn(DMUL);}
                 case O_WRD->{emitLd(mv,cn,lSig,all,all.get(n.c0),1,5,6,7,2,3,4);mv.visitVarInsn(DSTORE,8);mv.visitLdcInsn((int)n.k0);mv.visitVarInsn(DLOAD,8);mv.visitMethodInsn(INVOKESTATIC,C4,"evalWeirdRarity","(ID)D",false);mv.visitVarInsn(DSTORE,8);mv.visitVarInsn(DLOAD,8);mv.visitVarInsn(ALOAD,0);mv.visitFieldInsn(GETFIELD,BASE,"noises","["+SMPD);mv.visitLdcInsn(n.aux);mv.visitInsn(AALOAD);mv.visitVarInsn(ILOAD,2);mv.visitInsn(I2D);mv.visitVarInsn(DLOAD,8);mv.visitInsn(DDIV);mv.visitVarInsn(ILOAD,3);mv.visitInsn(I2D);mv.visitVarInsn(DLOAD,8);mv.visitInsn(DDIV);mv.visitVarInsn(ILOAD,4);mv.visitInsn(I2D);mv.visitVarInsn(DLOAD,8);mv.visitInsn(DDIV);mv.visitMethodInsn(INVOKEVIRTUAL,SMP,"sample","(DDD)D",false);mv.visitMethodInsn(INVOKESTATIC,"java/lang/Math","abs","(D)D",false);mv.visitInsn(DMUL);}
                 case O_SPL->{for(int cr:n.ex){Ir cn2=all.get(cr);if(cn2.op==O_CONST||cn2.lazy){mv.visitVarInsn(ALOAD,5);mv.visitLdcInsn(cr);emitLd(mv,cn,lSig,all,cn2,1,5,6,7,2,3,4);mv.visitInsn(DASTORE);}}mv.visitVarInsn(ALOAD,0);mv.visitFieldInsn(GETFIELD,BASE,"splines","["+SPLD);mv.visitLdcInsn(n.aux);mv.visitInsn(AALOAD);mv.visitVarInsn(ALOAD,5);mv.visitMethodInsn(INVOKEVIRTUAL,SPL,"eval","([D)F",false);mv.visitInsn(F2D);}
                 case O_DEP->{mv.visitVarInsn(ALOAD,0);mv.visitFieldInsn(GETFIELD,BASE,"deps","["+DFD);mv.visitLdcInsn(n.aux);mv.visitInsn(AALOAD);mv.visitVarInsn(ALOAD,1);mv.visitMethodInsn(INVOKEINTERFACE,DF,"compute","("+CTXD+")D",true);}

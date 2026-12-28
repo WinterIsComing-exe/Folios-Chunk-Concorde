@@ -4,6 +4,7 @@ import com.folios.folioschunkconcorde.mixin.FoliosChunkConcordeMixin.NoiseChunkA
 import com.folios.folioschunkconcorde.mixin.FoliosChunkConcordeMixin.NoiseInterpolatorSlicesAccess;
 import net.minecraft.core.Holder;
 import net.minecraft.util.CubicSpline;
+import net.minecraft.util.Mth;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.DensityFunctions;
 import net.minecraft.world.level.levelgen.NoiseChunk;
@@ -28,6 +29,8 @@ import java.util.Map;
  */
 public final class CellAirBounds {
 
+    private static volatile boolean rulesLogged;
+
     /** Aquifer that can say a region holds nothing but air wherever density is not positive. */
     public interface DryAquifer {
         boolean concorde$isDryRegion(int minX, int minY, int minZ, int maxX, int maxY, int maxZ);
@@ -39,12 +42,15 @@ public final class CellAirBounds {
     }
 
     private final Node root;
+    /** {lowest, highest} block y of the cell being bounded. */
+    private final int[] span;
     /** Null when the chunk places no ore veins. */
     private final Node vein;
     /** False when the chunk picks blocks with rules other than the aquifer and ore veins. */
     private final boolean knownRules;
 
-    private CellAirBounds(Node root, Node vein, boolean knownRules) {
+    private CellAirBounds(Node root, int[] span, Node vein, boolean knownRules) {
+        this.span = span;
         this.root = root;
         this.vein = vein;
         this.knownRules = knownRules;
@@ -60,20 +66,30 @@ public final class CellAirBounds {
             // Created last in the constructor: cacheAllInCell(finalDensity + beardifier).
             Object last = caches.get(caches.size() - 1);
             if (!(last instanceof DensityFunctions.MarkerOrMarked cache)) return null;
-            Builder builder = new Builder();
+            int[] span = new int[2];
+            Builder builder = new Builder(span);
             Node root = builder.build(cache.wrapped(), null, 0);
             if (!builder.sawBeardifier || !builder.sawInterpolator) return null;
             DensityFunction toggle = ((VeinSource) (Object) chunk).concorde$veinToggle();
-            Node vein = toggle == null ? null : new Builder().build(toggle, null, 0);
+            Node vein = toggle == null ? null : new Builder(span).build(toggle, null, 0);
             Object rules = ((NoiseChunkAccess) (Object) chunk).concorde$getBlockStateRule();
-            return new CellAirBounds(root, vein, ruleCount(rules) == (toggle == null ? 1 : 2));
+            int count = ruleCount(rules);
+            boolean known = count == (toggle == null ? 1 : 2);
+            if (!rulesLogged) {
+                rulesLogged = true;
+                FoliosChunkConcorde1.LOG.info("[Concorde cells] block rules={} oreVeins={} solidCells={}",
+                        count, toggle != null, known);
+            }
+            return new CellAirBounds(root, span, vein, known);
         } catch (Throwable t) {
             return null;
         }
     }
 
     /** True when the density of every block in this cell is negative, ignoring the beardifier. */
-    public boolean isNegative(int cellZ, int cellY) {
+    public boolean isNegative(int cellZ, int cellY, int minY, int maxY) {
+        span[0] = minY;
+        span[1] = maxY;
         root.eval(cellZ, cellY);
         return root.hi < -1.0E-9;
     }
@@ -83,7 +99,8 @@ public final class CellAirBounds {
      * out as the default block: density above zero, so the aquifer places
      * nothing, and no ore vein can form.
      */
-    public boolean isDefaultBlock(int cellZ, int cellY, int minY, int maxY) {
+    public boolean isDefaultBlock(int cellZ, int cellY) {
+        int minY = span[0], maxY = span[1];
         if (!knownRules || !(root.lo > 1.0E-9)) return false;
         // Iron veins span y -60..-8 and copper veins y 0..50.
         if (vein == null || maxY < -60 || minY > 50 || (minY > -8 && maxY < 0)) return true;
@@ -130,6 +147,11 @@ public final class CellAirBounds {
         private int nodes;
 
         private final IdentityHashMap<Object, Boolean> trust = new IdentityHashMap<>();
+        private final int[] span;
+
+        Builder(int[] span) {
+            this.span = span;
+        }
 
         /**
          * @param deps inside a compiled function's template: the template subtrees
@@ -176,6 +198,12 @@ public final class CellAirBounds {
             }
             Object[] f = fields(df);
             switch (cls.getSimpleName()) {
+                case "YClampedGradient":
+                    return gradient(span, (int) number(f[0]), (int) number(f[1]), number(f[2]), number(f[3]));
+                case "Spline": {
+                    Node out = f[0] instanceof CubicSpline<?, ?> spline ? spline(spline, depth + 1) : null;
+                    return out != null ? out : declared(df);
+                }
                 case "Constant":
                     return constant(number(f[0]), number(f[0]));
                 case "HolderHolder": {
@@ -208,6 +236,45 @@ public final class CellAirBounds {
                     break;
             }
             return declared(df);
+        }
+
+        /**
+         * Bounds of a spline whose coordinate stays outside its points for the whole
+         * cell, on a flat end: there vanilla returns the end value unchanged. Other
+         * cells get the spline's declared range. Null when that shape does not apply.
+         */
+        private Node spline(Object spline, int depth) throws Exception {
+            if (depth > 64 || ++nodes > 512 || !boundsTrusted(spline, trust, 0)) return null;
+            if (!spline.getClass().isRecord()) return null;
+            Object[] f = fields(spline);
+            String kind = spline.getClass().getSimpleName();
+            if (kind.equals("Constant")) return constant(number(f[0]), number(f[0]));
+            if (!kind.equals("Multipoint") || !f[0].getClass().isRecord()) return null;
+            Object[] coordinate = fields(f[0]);
+            if (!(coordinate[0] instanceof Holder<?> h && h.isBound()
+                    && h.value() instanceof DensityFunction function)) return null;
+            float[] locations = (float[]) f[1];
+            List<?> values = (List<?>) f[2];
+            float[] derivatives = (float[]) f[3];
+            double min = number(f[4]), max = number(f[5]);
+            int last = locations.length - 1;
+            Node at = build(function, null, depth + 1);
+            Node low = derivatives[0] == 0.0F ? spline(values.get(0), depth + 1) : null;
+            Node high = derivatives[last] == 0.0F ? spline(values.get(last), depth + 1) : null;
+            float first = locations[0], end = locations[last];
+            return new Node() {
+                @Override void eval(int cz, int cy) {
+                    at.eval(cz, cy);
+                    Node flat = high != null && (float) at.lo >= end ? high
+                            : low != null && (float) at.hi < first ? low : null;
+                    if (flat == null) {
+                        set(min, max);
+                    } else {
+                        flat.eval(cz, cy);
+                        set(flat.lo, flat.hi);
+                    }
+                }
+            };
         }
 
         /** The function's own minValue/maxValue, when no mod code contributes to them. */
@@ -279,6 +346,16 @@ public final class CellAirBounds {
 
     private static Node unbounded() {
         return constant(Double.NEGATIVE_INFINITY, Double.POSITIVE_INFINITY);
+    }
+
+    private static Node gradient(int[] span, int fromY, int toY, double from, double to) {
+        return new Node() {
+            @Override void eval(int cz, int cy) {
+                double a = Mth.clampedMap((double) span[0], (double) fromY, (double) toY, from, to);
+                double b = Mth.clampedMap((double) span[1], (double) fromY, (double) toY, from, to);
+                set(Math.min(a, b), Math.max(a, b));
+            }
+        };
     }
 
     private static Node reciprocal(Node in) {

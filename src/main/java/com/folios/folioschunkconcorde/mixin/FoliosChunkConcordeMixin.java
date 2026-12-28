@@ -989,7 +989,7 @@ public final class FoliosChunkConcordeMixin {
                         boolean solid = false;
                         int cellTopY = cellBaseY + cellH - 1;
                         if (bounds != null && (cellBaseY > beardTop || cellTopY < beardBottom)) {
-                            if (bounds.isNegative(cz, cy)) {
+                            if (bounds.isNegative(cz, cy, cellBaseY, cellTopY)) {
                                 int x0 = chunkMinX + cx * cellW, z0 = chunkMinZ + cz * cellW;
                                 if (dry.concorde$isDryRegion(x0, cellBaseY, z0,
                                         x0 + cellW - 1, cellTopY, z0 + cellW - 1)) {
@@ -997,7 +997,7 @@ public final class FoliosChunkConcordeMixin {
                                     continue;
                                 }
                             } else {
-                                solid = bounds.isDefaultBlock(cz, cy, cellBaseY, cellTopY);
+                                solid = bounds.isDefaultBlock(cz, cy);
                             }
                         }
                         if (solid) solidCells++;

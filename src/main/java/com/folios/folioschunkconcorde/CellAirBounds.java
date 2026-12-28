@@ -163,8 +163,8 @@ public final class CellAirBounds {
         /* Lithostitched swaps the terrain adaptation of an entry as it is added to
            the beardifier's piece list. That list is read after it is built. */
         return !(mixin.equals("dev.worldgen.lithostitched.mixin.common.BeardifierMixin")
-                && (method.endsWith("$overrideTerrainAdaptation")
-                        || method.endsWith("$overrideTerrainAdaption"))); // spelling in 1.5.x
+                // Also matches the MixinExtras bridge and the "Adaption" spelling of 1.5.x.
+                && method.contains("$overrideTerrainAdapt"));
     }
 
     /** True when the beardifier may add density somewhere inside this block box. */

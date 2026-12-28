@@ -2,9 +2,15 @@
 import io, json, os, re, subprocess, sys, tempfile, urllib.parse, urllib.request, zipfile
 
 UA = {"User-Agent": "concorde-compat-inspect/1.0"}
-SLUGS = ["zfastnoise", "noisiumed", "noisium", "c2me-neoforge", "lithium", "scalablelux",
-         "moonrise-opt", "modernfix", "structure-layout-optimizer"]
+SLUGS = ["zfastnoise", "noisiumed", "noisium", "c2me-neoforge", "lithium", "modernfix"]
 MC = '["1.21.1"]'
+BODIES = [
+    ("zfastnoise", r"(perf/noise/|MixinPlugin|NoiseChunkGenerator|populat|Populat)"),
+        ("noisium", r"(NoiseChunkGeneratorMixin|ChainedBlockSourceMixin|MixinPlugin)\.class"),
+    ("noisiumed", r"(NoiseChunkGeneratorMixin|ChainedBlockSourceMixin|MixinPlugin)\.class"),
+    ("lithium", r"block_tracking/LevelChunkSectionMixin"),
+    ("modernfix", r"(worldgen_allocation/(MaterialRuleList|NoiseChunk|DensityFunctionsHolderHolder|SplineCoordinate)Mixin|climate_column_cache/NoiseChunkMixin)"),
+]
 
 def get(url):
     with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=60) as r:
@@ -79,10 +85,22 @@ def inspect_jar(data, label, depth=0):
             for m, a, d in useful:
                 print(f"        @{a} {d}  ## {m[:90]}")
     for n in names:
-        if n.startswith("META-INF/jarjar/") and n.endswith(".jar") and depth < 2:
+        if n.endswith(".jar") and depth < 2:
             inner = os.path.basename(n)
             if any(k in inner.lower() for k in ("c2me", "moonrise", "lithium", "noise", "scalable", "modernfix")):
                 inspect_jar(z.read(n), inner, depth + 1)
+    for cn in sorted(n for n in names if n.endswith(".class")):
+        for slug, pat in BODIES:
+            if label.startswith(slug) and re.search(pat, cn):
+                out = subprocess.run(["javap", "-c", "-p", os.path.join(tmp, cn)], capture_output=True, text=True).stdout
+                print(f"#### BODY {label} {cn}")
+                for line in out.splitlines():
+                    s = line.strip()
+                    if not s or s.startswith(("aload", "iload", "dload", "fload", "lload", "astore", "istore", "dstore", "fstore", "lstore", "dup", "pop", "areturn", "ireturn")):
+                        continue
+                    if ": " in s and not any(k in s for k in ("invoke", "getfield", "putfield", "getstatic", "putstatic", " new ", "ldc", "if", "goto", "instanceof", "checkcast", "athrow", "switch")):
+                        continue
+                    print("   ", re.sub(r"#\d+(, +\d+)? +// ", "", s)[:230])
 
 def main():
     for q in ("fastnoise", "noise generation performance", "worldgen optimization", "chunk generation faster"):

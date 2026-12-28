@@ -12,10 +12,8 @@ import net.minecraft.world.level.levelgen.blending.Blender;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.RecordComponent;
-import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Map;
 
 /**
  * Proves whole noise cells to be air, or to be the default block, from the
@@ -154,13 +152,13 @@ public final class CellAirBounds {
         }
 
         /**
-         * @param deps inside a compiled function's template: the template subtrees
-         *             that are evaluated through the given chunk-bound instances
+         * @param inside the compiled function whose template is being walked, if any:
+         *               some of its subtrees are evaluated by chunk-bound instances
          */
-        Node build(DensityFunction df, Map<DensityFunction, DensityFunction> deps, int depth) throws Exception {
-            if (deps != null) {
-                DensityFunction bound = deps.get(df);
-                if (bound != null) return build(bound, null, depth + 1);
+        Node build(DensityFunction df, FoliosChunkConcorde4.BaseCompiledDf inside, int depth) throws Exception {
+            if (inside != null) {
+                Integer bound = inside.concorde$depIndex().get(df);
+                if (bound != null) return build(inside.concorde$deps()[bound], null, depth + 1);
             }
             if (df instanceof NoiseInterpolatorSlicesAccess slices) {
                 sawInterpolator = true;
@@ -173,25 +171,20 @@ public final class CellAirBounds {
             }
             if (depth > 64 || ++nodes > 512) return unbounded();
             if (df instanceof FoliosChunkConcorde4.BaseCompiledDf compiled) {
-                DensityFunction[] keys = compiled.concorde$depKeys();
-                DensityFunction[] bound = compiled.concorde$deps();
-                if (keys.length != bound.length) return unbounded();
-                Map<DensityFunction, DensityFunction> map = new HashMap<>();
-                for (int i = 0; i < keys.length; i++) map.put(keys[i], bound[i]);
-                return build(compiled.concorde$template(), map, depth + 1);
+                return build(compiled.concorde$template(), compiled, depth + 1);
             }
             if (df instanceof DensityFunctions.MarkerOrMarked marked) {
                 // cache_once is transparent; other caches may sample away from this cell.
                 // The type enum is not accessible from here; its string form is the constant name.
                 Object type = marked.type();
                 return "CacheOnce".equals(String.valueOf(type))
-                        ? build(marked.wrapped(), deps, depth + 1)
+                        ? build(marked.wrapped(), inside, depth + 1)
                         : declared(df);
             }
             Class<?> cls = df.getClass();
             if (cls.getName().equals("dev.worldgen.tectonic.worldgen.densityfunction.Invert")) {
                 // 1/x. Its own minValue/maxValue repeat the input's range, so they are not used.
-                return reciprocal(build((DensityFunction) fields(df)[0], deps, depth + 1));
+                return reciprocal(build((DensityFunction) fields(df)[0], inside, depth + 1));
             }
             if (!cls.isRecord() || !cls.getName().startsWith("net.minecraft.")) {
                 return declared(df);
@@ -208,30 +201,30 @@ public final class CellAirBounds {
                     return constant(number(f[0]), number(f[0]));
                 case "HolderHolder": {
                     if (f[0] instanceof Holder<?> h && h.isBound() && h.value() instanceof DensityFunction inner) {
-                        return build(inner, deps, depth + 1);
+                        return build(inner, inside, depth + 1);
                     }
                     break;
                 }
                 case "BlendDensity":
                     // of() rejects old-chunk blending, so this passes its input through.
-                    return build((DensityFunction) f[0], deps, depth + 1);
+                    return build((DensityFunction) f[0], inside, depth + 1);
                 case "Clamp":
-                    return clamp(build((DensityFunction) f[0], deps, depth + 1), number(f[1]), number(f[2]));
+                    return clamp(build((DensityFunction) f[0], inside, depth + 1), number(f[1]), number(f[2]));
                 case "Ap2":
-                    return binary(String.valueOf(f[0]), build((DensityFunction) f[1], deps, depth + 1),
-                            build((DensityFunction) f[2], deps, depth + 1),
+                    return binary(String.valueOf(f[0]), build((DensityFunction) f[1], inside, depth + 1),
+                            build((DensityFunction) f[2], inside, depth + 1),
                             boundsTrusted(f[2], trust, 0), df);
                 case "MulOrAdd":
-                    return binary(String.valueOf(f[0]), build((DensityFunction) f[1], deps, depth + 1),
+                    return binary(String.valueOf(f[0]), build((DensityFunction) f[1], inside, depth + 1),
                             constant(number(f[4]), number(f[4])), true, df);
                 case "Mapped": {
-                    Node in = build((DensityFunction) f[1], deps, depth + 1);
+                    Node in = build((DensityFunction) f[1], inside, depth + 1);
                     Node out = mapped(String.valueOf(f[0]), in);
                     return out != null ? out : declared(df);
                 }
                 case "RangeChoice":
-                    return rangeChoice(build((DensityFunction) f[0], deps, depth + 1), number(f[1]), number(f[2]),
-                            build((DensityFunction) f[3], deps, depth + 1), build((DensityFunction) f[4], deps, depth + 1));
+                    return rangeChoice(build((DensityFunction) f[0], inside, depth + 1), number(f[1]), number(f[2]),
+                            build((DensityFunction) f[3], inside, depth + 1), build((DensityFunction) f[4], inside, depth + 1));
                 default:
                     break;
             }

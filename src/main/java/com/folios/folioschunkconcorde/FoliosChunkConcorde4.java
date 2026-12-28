@@ -968,7 +968,7 @@ public final class FoliosChunkConcorde4 {
         DensityFunction out = changed ? self.concorde$withDeps(nextDeps) : (DensityFunction) self;
         if (out != self && out instanceof BaseCompiledDf next && self instanceof BaseCompiledDf previous) {
             next.flatLazy = previous.flatLazy;
-            next.depKeys = previous.depKeys;
+            next.depIndex = previous.depIndex;
         }
         return visitor.apply(out);
     }
@@ -984,10 +984,11 @@ public final class FoliosChunkConcorde4 {
         @Override public final void concorde$evalColumn(double[] out,int lo,int hi,int bx,int yLo,int cellH,int bz){RegSlab sl=acquireSlab(nr,ns);try{MutCtx mc=sl.ctx;mc.x=bx;mc.y=0;mc.z=bz;eval2D(mc,bx,0,bz,sl.r,sl.st,sl.g);for(int i=lo;i<=hi;i++){int by=yLo+(i-lo)*cellH;mc.y=by;out[i]=eval3D(mc,bx,by,bz,sl.r,sl.st,hasLazy?bumpGen(sl):sl.g);}}finally{sl.release();}}
         /* Lazy slots of height-independent nodes; their values survive a step up the column. */
         int[] flatLazy=new int[0];
-        /* depKeys[i] is the template subtree that deps[i] evaluates. */
-        DensityFunction[] depKeys=new DensityFunction[0];
+        /* Template node -> index in deps of the function that evaluates it. Keyed by
+           identity and built once, so chunks never hash whole function trees. */
+        Map<DensityFunction,Integer> depIndex=Collections.emptyMap();
         DensityFunction concorde$template(){return template;}
-        DensityFunction[] concorde$depKeys(){return depKeys;}
+        Map<DensityFunction,Integer> concorde$depIndex(){return depIndex;}
         /* Column walk with the caller's own context: the 2D part runs once, then one
            column$next per height. Same operations as compute(), so same results. */
         public final RegSlab column$begin(FunctionContext ctx){RegSlab sl=acquireSlab(nr,ns);boolean ok=false;try{eval2D(ctx,ctx.blockX(),ctx.blockY(),ctx.blockZ(),sl.r,sl.st,sl.g);ok=true;return sl;}finally{if(!ok)sl.release();}}
@@ -1176,10 +1177,16 @@ public final class FoliosChunkConcorde4 {
             try{
                 DensityFunction comp=emit(node,b,root,u2,u3,lzs,lc);
                 ((BaseCompiledDf)comp).flatLazy=lzs.stream().filter(n->(n.mask&(DY|DDEP))==0).mapToInt(n->n.li).toArray();
-                DensityFunction[]keys=new DensityFunction[b.deps.size()];b.depI.forEach((k,i)->keys[i]=k);((BaseCompiledDf)comp).depKeys=keys;
+                IdentityHashMap<DensityFunction,Integer>index=new IdentityHashMap<>();indexDeps(node,b.depI,index,Collections.newSetFromMap(new IdentityHashMap<>()),0);((BaseCompiledDf)comp).depIndex=index;
                 if(!verify(node,comp,b.colSafe)){if(WARN_COUNT.getAndIncrement()<8)FoliosChunkConcorde1.LOG.warn("[Concorde v2] DF self-test failed for {}, using AST.",node.getClass().getSimpleName());DensityFunction ck=compileKids(node,pure,memo,nc,cc,depth);memo.put(node,ck);return ck;}
                 if(b.deps.isEmpty()&&b.flats.isEmpty())pure.add(comp);cc[0]++;memo.put(node,comp);memo.put(comp,comp);return comp;
             }catch(Throwable t){if(WARN_COUNT.getAndIncrement()<8)FoliosChunkConcorde1.LOG.warn("[Concorde v3] DF emit fallback for {}:",node.getClass().getSimpleName(),t);memo.put(node,node);return node;}
+        }
+        static void indexDeps(DensityFunction node,Map<DensityFunction,Integer>deps,Map<DensityFunction,Integer>index,Set<DensityFunction>seen,int depth){
+            if(node==null||depth>64||!seen.add(node))return;
+            Integer k=depth==0?null:deps.get(node);if(k!=null){index.put(node,k);return;}
+            RecordInfo ri=RECORD_INFO.get(node.getClass());if(ri==null)return;
+            try{for(int i=0;i<ri.accessors.length;i++){Object v=ri.accessors[i].invoke(node);if(v instanceof Holder<?>h&&h.isBound())v=h.value();if(v instanceof DensityFunction child)indexDeps(child,deps,index,seen,depth+1);}}catch(Throwable ignored){}
         }
         static void markUncond(List<Ir>all,Ir n,boolean[]v){if(n==null||v[n.id])return;v[n.id]=true;n.uncond=true;switch(n.op){case O_CLM,O_MAP,O_MA,O_WRD,O_RNG->markUncond(all,all.get(n.c0),v);case O_AP2->{markUncond(all,all.get(n.c0),v);if(n.aux!=1)markUncond(all,all.get(n.c1),v);}case O_SHN->{markUncond(all,all.get(n.c0),v);markUncond(all,all.get(n.c1),v);markUncond(all,all.get(n.c2),v);}case O_SPL->{for(int u:n.ex)markUncond(all,all.get(u),v);}}}
         static void markReach(List<Ir>all,Ir n,boolean[]v){if(n==null||v[n.id])return;v[n.id]=true;n.inReach=true;switch(n.op){case O_CLM,O_MAP,O_MA,O_WRD->markReach(all,all.get(n.c0),v);case O_AP2->{markReach(all,all.get(n.c0),v);markReach(all,all.get(n.c1),v);}case O_RNG,O_SHN->{markReach(all,all.get(n.c0),v);markReach(all,all.get(n.c1),v);markReach(all,all.get(n.c2),v);}case O_SPL->{for(int u:n.ex)markReach(all,all.get(u),v);}}}

@@ -1,17 +1,27 @@
 package com.folios.folioschunkconcorde;
 
+import com.folios.folioschunkconcorde.mixin.FoliosChunkConcordeMixin.BeardifierAccess;
 import com.folios.folioschunkconcorde.mixin.FoliosChunkConcordeMixin.NoiseChunkAccess;
 import com.folios.folioschunkconcorde.mixin.FoliosChunkConcordeMixin.NoiseInterpolatorSlicesAccess;
+import it.unimi.dsi.fastutil.objects.ObjectListIterator;
 import net.minecraft.core.Holder;
 import net.minecraft.util.CubicSpline;
 import net.minecraft.util.Mth;
+import net.minecraft.world.level.levelgen.Aquifer;
+import net.minecraft.world.level.levelgen.Beardifier;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.DensityFunctions;
 import net.minecraft.world.level.levelgen.NoiseChunk;
+import net.minecraft.world.level.levelgen.OreVeinifier;
 import net.minecraft.world.level.levelgen.blending.Blender;
+import net.minecraft.world.level.levelgen.material.MaterialRuleList;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.minecraft.world.level.levelgen.structure.pools.JigsawJunction;
 
+import java.lang.annotation.Annotation;
 import java.lang.reflect.Method;
 import java.lang.reflect.RecordComponent;
+import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
 
@@ -28,6 +38,7 @@ import java.util.List;
 public final class CellAirBounds {
 
     private static volatile boolean rulesLogged;
+    private static volatile Boolean hooked;
 
     /** Aquifer that can say a region holds nothing but air wherever density is not positive. */
     public interface DryAquifer {
@@ -40,6 +51,8 @@ public final class CellAirBounds {
     }
 
     private final Node root;
+    /** Boxes the beardifier can change, six ints each: minX, minY, minZ, maxX, maxY, maxZ. */
+    private final int[] beards;
     /** {lowest, highest} block y of the cell being bounded. */
     private final int[] span;
     /** Null when the chunk places no ore veins. */
@@ -47,7 +60,8 @@ public final class CellAirBounds {
     /** False when the chunk picks blocks with rules other than the aquifer and ore veins. */
     private final boolean knownRules;
 
-    private CellAirBounds(Node root, int[] span, Node vein, boolean knownRules) {
+    private CellAirBounds(Node root, int[] beards, int[] span, Node vein, boolean knownRules) {
+        this.beards = beards;
         this.span = span;
         this.root = root;
         this.vein = vein;
@@ -57,6 +71,7 @@ public final class CellAirBounds {
     /** Returns null when the chunk's final density does not have the expected shape. */
     public static CellAirBounds of(NoiseChunk chunk) {
         try {
+            if (fillHooked()) return null;
             // Blending with old chunks rewrites density, so the corner ranges would not hold.
             if (chunk.getBlender() != Blender.empty()) return null;
             List<?> caches = ((NoiseChunkAccess) (Object) chunk).concorde$getCellCaches();
@@ -67,7 +82,7 @@ public final class CellAirBounds {
             int[] span = new int[2];
             Builder builder = new Builder(span);
             Node root = builder.build(cache.wrapped(), null, 0);
-            if (!builder.sawBeardifier || !builder.sawInterpolator) return null;
+            if (builder.beards == null || !builder.sawInterpolator) return null;
             DensityFunction toggle = ((VeinSource) (Object) chunk).concorde$veinToggle();
             Node vein = toggle == null ? null : new Builder(span).build(toggle, null, 0);
             Object rules = ((NoiseChunkAccess) (Object) chunk).concorde$getBlockStateRule();
@@ -78,10 +93,96 @@ public final class CellAirBounds {
                 FoliosChunkConcorde1.LOG.info("[Concorde cells] block rules={} oreVeins={} solidCells={}",
                         count, toggle != null, known);
             }
-            return new CellAirBounds(root, span, vein, known);
+            return new CellAirBounds(root, builder.beards, span, vein, known);
         } catch (Throwable t) {
             return null;
         }
+    }
+
+    /**
+     * True when another mod's mixin changes a class that decides which block goes
+     * where. Nothing is skipped then, since its changes are not known here.
+     */
+    public static boolean fillHooked() {
+        Boolean known = hooked;
+        if (known == null) {
+            List<String> found = new ArrayList<>();
+            for (Class<?> type : new Class<?>[] {NoiseChunk.class, Beardifier.class, OreVeinifier.class,
+                    MaterialRuleList.class, nested(Aquifer.class, "NoiseBasedAquifer"),
+                    nested(NoiseChunk.class, "NoiseInterpolator")}) {
+                foreignMixins(type, found);
+            }
+            if (!found.isEmpty()) {
+                FoliosChunkConcorde1.LOG.info("[Concorde cells] not skipping cells: {} also change the noise fill", found);
+            }
+            hooked = known = !found.isEmpty();
+        }
+        return known;
+    }
+
+    private static Class<?> nested(Class<?> outer, String name) {
+        for (Class<?> type : outer.getDeclaredClasses()) {
+            if (type.getSimpleName().equals(name)) return type;
+        }
+        return null;
+    }
+
+    private static void foreignMixins(Class<?> type, List<String> found) {
+        // A class that cannot be found or inspected counts as changed.
+        if (type == null) {
+            found.add("an unknown class");
+            return;
+        }
+        try {
+            for (Method method : type.getDeclaredMethods()) {
+                for (Annotation annotation : method.getDeclaredAnnotations()) {
+                    if (!annotation.annotationType().getName().endsWith(".MixinMerged")) continue;
+                    String mixin = String.valueOf(annotation.annotationType().getMethod("mixin").invoke(annotation));
+                    if (!mixin.startsWith("com.folios.") && !found.contains(mixin)) found.add(mixin);
+                }
+            }
+        } catch (Throwable t) {
+            found.add(type.getSimpleName() + " (not inspectable)");
+        }
+    }
+
+    /** True when the beardifier may add density somewhere inside this block box. */
+    public boolean isBearded(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+        for (int i = 0; i < beards.length; i += 6) {
+            if (maxX >= beards[i] && minX <= beards[i + 3]
+                    && maxY >= beards[i + 1] && minY <= beards[i + 4]
+                    && maxZ >= beards[i + 2] && minZ <= beards[i + 5]) return true;
+        }
+        return false;
+    }
+
+    /**
+     * The boxes around everything this beardifier will read, with a margin of at
+     * least twice the 12 blocks its kernel reaches.
+     */
+    private static int[] beardBoxes(Beardifier beardifier) throws Exception {
+        BeardifierAccess access = (BeardifierAccess) (Object) beardifier;
+        List<int[]> boxes = new ArrayList<>();
+        ObjectListIterator<?> pieces = access.concorde$getPieces();
+        while (pieces.hasNext()) {
+            // Rigid(box, terrainAdjustment, groundLevelDelta)
+            Object[] rigid = fields(pieces.next());
+            BoundingBox box = (BoundingBox) rigid[0];
+            int delta = ((Number) rigid[2]).intValue();
+            boxes.add(new int[] {box.minX() - 24, box.minY() - 32 + Math.min(0, delta), box.minZ() - 24,
+                    box.maxX() + 24, box.maxY() + 24 + Math.max(0, delta), box.maxZ() + 24});
+        }
+        pieces.back(Integer.MAX_VALUE);
+        ObjectListIterator<?> junctions = access.concorde$getJunctions();
+        while (junctions.hasNext()) {
+            JigsawJunction junction = (JigsawJunction) junctions.next();
+            int x = junction.getSourceX(), y = junction.getSourceGroundY(), z = junction.getSourceZ();
+            boxes.add(new int[] {x - 24, y - 32, z - 24, x + 24, y + 24, z + 24});
+        }
+        junctions.back(Integer.MAX_VALUE);
+        int[] flat = new int[boxes.size() * 6];
+        for (int i = 0; i < boxes.size(); i++) System.arraycopy(boxes.get(i), 0, flat, i * 6, 6);
+        return flat;
     }
 
     /** True when the density of every block in this cell is negative, ignoring the beardifier. */
@@ -140,7 +241,8 @@ public final class CellAirBounds {
     }
 
     private static final class Builder {
-        boolean sawBeardifier;
+        /** Set when the tree holds a beardifier whose reach is known. */
+        int[] beards;
         boolean sawInterpolator;
         private int nodes;
 
@@ -166,8 +268,11 @@ public final class CellAirBounds {
             }
             if (df instanceof DensityFunctions.BeardifierOrMarker) {
                 // Cells within reach of a structure piece are never skipped, so this adds nothing.
-                sawBeardifier = true;
-                return constant(0.0, 0.0);
+                if (df.getClass() == Beardifier.class) {
+                    beards = beardBoxes((Beardifier) df);
+                    return constant(0.0, 0.0);
+                }
+                return unbounded();
             }
             if (depth > 64 || ++nodes > 512) return unbounded();
             if (df instanceof FoliosChunkConcorde4.BaseCompiledDf compiled) {

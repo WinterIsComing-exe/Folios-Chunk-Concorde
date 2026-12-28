@@ -63,6 +63,7 @@ import net.minecraft.world.level.chunk.status.ChunkStep;
 import net.minecraft.world.level.chunk.storage.ChunkSerializer;
 import net.minecraft.world.level.chunk.storage.RegionFileVersion;
 import net.minecraft.world.level.levelgen.Aquifer;
+import net.minecraft.world.level.levelgen.Beardifier;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
@@ -426,7 +427,7 @@ public final class FoliosChunkConcordeMixin {
                                          CallbackInfoReturnable<BlockState> cir) {
             if (substance > 0.0 || concorde$probing) return;
             ConfigSnapshot cfg = ConcordeConfig.current();
-            if (!cfg.enabled || !cfg.noiseBanding) return;
+            if (!cfg.enabled || !cfg.noiseBanding || CellAirBounds.fillHooked()) return;
             int x = context.blockX(), y = context.blockY(), z = context.blockZ();
             if (!concorde$isDryGroup(Math.floorDiv(x - 5, 16), Math.floorDiv(y + 1, 12), Math.floorDiv(z - 5, 16))) return;
             BlockState state = globalFluidPicker.computeFluid(x, y, z).at(y);
@@ -705,6 +706,15 @@ public final class FoliosChunkConcordeMixin {
         }
     }
 
+    @Mixin(Beardifier.class)
+    public interface BeardifierAccess {
+        @Accessor("pieceIterator")
+        it.unimi.dsi.fastutil.objects.ObjectListIterator<?> concorde$getPieces();
+
+        @Accessor("junctionIterator")
+        it.unimi.dsi.fastutil.objects.ObjectListIterator<?> concorde$getJunctions();
+    }
+
     @Mixin(NoiseChunk.class)
     public abstract static class NoiseChunkVeinMixin implements CellAirBounds.VeinSource {
         @Unique private DensityFunction concorde$veinToggle;
@@ -759,7 +769,7 @@ public final class FoliosChunkConcordeMixin {
             NoiseChunk nc;
             int reqMaxY;
             boolean guessed = false;
-            int beardTop, beardBottom;
+            int beardTop;
             NoiseBandEngine.ChunkScratchSlab slab = NoiseBandEngine.SLAB.get();
 
             try {
@@ -773,11 +783,9 @@ public final class FoliosChunkConcordeMixin {
 
                 /* Air is skipped only where the interval analysis proves it. A guessed
                    ceiling would silently cut off floating terrain from datapacks. */
-                int[] beard = concorde$beardRange(chunk, structureManager);
-                beardBottom = beard[0];
-                beardTop = beard[1];
+                beardTop = concorde$beardTop(chunk, structureManager);
                 int floorY = concorde$skipFloor(nc, chunk, beardTop, Math.max(seaLevel, maxPrelimRaw));
-                reqMaxY = floorY >= worldMaxY ? worldMaxY : FoliosChunkConcorde4.proveUpperAirY(
+                reqMaxY = floorY >= worldMaxY || CellAirBounds.fillHooked() ? worldMaxY : FoliosChunkConcorde4.proveUpperAirY(
                         random, chunkMinX, chunkMinZ, floorY, worldMaxY, cellH);
                 if (reqMaxY >= worldMaxY && !cfg.strictIntervalBanding) {
                     reqMaxY = FoliosChunkConcorde4.initialUpperY(
@@ -839,7 +847,7 @@ public final class FoliosChunkConcordeMixin {
             try {
                 hitTopPlane = concorde$runCellLoop(nc, chunk, cellMinY, cellCountXZ, cellW, cellH,
                         chunkMinX, chunkMinZ, worldMinY, worldMaxY,
-                        0, loopMaxCy, guessed && loopMaxCy < cellCountY - 1, beardBottom, beardTop,
+                        0, loopMaxCy, guessed && loopMaxCy < cellCountY - 1,
                         defaultBlock, air, useDirect, slab);
             } finally {
                 NoiseBandEngine.clearActiveBand();
@@ -854,7 +862,7 @@ public final class FoliosChunkConcordeMixin {
                 try {
                     concorde$runCellLoop(topNc, chunk, cellMinY, cellCountXZ, cellW, cellH,
                             chunkMinX, chunkMinZ, worldMinY, worldMaxY,
-                            loopMaxCy + 1, cellCountY - 1, false, beardBottom, beardTop,
+                            loopMaxCy + 1, cellCountY - 1, false,
                             defaultBlock, air, useDirect, slab);
                 } finally {
                     NoiseBandEngine.clearActiveBand();
@@ -916,29 +924,24 @@ public final class FoliosChunkConcordeMixin {
             return Math.max(surface + 8, beardTop);
         }
 
-        /**
-         * {bottom, top} of the heights the beardifier can change in this chunk, plus
-         * a margin; {MAX_VALUE, MIN_VALUE} when there is no structure to beard.
-         */
+        /** Highest Y the beardifier can change in this chunk, plus a margin. */
         @Unique
-        private static int[] concorde$beardRange(ChunkAccess chunk, StructureManager structureManager) {
-            int bottom = Integer.MAX_VALUE, top = Integer.MIN_VALUE;
+        private static int concorde$beardTop(ChunkAccess chunk, StructureManager structureManager) {
+            int top = Integer.MIN_VALUE;
             // Same selection as Beardifier.forStructuresInChunk; its kernel reaches 12 blocks.
             for (StructureStart start : structureManager.startsForStructure(
                     chunk.getPos(), s -> s.terrainAdaptation() != TerrainAdjustment.NONE)) {
                 for (StructurePiece piece : start.getPieces()) {
                     if (!piece.isCloseToChunk(chunk.getPos(), 12)) continue;
-                    bottom = Math.min(bottom, piece.getBoundingBox().minY() - 32);
                     top = Math.max(top, piece.getBoundingBox().maxY() + 24);
                     if (piece instanceof PoolElementStructurePiece pool) {
                         for (JigsawJunction junction : pool.getJunctions()) {
-                            bottom = Math.min(bottom, junction.getSourceGroundY() - 32);
                             top = Math.max(top, junction.getSourceGroundY() + 24);
                         }
                     }
                 }
             }
-            return new int[] {bottom, top};
+            return top;
         }
 
         @Unique
@@ -946,7 +949,6 @@ public final class FoliosChunkConcordeMixin {
                                                     int cellMinY, int cellCountXZ, int cellW, int cellH,
                                                     int chunkMinX, int chunkMinZ, int worldMinY, int worldMaxY,
                                                     int loopMinCy, int loopMaxCy, boolean checkTopPlane,
-                                                    int beardBottom, int beardTop,
                                                     BlockState defaultBlock, BlockState air, boolean useDirect,
                                                     NoiseBandEngine.ChunkScratchSlab slab) {
             boolean hitTop = false;
@@ -988,9 +990,10 @@ public final class FoliosChunkConcordeMixin {
                            one proved to be plain default block needs only the writes. */
                         boolean solid = false;
                         int cellTopY = cellBaseY + cellH - 1;
-                        if (bounds != null && (cellBaseY > beardTop || cellTopY < beardBottom)) {
+                        int x0 = chunkMinX + cx * cellW, z0 = chunkMinZ + cz * cellW;
+                        if (bounds != null && !bounds.isBearded(x0, cellBaseY, z0,
+                                x0 + cellW - 1, cellTopY, z0 + cellW - 1)) {
                             if (bounds.isNegative(cz, cy, cellBaseY, cellTopY)) {
-                                int x0 = chunkMinX + cx * cellW, z0 = chunkMinZ + cz * cellW;
                                 if (dry.concorde$isDryRegion(x0, cellBaseY, z0,
                                         x0 + cellW - 1, cellTopY, z0 + cellW - 1)) {
                                     airCells++;

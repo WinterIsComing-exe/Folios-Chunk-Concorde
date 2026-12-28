@@ -32,6 +32,7 @@
     "FoliosChunkConcordeMixin$NoiseInterpolatorSlicesAccess",
     "FoliosChunkConcordeMixin$NoiseBasedAquiferDryMixin",
     "FoliosChunkConcordeMixin$NoiseChunkVeinMixin",
+    "FoliosChunkConcordeMixin$BeardifierAccess",
     "FoliosChunkConcordeMixin$NoiseChunkWrapPrelimMixin",
     "FoliosChunkConcordeMixin$NoiseChunkBandMixin",
     "FoliosChunkConcordeMixin$NoiseChunkColumnMixin",

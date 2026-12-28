@@ -664,6 +664,7 @@ public final class FoliosChunkConcorde1 {
                     || mixinClassName.endsWith("$RandomStateMixin")
                     || mixinClassName.endsWith("$NoiseBasedAquiferDryMixin")
                     || mixinClassName.endsWith("$NoiseChunkVeinMixin")
+                    || mixinClassName.endsWith("$BeardifierAccess")
                     || mixinClassName.endsWith("$PerlinNoiseFastMixin")
                     || mixinClassName.endsWith("$ImprovedNoiseFastMixin"))
                     && (ModFlags.HAS_C2ME || ModFlags.HAS_MOONRISE || ModFlags.HAS_NOISIUM

@@ -6,6 +6,7 @@ import net.minecraft.core.Holder;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.DensityFunctions;
 import net.minecraft.world.level.levelgen.NoiseChunk;
+import net.minecraft.world.level.levelgen.blending.Blender;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.RecordComponent;
@@ -37,6 +38,8 @@ public final class CellAirBounds {
     /** Returns null when the chunk's final density does not have the expected shape. */
     public static CellAirBounds of(NoiseChunk chunk) {
         try {
+            // Blending with old chunks rewrites density, so the corner ranges would not hold.
+            if (chunk.getBlender() != Blender.empty()) return null;
             List<?> caches = ((NoiseChunkAccess) (Object) chunk).concorde$getCellCaches();
             if (caches.isEmpty()) return null;
             // Created last in the constructor: cacheAllInCell(finalDensity + beardifier).
@@ -118,7 +121,7 @@ public final class CellAirBounds {
                     break;
                 }
                 case "BlendDensity":
-                    // Only used without old-chunk blending, where this passes its input through.
+                    // of() rejects old-chunk blending, so this passes its input through.
                     return build((DensityFunction) f[0], depth + 1);
                 case "Clamp":
                     return clamp(build((DensityFunction) f[0], depth + 1), number(f[1]), number(f[2]));

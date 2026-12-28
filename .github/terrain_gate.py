@@ -27,6 +27,7 @@ import subprocess
 import sys
 import threading
 import time
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -78,6 +79,30 @@ def write_datapack(run_dir, mineshafts):
         for name in ("mineshaft", "mineshaft_mesa"):
             with open(os.path.join(tags, f"{name}.json"), "w") as f:
                 json.dump({"replace": True, "values": []}, f)
+        strip_modded_mineshafts(run_dir, pack)
+
+
+def strip_modded_mineshafts(run_dir, pack):
+    """Mod mineshafts have the same order dependence as vanilla's but their own biome tags,
+    so each is redefined with no biomes."""
+    mods = os.path.join(run_dir, "mods")
+    stripped = []
+    for jar in sorted(os.listdir(mods)):
+        if not jar.endswith(".jar"):
+            continue
+        with zipfile.ZipFile(os.path.join(mods, jar)) as z:
+            for name in z.namelist():
+                m = re.fullmatch(r"data/([^/]+)/worldgen/structure/(.+\.json)", name)
+                if not m or "mineshaft" not in m.group(2):
+                    continue
+                structure = json.loads(z.read(name))
+                structure["biomes"] = []
+                target = os.path.join(pack, "data", m.group(1), "worldgen", "structure", m.group(2))
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                with open(target, "w") as f:
+                    json.dump(structure, f)
+                stripped.append(f"{m.group(1)}:{m.group(2)[:-5]}")
+    print(f"[gate] switched off {len(stripped)} mod mineshaft structures", flush=True)
 
 
 def generate(label, mode, mineshafts=False):
@@ -255,8 +280,8 @@ def main():
         failures.append(f"feature-stripping datapack did not apply ({ores} coal/diamond ore blocks)")
 
     rows = ["| Case | Chunks | Missing | Block states | Biomes | Heightmap chunks | Structure chunks "
-            "| Block-entity chunks | Bad palettes | Result |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---|"]
+            "| Block-entity chunks | Bad palettes | Scheduled-tick chunks (not judged) | Result |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|"]
     cases = [("vanilla_b", "vanilla"), ("subsonic", "subsonic")]
     # Parallel scheduling differs from run to run, so one clean supersonic run proves little.
     cases += [(f"supersonic_{i + 1}", "supersonic") for i in range(SUPER_RUNS)]
@@ -274,7 +299,7 @@ def main():
         wrong = [f"{k}={v}" for k, v in bad.items() if v]
         problems = [] if mode == "vanilla" else log_problems(label, mode, log)
         rows.append(f"| {label} | {d['chunks']} | {d['miss']} | {d['blk_total']} | {d['bio_total']} "
-                    f"| {d['hm_chunks']} | {d['struct_chunks']} | {d['be_chunks']} | {d['corrupt_pal']} "
+                    f"| {d['hm_chunks']} | {d['struct_chunks']} | {d['be_chunks']} | {d['corrupt_pal']} | {d['tick_chunks']} "
                     f"| {'FAIL' if wrong or problems else 'PASS'} |")
         if wrong:
             note = " (unmodded differs from itself, so the gate cannot judge)" if mode == "vanilla" else ""
@@ -283,7 +308,7 @@ def main():
         if wrong:
             failures.extend(f"{label}: {line}" for line in describe_diffs(reference, chunks))
 
-    if any("minecraft:mineshaft" in c["structure_ids"] for c in reference.values()):
+    if any("mineshaft" in str(c["structure_ids"]) for c in reference.values()):
         failures.append("mineshafts were not switched off in the strict cases")
 
     # Informational only: see the module docstring.
@@ -291,7 +316,7 @@ def main():
     shafts, shafts_log = generate("supersonic_shafts", "supersonic", mineshafts=True)
     failures.extend(log_problems("supersonic_shafts", "supersonic", shafts_log))
     d = parity.compare({"region": shafts_reference, "meta": {"crad": 2}}, {"region": shafts})
-    with_shaft = sum("minecraft:mineshaft" in c["structure_ids"] for c in shafts_reference.values())
+    with_shaft = sum("mineshaft" in str(c["structure_ids"]) for c in shafts_reference.values())
     note = [f"Mineshafts on (not judged): {with_shaft} chunks touch a mineshaft, {d['blk_total']} block states "
             f"and {d['be_chunks']} chunks' block entities differ from unmodded."]
     note += [f"- {line}" for line in describe_diffs(shafts_reference, shafts)]

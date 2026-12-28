@@ -30,30 +30,40 @@ Switch live or in `config/folioschunkconcorde.properties`:
 
 Full-run chunks per second (`measured_chunks / wall_clock_seconds`), median of 3 reps, each compared only with unmodded on the **same runner**. GitHub runners have 4 vCPUs but different CPU models, so absolute CPS is not comparable between rows.
 
-**Protocol:** cold JVM per run, interleaved reps, Overworld centre `(15000,15000)`, warmup `r=128` (excluded), measured `r=400` (2,601 chunks), `seed=123456789`, Chunky 1.4.23 (`maxWorkingCount=50`), `-Xms6G -Xmx6G` G1.
+**Protocol:** `.github/workflows/bench.yml` with `radius=300` (1,521 chunks), warmup excluded, cold JVM per run, interleaved reps, fixed seed, `-Xms6G -Xmx6G` G1.
 
-### Current build (2026-12-27)
+### Current build (2026-12-28), default settings
 
-| Suite | CPU | Unmodded | `supersonic` (default) | `supersonic` + `unsafeHeightShortcut` | C2ME |
-|---|---|---:|---:|---:|---:|
-| `terratonic` | Xeon 8370C | 15.71 | **23.33** (1.49x) | **35.97** (2.29x) | 23.38 (1.49x) |
-| `mega_structures` | Xeon 6975P-C | 22.90 | **33.64** (1.47x) | **50.07** (2.19x) | 33.00 (1.44x) |
+| Suite | CPU | Unmodded | `supersonic` | C2ME |
+|---|---|---:|---:|---:|
+| `terratonic` | EPYC 7763 | 17.62 | **35.12** (1.99x) | 25.23 (1.43x) |
+| `terratonic` | EPYC 9V74 | 22.20 | **43.86** (1.98x) | 31.26 (1.41x) |
+| `mega_structures` | EPYC 9V74 | 19.50 | **42.14** (2.16x) | 30.19 (1.55x) |
+| `mega_structures` | Xeon 6973P-C | 23.68 | **47.29** (2.00x) | 30.18 (1.27x) |
 
-Slowest rep against the fastest unmodded rep: default `1.38x` in both suites; with the shortcut `2.14x` and `2.11x`.
+**About 2x, not a guarantee.** The slowest `supersonic` rep against the fastest unmodded rep of the same run was `1.88x`–`1.93x`. Results depend on the CPU, the modpack and the mods listed under [When cells are not skipped](#when-cells-are-not-skipped). `subsonic`, larger radii and more than 4 vCPUs have not been measured with this build.
 
-A second default-settings run on `terratonic` (EPYC 9V74) measured `1.68x` for `supersonic` and `1.50x` for C2ME. In earlier runs the same day, Noisiumed and zFastNoise, each installed alone, measured `0.98x`–`1.02x` on both suites. `subsonic` has not been re-measured since these changes.
+### Where the speed comes from: skipping cells, exactly
 
-### The height shortcut (off by default)
+Terrain is computed in cells of 4x8x4 blocks. Before filling one, Concorde bounds the density over it from the values generation has already computed:
 
-To get **2.1x or more** on these two suites, set this in `config/folioschunkconcorde.properties`:
+- **Proved air** (density below zero everywhere and no fluid can reach it): the cell is left empty.
+- **Proved solid** (density above zero everywhere and no ore vein possible): the cell is written as the default block.
+- **Anything else** is computed block by block, as before.
 
-```text
-unsafeHeightShortcut=true
-```
+Nothing is estimated, so there is no height ceiling to guess. In the CI gate on Terralith + Tectonic this covered about 1.78 million air cells and 341,000 solid cells over 1,811 chunks. Separately, the water and lava search is skipped in regions that are provably dry.
 
-It stops computing terrain 16–24 blocks above the estimated surface, and computes the rest of the column only if blocks reach that ceiling. That is a guess, not a proof: **floating or detached terrain higher up can be silently lost.** In the CI gate (405 chunks) it matched unmodded exactly, which is a small sample. Test it on your own modpack before using it on a world you care about. `/concorde toggle strictbanding` flips the same setting.
+Range values reported by other mods' density functions are not trusted: Tectonic's `invert` reports its input's range as its own, which would have made a proof wrong.
 
-Earlier README figures (up to `1.99x`, and the `v1.0.0` table) have been removed: the old default had this shortcut on, and they predate the fixes below.
+### When cells are not skipped
+
+If another mod's mixin changes one of the classes that decide which block goes where (`NoiseChunk`, its interpolator, `Beardifier`, `Aquifer`, `OreVeinifier`, `MaterialRuleList`), Concorde cannot know what was changed, so it computes everything. The log then says `[Concorde cells] not skipping cells: [...]`. The Lithostitched beardifier mixin is checked and allowed.
+
+With skipping off, the same build measured `1.49x` (`terratonic`, C2ME `1.34x`) and `1.43x` (`mega_structures`, C2ME `1.34x`). Cells are also computed normally near structures that shape terrain, and in chunks that blend with chunks from an older version.
+
+### The older height shortcut
+
+`unsafeHeightShortcut=true` (default off; `/concorde toggle strictbanding`) stops computing above a guessed ceiling. **It can silently lose floating or detached terrain**, and it has not been benchmarked since cell skipping was added. Leave it off.
 
 ---
 
@@ -61,24 +71,25 @@ Earlier README figures (up to `1.99x`, and the `v1.0.0` table) have been removed
 
 Scores are out of 100, higher is better. **Measured** rows come from the CI runs above (4 vCPUs, two modpack suites). **Judgment** rows are opinions based on each project's published claims and design, not on tests here.
 
-| Aspect | Basis | Concorde (default) | C2ME | Noisiumed | zFastNoise | Lithium | Moonrise |
+| Aspect | Basis | Concorde | C2ME | Noisiumed | zFastNoise | Lithium | Moonrise |
 |---|---|---:|---:|---:|---:|---:|---:|
-| Pregen speed, 4 vCPU | Measured | 68 | 65 | 45 | 45 | not run | not run |
-| Smoothness (longest stall) | Measured | 60 | 90 | 40 | 40 | not run | not run |
-| Memory allocated per chunk | Measured | 60 | 90 | 35 | 30 | not run | not run |
-| Vanilla parity | Judgment (Concorde tested) | 80 | 85 | 90 | 80 | 95 | 85 |
+| Pregen speed, 4 vCPU | Measured | 100 | 69 | 49 | 49 | not run | not run |
+| Smoothness (longest stall) | Measured | 85 | 87 | not re-run | not re-run | not run | not run |
+| Memory allocated per chunk | Measured | 57 | 90 | not re-run | not re-run | not run | not run |
+| CPU time per chunk | Measured | 88 | 88 | not re-run | not re-run | not run | not run |
+| Vanilla parity | Judgment (Concorde tested) | 85 | 85 | 90 | 80 | 95 | 85 |
 | Mod compatibility | Judgment | 65 | 70 | 80 | 75 | 95 | 60 |
 | Scaling past 4 cores | Judgment | 40 | 95 | 40 | 40 | 40 | 85 |
 | Track record | Judgment | 20 | 85 | 65 | 55 | 98 | 75 |
 
-Speed is scaled so the best measured result (Concorde with the shortcut, about 2.2x) is 100. With the shortcut, Concorde's speed score is 100 and its parity score should be read as much lower.
+Speed is scaled so the fastest result here (about 2.03x, the average of the four Concorde medians) is 100. Noisiumed and zFastNoise were measured on an earlier build at `0.98x`–`1.02x`.
 
-**Where Concorde is behind C2ME**
-- **Allocation:** more than twice as much per chunk (roughly 32–42 MB against 13–18 MB).
-- **Stalls:** longest gaps of 5–10 s against 2–3 s.
-- **CPU per chunk:** higher; Concorde reaches its speed partly by using more of the 4 vCPUs.
+**Against C2ME on these runners**
+- **Speed:** Concorde was ahead in all four runs.
+- **CPU time per chunk:** about the same (77–104 ms against 81–101 ms). Concorde finishes sooner because it keeps about 3.6 of 4 vCPUs busy, C2ME about 2.5.
+- **Stalls:** about the same (longest gaps 3.5–4.9 s against 3.4–4.6 s).
+- **Allocation:** C2ME is better. Concorde allocates about 48 MB per chunk against about 31 MB (unmodded: about 45 MB).
 - **Many cores:** untested here. C2ME's authors publish about 11x at 16 threads.
-- **Terrain height:** on Tectonic the exact height proof never succeeds, so upper air is computed in full.
 
 Speed claims by other projects: [C2ME](https://modrinth.com/mod/c2me-fabric), [Noisium](https://modrinth.com/mod/Noisium), [zFastNoise](https://www.curseforge.com/minecraft/mc-mods/zfastnoise), [Moonrise](https://modrinth.com/mod/moonrise-opt).
 
@@ -90,33 +101,39 @@ ScalableLux and Lithium are handled by the yields below. Their speed effect with
 ## Parity and Safety
 
 ### Terrain gate
-`.github/workflows/terrain-gate.yml` runs on every source change (and before each manual benchmark). On a fixed seed it generates five 9x9-chunk patches with unmodded (twice), `subsonic` and `supersonic` (three times), with Terralith, Tectonic, Lithostitched, CTOV, When Dungeons Arise, Repurposed Structures and Dungeons & Taverns. It fails on any difference in block states, biomes, heightmaps or structure data, a missing chunk, a bad palette, a density-compiler self-test failure, or a parallel step error.
+`.github/workflows/terrain-gate.yml` runs on every source change (and by default before each manual benchmark). On a fixed seed it generates ten 9x9-chunk patches with unmodded (twice), `subsonic` and `supersonic` (three times), with Terralith, Tectonic, Lithostitched, CTOV, When Dungeons Arise, Repurposed Structures and Dungeons & Taverns. It fails on any difference in block states, biomes, heightmaps or structure data, a missing chunk, a bad palette, a density-compiler self-test failure, or a parallel step error.
 
 **Not covered**
 - **Decoration features** (trees, ores, vegetation) are removed for the comparison, because two unmodded servers already differ with them on.
-- **Mineshafts** are removed from the strict cases. A spider corridor remembers whether it has placed its spawner, which changes the random numbers later chunks draw, so cobwebs, supports, rails and the spawner position depend on which chunk is decorated first. Under `supersonic` that order varies between runs; unmodded has the same dependence on exploration direction. The gate reports this difference without failing. Use `subsonic` if you need it to match.
+- **Mineshafts**, vanilla and modded, are removed from the strict cases. A spider corridor remembers whether it has placed its spawner, which changes the random numbers later chunks draw, so the result depends on which chunk is decorated first. Unmodded has the same dependence; Repurposed Structures' ocean mineshafts differed between two unmodded runs. The gate reports the vanilla case without failing. Use `subsonic` if you need it to match.
+- **Scheduled block ticks** are reported but not judged: they differ between unmodded runs too.
 - Only the Overworld, on one seed. No save/reload test.
+- Modpacks other than the one above. Test yours before trusting it with a world you care about.
 - Features from other mods that keep static mutable state could misbehave under parallel `FEATURES`; that cannot be checked from here.
+
+### Changed on 2026-12-28
+- Added exact cell skipping (air and solid) and the dry-region water/lava shortcut.
+- Skips read structure terrain shaping from the beardifier itself, including pieces that supply their own box.
+- Vanilla `min`/`max` are no longer compiled when the second argument's range comes from mod code.
 
 ### Fixed on 2026-12-27
 - The project did not compile; a stage cache that could lose data was removed.
 - Fluid post-processing, the jigsaw cache key and fast Perlin noise now match vanilla.
 - Density-function subtrees are now compiled; a `ShiftB` sampling error that this exposed is fixed, and compiled functions are self-tested on 256 points.
 - Structure placement runs one chunk at a time, and the structure template palette cache is thread-safe.
-- Upper air is skipped only where proved (per chunk, respecting fluid and beardifier reach). Old configs cannot switch the shortcut back on.
 - The flat biome index was removed: no measurable gain, and ties could resolve differently.
 - The `strictIntervalBanding` config key is no longer read.
 
-### Likely next speed targets
-1. Support Tectonic's custom density functions and tighter spline bounds in the height proof. The shortcut's numbers show what is at stake.
-2. Reduce allocation in noise and surface stages.
-3. Profile the aquifer, surface palette writes and beardifier (exact-math changes only).
+### Likely next targets
+1. Reduce allocation in the noise and surface stages.
+2. Perlin sampling, now the largest cost in the terrain stage.
+3. Measure more than 4 cores.
 
 ---
 
 ## Compatibility & Automatic Yielding
 
-Concorde uses `IMixinConfigPlugin` to yield overlapping hooks automatically (check `/concorde diag` or `/concorde stats` for `par=ACTIVE` vs `par=YIELDED(<reason>)`). Only the mods in the terrain gate have been checked with the current build; the other rows describe what the code does.
+Concorde uses `IMixinConfigPlugin` to yield overlapping hooks automatically (check `/concorde diag` or `/concorde stats` for `par=ACTIVE` vs `par=YIELDED(<reason>)`). Only the mods in the terrain gate have been checked with the current build; the other rows describe what the code does. A mod can also run fine here and still switch [cell skipping](#when-cells-are-not-skipped) off.
 
 | Mod(s) | Behavior |
 |---|---|
@@ -136,7 +153,7 @@ Concorde uses `IMixinConfigPlugin` to yield overlapping hooks automatically (che
 
 ## Commands (OP level 2)
 
-- `/concorde stats` | `/concorde stats reset` — internal module metrics & active `par=` status (`intvOk`/`avgCeil`: chunks where upper air was proved, and the average ceiling; `spireExt`: shortcut ceiling extensions)
+- `/concorde stats` | `/concorde stats reset` — internal module metrics & active `par=` status (`airCells`/`solidCells`: cells skipped as proved air or solid; `intvOk`/`avgCeil`: chunks where upper air was proved, and the average ceiling; `spireExt`: shortcut ceiling extensions)
 - `/concorde cps` — live trailing-10s CPS, total chunks, profile & parallel status
 - `/concorde diag` — active mod yields, `SurfaceCompiler`, `PlacementStreams`, and `ParallelMailbox` state
 - `/concorde profile <subsonic|supersonic>` — switch mode and clear non-locking caches

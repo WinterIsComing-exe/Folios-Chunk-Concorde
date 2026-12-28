@@ -24,6 +24,7 @@ import java.lang.reflect.RecordComponent;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * Proves whole noise cells to be air, or to be the default block, from the
@@ -138,12 +139,27 @@ public final class CellAirBounds {
                 for (Annotation annotation : method.getDeclaredAnnotations()) {
                     if (!annotation.annotationType().getName().endsWith(".MixinMerged")) continue;
                     String mixin = String.valueOf(annotation.annotationType().getMethod("mixin").invoke(annotation));
-                    if (!mixin.startsWith("com.folios.") && !found.contains(mixin)) found.add(mixin);
+                    if (mixin.startsWith("com.folios.") || found.contains(mixin)) continue;
+                    if (changesBehaviour(method.getName(), mixin)) found.add(mixin);
                 }
             }
         } catch (Throwable t) {
             found.add(type.getSimpleName() + " (not inspectable)");
         }
+    }
+
+    /** Name prefixes Mixin gives the handlers of injectors, which alter existing code. */
+    private static final Pattern INJECTOR = Pattern.compile(
+            "(handler|redirect|modify\\w*|localvar|constant|args|wrapOperation|wrapMethod|wrapWithCondition)\\$.*");
+
+    private static boolean changesBehaviour(String method, String mixin) {
+        // Accessors, invokers and added helpers carry a mod prefix and change nothing by themselves.
+        // A name without one may be an overwrite.
+        if (method.indexOf('$') >= 0 && !INJECTOR.matcher(method).matches()) return false;
+        /* Lithostitched swaps the terrain adaptation of an entry as it is added to
+           the beardifier's piece list. That list is read after it is built. */
+        return !(mixin.equals("dev.worldgen.lithostitched.mixin.common.BeardifierMixin")
+                && method.endsWith("$overrideTerrainAdaptation"));
     }
 
     /** True when the beardifier may add density somewhere inside this block box. */

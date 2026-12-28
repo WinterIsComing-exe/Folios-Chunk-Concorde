@@ -17,14 +17,14 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Proves whole noise cells to be air from the values generation has already
- * computed, so their blocks need not be visited one by one.
+ * Proves whole noise cells to be air, or to be the default block, from the
+ * values generation has already computed.
  *
  * Every block of a cell interpolates each {@code interpolated} function between
  * that function's eight corner values, so it lies between their minimum and
  * maximum. Carrying those ranges through the rest of the final density gives a
- * bound that holds for all blocks of the cell. Nothing is estimated: if the
- * upper bound is not below zero, the cell is filled the normal way.
+ * bound that holds for all blocks of the cell. Nothing is estimated: a cell whose
+ * bounds do not settle the sign is filled the normal way.
  */
 public final class CellAirBounds {
 
@@ -33,10 +33,21 @@ public final class CellAirBounds {
         boolean concorde$isDryRegion(int minX, int minY, int minZ, int maxX, int maxY, int maxZ);
     }
 
-    private final Node root;
+    /** NoiseChunk that remembers the function its ore veins are placed from. */
+    public interface VeinSource {
+        DensityFunction concorde$veinToggle();
+    }
 
-    private CellAirBounds(Node root) {
+    private final Node root;
+    /** Null when the chunk places no ore veins. */
+    private final Node vein;
+    /** False when the chunk picks blocks with rules other than the aquifer and ore veins. */
+    private final boolean knownRules;
+
+    private CellAirBounds(Node root, Node vein, boolean knownRules) {
         this.root = root;
+        this.vein = vein;
+        this.knownRules = knownRules;
     }
 
     /** Returns null when the chunk's final density does not have the expected shape. */
@@ -51,7 +62,11 @@ public final class CellAirBounds {
             if (!(last instanceof DensityFunctions.MarkerOrMarked cache)) return null;
             Builder builder = new Builder();
             Node root = builder.build(cache.wrapped(), null, 0);
-            return (builder.sawBeardifier && builder.sawInterpolator) ? new CellAirBounds(root) : null;
+            if (!builder.sawBeardifier || !builder.sawInterpolator) return null;
+            DensityFunction toggle = ((VeinSource) (Object) chunk).concorde$veinToggle();
+            Node vein = toggle == null ? null : new Builder().build(toggle, null, 0);
+            Object rules = ((NoiseChunkAccess) (Object) chunk).concorde$getBlockStateRule();
+            return new CellAirBounds(root, vein, ruleCount(rules) == (toggle == null ? 1 : 2));
         } catch (Throwable t) {
             return null;
         }
@@ -61,6 +76,28 @@ public final class CellAirBounds {
     public boolean isNegative(int cellZ, int cellY) {
         root.eval(cellZ, cellY);
         return root.hi < -1.0E-9;
+    }
+
+    /**
+     * True when every block of the cell last given to {@link #isNegative} comes
+     * out as the default block: density above zero, so the aquifer places
+     * nothing, and no ore vein can form.
+     */
+    public boolean isDefaultBlock(int cellZ, int cellY, int minY, int maxY) {
+        if (!knownRules || !(root.lo > 1.0E-9)) return false;
+        // Iron veins span y -60..-8 and copper veins y 0..50.
+        if (vein == null || maxY < -60 || minY > 50 || (minY > -8 && maxY < 0)) return true;
+        vein.eval(cellZ, cellY);
+        // Vanilla places nothing while the toggle's size is under 0.4.
+        return vein.lo > -0.399999 && vein.hi < 0.399999;
+    }
+
+    private static int ruleCount(Object rules) throws Exception {
+        if (rules == null || !rules.getClass().isRecord()) return -1;
+        Object[] values = fields(rules);
+        if (values.length != 1) return -1;
+        if (values[0] instanceof List<?> list) return list.size();
+        return values[0] instanceof Object[] array ? array.length : -1;
     }
 
     private abstract static class Node {

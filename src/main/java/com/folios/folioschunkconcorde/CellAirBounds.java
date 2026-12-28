@@ -3,6 +3,7 @@ package com.folios.folioschunkconcorde;
 import com.folios.folioschunkconcorde.mixin.FoliosChunkConcordeMixin.NoiseChunkAccess;
 import com.folios.folioschunkconcorde.mixin.FoliosChunkConcordeMixin.NoiseInterpolatorSlicesAccess;
 import net.minecraft.core.Holder;
+import net.minecraft.util.CubicSpline;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.DensityFunctions;
 import net.minecraft.world.level.levelgen.NoiseChunk;
@@ -10,7 +11,10 @@ import net.minecraft.world.level.levelgen.blending.Blender;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.RecordComponent;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Proves whole noise cells to be air from the values generation has already
@@ -46,7 +50,7 @@ public final class CellAirBounds {
             Object last = caches.get(caches.size() - 1);
             if (!(last instanceof DensityFunctions.MarkerOrMarked cache)) return null;
             Builder builder = new Builder();
-            Node root = builder.build(cache.wrapped(), 0);
+            Node root = builder.build(cache.wrapped(), null, 0);
             return (builder.sawBeardifier && builder.sawInterpolator) ? new CellAirBounds(root) : null;
         } catch (Throwable t) {
             return null;
@@ -88,7 +92,17 @@ public final class CellAirBounds {
         boolean sawInterpolator;
         private int nodes;
 
-        Node build(DensityFunction df, int depth) throws Exception {
+        private final IdentityHashMap<Object, Boolean> trust = new IdentityHashMap<>();
+
+        /**
+         * @param deps inside a compiled function's template: the template subtrees
+         *             that are evaluated through the given chunk-bound instances
+         */
+        Node build(DensityFunction df, Map<DensityFunction, DensityFunction> deps, int depth) throws Exception {
+            if (deps != null) {
+                DensityFunction bound = deps.get(df);
+                if (bound != null) return build(bound, null, depth + 1);
+            }
             if (df instanceof NoiseInterpolatorSlicesAccess slices) {
                 sawInterpolator = true;
                 return interpolator(slices);
@@ -98,17 +112,30 @@ public final class CellAirBounds {
                 sawBeardifier = true;
                 return constant(0.0, 0.0);
             }
-            if (depth > 64 || ++nodes > 512) return constant(df.minValue(), df.maxValue());
+            if (depth > 64 || ++nodes > 512) return unbounded();
+            if (df instanceof FoliosChunkConcorde4.BaseCompiledDf compiled) {
+                DensityFunction[] keys = compiled.concorde$depKeys();
+                DensityFunction[] bound = compiled.concorde$deps();
+                if (keys.length != bound.length) return unbounded();
+                Map<DensityFunction, DensityFunction> map = new HashMap<>();
+                for (int i = 0; i < keys.length; i++) map.put(keys[i], bound[i]);
+                return build(compiled.concorde$template(), map, depth + 1);
+            }
             if (df instanceof DensityFunctions.MarkerOrMarked marked) {
                 // cache_once is transparent; other caches may sample away from this cell.
-                return marked.type().name().equals("CacheOnce")
-                        ? build(marked.wrapped(), depth + 1)
-                        : constant(df.minValue(), df.maxValue());
+                // The type enum is not accessible from here; its string form is the constant name.
+                Object type = marked.type();
+                return "CacheOnce".equals(String.valueOf(type))
+                        ? build(marked.wrapped(), deps, depth + 1)
+                        : declared(df);
             }
             Class<?> cls = df.getClass();
+            if (cls.getName().equals("dev.worldgen.tectonic.worldgen.densityfunction.Invert")) {
+                // 1/x. Its own minValue/maxValue repeat the input's range, so they are not used.
+                return reciprocal(build((DensityFunction) fields(df)[0], deps, depth + 1));
+            }
             if (!cls.isRecord() || !cls.getName().startsWith("net.minecraft.")) {
-                // minValue/maxValue are the bounds vanilla itself relies on to skip work.
-                return constant(df.minValue(), df.maxValue());
+                return declared(df);
             }
             Object[] f = fields(df);
             switch (cls.getSimpleName()) {
@@ -116,46 +143,115 @@ public final class CellAirBounds {
                     return constant(number(f[0]), number(f[0]));
                 case "HolderHolder": {
                     if (f[0] instanceof Holder<?> h && h.isBound() && h.value() instanceof DensityFunction inner) {
-                        return build(inner, depth + 1);
+                        return build(inner, deps, depth + 1);
                     }
                     break;
                 }
                 case "BlendDensity":
                     // of() rejects old-chunk blending, so this passes its input through.
-                    return build((DensityFunction) f[0], depth + 1);
+                    return build((DensityFunction) f[0], deps, depth + 1);
                 case "Clamp":
-                    return clamp(build((DensityFunction) f[0], depth + 1), number(f[1]), number(f[2]));
+                    return clamp(build((DensityFunction) f[0], deps, depth + 1), number(f[1]), number(f[2]));
                 case "Ap2":
-                    return binary(String.valueOf(f[0]), build((DensityFunction) f[1], depth + 1),
-                            build((DensityFunction) f[2], depth + 1), df);
+                    return binary(String.valueOf(f[0]), build((DensityFunction) f[1], deps, depth + 1),
+                            build((DensityFunction) f[2], deps, depth + 1),
+                            boundsTrusted(f[2], trust, 0), df);
                 case "MulOrAdd":
-                    return binary(String.valueOf(f[0]), build((DensityFunction) f[1], depth + 1),
-                            constant(number(f[4]), number(f[4])), df);
-                case "Mapped":
-                    return mapped(String.valueOf(f[0]), build((DensityFunction) f[1], depth + 1), df);
+                    return binary(String.valueOf(f[0]), build((DensityFunction) f[1], deps, depth + 1),
+                            constant(number(f[4]), number(f[4])), true, df);
+                case "Mapped": {
+                    Node in = build((DensityFunction) f[1], deps, depth + 1);
+                    Node out = mapped(String.valueOf(f[0]), in);
+                    return out != null ? out : declared(df);
+                }
                 case "RangeChoice":
-                    return rangeChoice(build((DensityFunction) f[0], depth + 1), number(f[1]), number(f[2]),
-                            build((DensityFunction) f[3], depth + 1), build((DensityFunction) f[4], depth + 1));
+                    return rangeChoice(build((DensityFunction) f[0], deps, depth + 1), number(f[1]), number(f[2]),
+                            build((DensityFunction) f[3], deps, depth + 1), build((DensityFunction) f[4], deps, depth + 1));
                 default:
                     break;
             }
-            return constant(df.minValue(), df.maxValue());
+            return declared(df);
+        }
+
+        /** The function's own minValue/maxValue, when no mod code contributes to them. */
+        private Node declared(DensityFunction df) {
+            return boundsTrusted(df, trust, 0) ? constant(df.minValue(), df.maxValue()) : unbounded();
         }
 
         private static double number(Object o) {
             return ((Number) o).doubleValue();
         }
+    }
 
-        private static Object[] fields(DensityFunction df) throws Exception {
-            RecordComponent[] components = df.getClass().getRecordComponents();
-            Object[] values = new Object[components.length];
-            for (int i = 0; i < components.length; i++) {
-                Method accessor = components[i].getAccessor();
-                accessor.setAccessible(true);
-                values[i] = accessor.invoke(df);
+    /**
+     * True when the minValue/maxValue of this function tree come from vanilla
+     * code only. Mod functions can report a range they do not stay within.
+     */
+    static boolean boundsTrusted(Object o, IdentityHashMap<Object, Boolean> memo, int depth) {
+        if (o == null) return true;
+        if (depth > 256) return false;
+        Boolean known = memo.get(o);
+        if (known != null) return known;
+        boolean ok = true;
+        try {
+            if (o instanceof FoliosChunkConcorde4.BaseCompiledDf compiled) {
+                ok = boundsTrusted(compiled.concorde$template(), memo, depth + 1);
+                for (DensityFunction dep : compiled.concorde$deps()) {
+                    ok = ok && boundsTrusted(dep, memo, depth + 1);
+                }
+            } else if (o instanceof DensityFunctions.MarkerOrMarked marked) {
+                ok = boundsTrusted(marked.wrapped(), memo, depth + 1);
+            } else if (o instanceof Holder<?> holder) {
+                ok = holder.isBound() && (!(holder.value() instanceof DensityFunction inner)
+                        || boundsTrusted(inner, memo, depth + 1));
+            } else if (o instanceof List<?> list) {
+                for (Object item : list) ok = ok && boundsTrusted(item, memo, depth + 1);
+            } else if (o instanceof DensityFunctions.BeardifierOrMarker) {
+                ok = true;
+            } else if ((o instanceof DensityFunction || o instanceof CubicSpline<?, ?>)
+                    && !o.getClass().getName().startsWith("net.minecraft.")) {
+                ok = false;
+            } else if (o.getClass().isRecord() && o.getClass().getName().startsWith("net.minecraft.")) {
+                for (Object value : fields(o)) ok = ok && boundsTrusted(value, memo, depth + 1);
             }
-            return values;
+        } catch (Throwable t) {
+            ok = false;
         }
+        memo.put(o, ok);
+        return ok;
+    }
+
+    private static final ClassValue<Method[]> ACCESSORS = new ClassValue<>() {
+        @Override protected Method[] computeValue(Class<?> type) {
+            RecordComponent[] components = type.getRecordComponents();
+            Method[] accessors = new Method[components.length];
+            for (int i = 0; i < components.length; i++) {
+                accessors[i] = components[i].getAccessor();
+                accessors[i].setAccessible(true);
+            }
+            return accessors;
+        }
+    };
+
+    private static Object[] fields(Object record) throws Exception {
+        Method[] accessors = ACCESSORS.get(record.getClass());
+        Object[] values = new Object[accessors.length];
+        for (int i = 0; i < accessors.length; i++) values[i] = accessors[i].invoke(record);
+        return values;
+    }
+
+    private static Node unbounded() {
+        return constant(Double.NEGATIVE_INFINITY, Double.POSITIVE_INFINITY);
+    }
+
+    private static Node reciprocal(Node in) {
+        return new Node() {
+            @Override void eval(int cz, int cy) {
+                in.eval(cz, cy);
+                if (in.lo > 0.0 || in.hi < 0.0) set(1.0 / in.hi, 1.0 / in.lo);
+                else unknown();
+            }
+        };
     }
 
     private static Node interpolator(NoiseInterpolatorSlicesAccess slices) {
@@ -182,7 +278,12 @@ public final class CellAirBounds {
         };
     }
 
-    private static Node binary(String type, Node a, Node b, DensityFunction source) {
+    /**
+     * @param bTrusted whether b's declared range is reliable. Vanilla min and max
+     *                 return a without looking at b when a is outside that range,
+     *                 so with an unreliable one only a's side of the result is known.
+     */
+    private static Node binary(String type, Node a, Node b, boolean bTrusted, DensityFunction source) {
         return switch (type) {
             case "ADD" -> new Node() {
                 @Override void eval(int cz, int cy) {
@@ -197,14 +298,14 @@ public final class CellAirBounds {
                 @Override void eval(int cz, int cy) {
                     a.eval(cz, cy);
                     b.eval(cz, cy);
-                    set(Math.min(a.lo, b.lo), Math.min(a.hi, b.hi));
+                    set(Math.min(a.lo, b.lo), bTrusted ? Math.min(a.hi, b.hi) : a.hi);
                 }
             };
             case "MAX" -> new Node() {
                 @Override void eval(int cz, int cy) {
                     a.eval(cz, cy);
                     b.eval(cz, cy);
-                    set(Math.max(a.lo, b.lo), Math.max(a.hi, b.hi));
+                    set(bTrusted ? Math.max(a.lo, b.lo) : a.lo, Math.max(a.hi, b.hi));
                 }
             };
             case "MUL" -> new Node() {
@@ -222,11 +323,12 @@ public final class CellAirBounds {
                     else set(l, h);
                 }
             };
-            default -> constant(source.minValue(), source.maxValue());
+            default -> unbounded();
         };
     }
 
-    private static Node mapped(String type, Node in, DensityFunction source) {
+    /** Null for a mapping that is not handled here. */
+    private static Node mapped(String type, Node in) {
         return switch (type) {
             case "ABS", "SQUARE" -> {
                 boolean square = type.equals("SQUARE");
@@ -248,7 +350,7 @@ public final class CellAirBounds {
                 double c = Math.max(-1.0, Math.min(1.0, v));
                 return c / 2.0 - c * c * c / 24.0;
             });
-            default -> constant(source.minValue(), source.maxValue());
+            default -> null;
         };
     }
 

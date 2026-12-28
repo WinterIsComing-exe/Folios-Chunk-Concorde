@@ -140,7 +140,11 @@ public final class CellAirBounds {
                     if (!annotation.annotationType().getName().endsWith(".MixinMerged")) continue;
                     String mixin = String.valueOf(annotation.annotationType().getMethod("mixin").invoke(annotation));
                     if (mixin.startsWith("com.folios.") || found.contains(mixin)) continue;
-                    if (changesBehaviour(method.getName(), mixin)) found.add(mixin);
+                    if (changesBehaviour(method.getName(), mixin)) {
+                        found.add(mixin);
+                        FoliosChunkConcorde1.LOG.info("[Concorde cells] {} merged {} into {}",
+                                mixin, method.getName(), type.getSimpleName());
+                    }
                 }
             }
         } catch (Throwable t) {
@@ -159,7 +163,8 @@ public final class CellAirBounds {
         /* Lithostitched swaps the terrain adaptation of an entry as it is added to
            the beardifier's piece list. That list is read after it is built. */
         return !(mixin.equals("dev.worldgen.lithostitched.mixin.common.BeardifierMixin")
-                && method.endsWith("$overrideTerrainAdaptation"));
+                && (method.endsWith("$overrideTerrainAdaptation")
+                        || method.endsWith("$overrideTerrainAdaption"))); // spelling in 1.5.x
     }
 
     /** True when the beardifier may add density somewhere inside this block box. */

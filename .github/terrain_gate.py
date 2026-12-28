@@ -38,7 +38,8 @@ MODS = [m for m in os.environ.get(
 RADIUS = int(os.environ.get("GATE_RADIUS", "64"))
 SUPER_RUNS = int(os.environ.get("GATE_SUPERSONIC_RUNS", "3"))
 CENTERS = [tuple(int(v) for v in c.split(",")) for c in os.environ.get(
-    "GATE_CENTERS", "2000,2000;-15008,-15008;40000,-8000;-6000,23008;100000,100000").split(";")]
+    "GATE_CENTERS", "2000,2000;-15008,-15008;40000,-8000;-6000,23008;100000,100000;"
+        "8000,8000;-30000,12000;64000,64000;-90000,-20000;12000,-70000").split(";")]
 
 os.environ.setdefault("BENCH_PRESET", "custom")
 

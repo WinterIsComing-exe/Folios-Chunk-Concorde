@@ -1,5 +1,6 @@
 package com.folios.folioschunkconcorde.mixin;
 
+import com.folios.folioschunkconcorde.CellAirBounds;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde1.BiomeMaskHolder;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde1.ConcordeConfig;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde1.ConcordeConfig.ConfigSnapshot;
@@ -387,6 +388,101 @@ public final class FoliosChunkConcordeMixin {
 
         @Accessor("aquifer")
         Aquifer concorde$getAquifer();
+
+        @Accessor("cellCaches")
+        List<?> concorde$getCellCaches();
+    }
+
+    @Mixin(targets = "net.minecraft.world.level.levelgen.NoiseChunk$NoiseInterpolator")
+    public interface NoiseInterpolatorSlicesAccess {
+        @Accessor("slice0") double[][] concorde$slice0();
+        @Accessor("slice1") double[][] concorde$slice1();
+    }
+
+    /**
+     * For air blocks the vanilla aquifer searches twelve nearby fluid sources even
+     * high in the sky. Where none of the twelve reaches within 8 blocks of the
+     * region, the answer is always plain air, so the search can be skipped.
+     * Mojang added a similar skip in 1.21.9.
+     */
+    @Mixin(targets = "net.minecraft.world.level.levelgen.Aquifer$NoiseBasedAquifer")
+    public abstract static class NoiseBasedAquiferDryMixin implements CellAirBounds.DryAquifer {
+        @Shadow protected boolean shouldScheduleFluidUpdate;
+        @Shadow @Final protected long[] aquiferLocationCache;
+        @Shadow @Final private Aquifer.FluidPicker globalFluidPicker;
+        @Shadow protected abstract int getIndex(int gridX, int gridY, int gridZ);
+        @Shadow public abstract BlockState computeSubstance(DensityFunction.FunctionContext context, double substance);
+        @Shadow private Aquifer.FluidStatus getAquiferStatus(long packedPos) { throw new AssertionError(); }
+
+        /** Per search group: 0 not looked at yet, 1 dry, 2 may hold fluid. */
+        @Unique private byte[] concorde$dry;
+        @Unique private boolean concorde$probing;
+
+        @Inject(method = "computeSubstance", at = @At("HEAD"), cancellable = true)
+        private void concorde$skipDryAir(DensityFunction.FunctionContext context, double substance,
+                                         CallbackInfoReturnable<BlockState> cir) {
+            if (substance > 0.0 || concorde$probing) return;
+            ConfigSnapshot cfg = ConcordeConfig.current();
+            if (!cfg.enabled || !cfg.noiseBanding) return;
+            int x = context.blockX(), y = context.blockY(), z = context.blockZ();
+            if (!concorde$isDryGroup(Math.floorDiv(x - 5, 16), Math.floorDiv(y + 1, 12), Math.floorDiv(z - 5, 16))) return;
+            BlockState state = globalFluidPicker.computeFluid(x, y, z).at(y);
+            if (!state.isAir()) return;
+            shouldScheduleFluidUpdate = false;
+            cir.setReturnValue(state);
+        }
+
+        @Override
+        public boolean concorde$isDryRegion(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+            for (int gy = Math.floorDiv(minY + 1, 12); gy <= Math.floorDiv(maxY + 1, 12); gy++) {
+                for (int gx = Math.floorDiv(minX - 5, 16); gx <= Math.floorDiv(maxX - 5, 16); gx++) {
+                    for (int gz = Math.floorDiv(minZ - 5, 16); gz <= Math.floorDiv(maxZ - 5, 16); gz++) {
+                        if (!concorde$isDryGroup(gx, gy, gz)) return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        /** A group is the 16x12x16 block region whose blocks all search the same twelve sources. */
+        @Unique
+        private boolean concorde$isDryGroup(int gx, int gy, int gz) {
+            byte[] known = concorde$dry;
+            if (known == null) known = concorde$dry = new byte[aquiferLocationCache.length];
+            int index = getIndex(gx, gy, gz);
+            if (index < 0 || index >= known.length) return false;
+            if (known[index] == 0) {
+                known[index] = 2;
+                if (concorde$probeGroup(gx, gy, gz)) known[index] = 1;
+            }
+            return known[index] == 1;
+        }
+
+        @Unique
+        private boolean concorde$probeGroup(int gx, int gy, int gz) {
+            int x = gx * 16 + 5, y = gy * 12 - 1, z = gz * 16 + 5;
+            // Barriers form less than 5 blocks above a fluid level; 8 leaves room.
+            int clear = y - 8;
+            if (!globalFluidPicker.computeFluid(x, clear, z).at(clear).isAir()) return false;
+            // One ordinary lookup makes vanilla place the twelve source positions.
+            concorde$probing = true;
+            try {
+                computeSubstance(new DensityFunction.SinglePointContext(x, y, z), 0.0);
+            } finally {
+                concorde$probing = false;
+            }
+            for (int dx = 0; dx <= 1; dx++) {
+                for (int dy = -1; dy <= 1; dy++) {
+                    for (int dz = 0; dz <= 1; dz++) {
+                        int index = getIndex(gx + dx, gy + dy, gz + dz);
+                        if (index < 0 || index >= aquiferLocationCache.length) return false;
+                        long source = aquiferLocationCache[index];
+                        if (source == Long.MAX_VALUE || !getAquiferStatus(source).at(clear).isAir()) return false;
+                    }
+                }
+            }
+            return true;
+        }
     }
 
     @Mixin(NoiseChunk.class)
@@ -642,6 +738,7 @@ public final class FoliosChunkConcordeMixin {
             NoiseChunk nc;
             int reqMaxY;
             boolean guessed = false;
+            int beardTop;
             NoiseBandEngine.ChunkScratchSlab slab = NoiseBandEngine.SLAB.get();
 
             try {
@@ -655,7 +752,8 @@ public final class FoliosChunkConcordeMixin {
 
                 /* Air is skipped only where the interval analysis proves it. A guessed
                    ceiling would silently cut off floating terrain from datapacks. */
-                int floorY = concorde$skipFloor(nc, chunk, structureManager, Math.max(seaLevel, maxPrelimRaw));
+                beardTop = concorde$beardTop(chunk, structureManager);
+                int floorY = concorde$skipFloor(nc, chunk, beardTop, Math.max(seaLevel, maxPrelimRaw));
                 reqMaxY = floorY >= worldMaxY ? worldMaxY : FoliosChunkConcorde4.proveUpperAirY(
                         random, chunkMinX, chunkMinZ, floorY, worldMaxY, cellH);
                 if (reqMaxY >= worldMaxY && !cfg.strictIntervalBanding) {
@@ -718,7 +816,7 @@ public final class FoliosChunkConcordeMixin {
             try {
                 hitTopPlane = concorde$runCellLoop(nc, chunk, cellMinY, cellCountXZ, cellW, cellH,
                         chunkMinX, chunkMinZ, worldMinY, worldMaxY,
-                        0, loopMaxCy, guessed && loopMaxCy < cellCountY - 1, defaultBlock, air, useDirect, slab);
+                        0, loopMaxCy, guessed && loopMaxCy < cellCountY - 1, beardTop, defaultBlock, air, useDirect, slab);
             } finally {
                 NoiseBandEngine.clearActiveBand();
                 nc.stopInterpolation();
@@ -732,7 +830,7 @@ public final class FoliosChunkConcordeMixin {
                 try {
                     concorde$runCellLoop(topNc, chunk, cellMinY, cellCountXZ, cellW, cellH,
                             chunkMinX, chunkMinZ, worldMinY, worldMaxY,
-                            loopMaxCy + 1, cellCountY - 1, false, defaultBlock, air, useDirect, slab);
+                            loopMaxCy + 1, cellCountY - 1, false, beardTop, defaultBlock, air, useDirect, slab);
                 } finally {
                     NoiseBandEngine.clearActiveBand();
                     topNc.stopInterpolation();
@@ -782,7 +880,7 @@ public final class FoliosChunkConcordeMixin {
          */
         @Unique
         private static int concorde$skipFloor(NoiseChunk nc, ChunkAccess chunk,
-                                              StructureManager structureManager, int surface) {
+                                              int beardTop, int surface) {
             int minX = chunk.getPos().getMinBlockX(), minZ = chunk.getPos().getMinBlockZ();
             // Aquifer fluid levels are bounded by the surface around their centres.
             for (int dz = -16; dz <= 32; dz += 8) {
@@ -790,21 +888,27 @@ public final class FoliosChunkConcordeMixin {
                     surface = Math.max(surface, nc.preliminarySurfaceLevel(minX + dx, minZ + dz));
                 }
             }
-            int floor = surface + 8;
+            return Math.max(surface + 8, beardTop);
+        }
+
+        /** Highest Y the beardifier can change in this chunk, plus a margin. */
+        @Unique
+        private static int concorde$beardTop(ChunkAccess chunk, StructureManager structureManager) {
+            int top = Integer.MIN_VALUE;
             // Same selection as Beardifier.forStructuresInChunk; its kernel reaches 12 blocks.
             for (StructureStart start : structureManager.startsForStructure(
                     chunk.getPos(), s -> s.terrainAdaptation() != TerrainAdjustment.NONE)) {
                 for (StructurePiece piece : start.getPieces()) {
                     if (!piece.isCloseToChunk(chunk.getPos(), 12)) continue;
-                    floor = Math.max(floor, piece.getBoundingBox().maxY() + 24);
+                    top = Math.max(top, piece.getBoundingBox().maxY() + 24);
                     if (piece instanceof PoolElementStructurePiece pool) {
                         for (JigsawJunction junction : pool.getJunctions()) {
-                            floor = Math.max(floor, junction.getSourceGroundY() + 24);
+                            top = Math.max(top, junction.getSourceGroundY() + 24);
                         }
                     }
                 }
             }
-            return floor;
+            return top;
         }
 
         @Unique
@@ -812,12 +916,17 @@ public final class FoliosChunkConcordeMixin {
                                                     int cellMinY, int cellCountXZ, int cellW, int cellH,
                                                     int chunkMinX, int chunkMinZ, int worldMinY, int worldMaxY,
                                                     int loopMinCy, int loopMaxCy, boolean checkTopPlane,
+                                                    int beardTop,
                                                     BlockState defaultBlock, BlockState air, boolean useDirect,
                                                     NoiseBandEngine.ChunkScratchSlab slab) {
             boolean hitTop = false;
             nc.initializeForFirstCellX();
             NoiseChunkAccess acc = (NoiseChunkAccess) (Object) nc;
             Aquifer aquifer = acc.concorde$getAquifer();
+            CellAirBounds.DryAquifer dry =
+                    (Object) aquifer instanceof CellAirBounds.DryAquifer d ? d : null;
+            CellAirBounds bounds = dry != null ? CellAirBounds.of(nc) : null;
+            int airCells = 0;
             BlockPos.MutableBlockPos mpos = slab.mpos;
             short[] topWorld = slab.topWorld;
             short[] topOcean = slab.topOcean;
@@ -844,8 +953,17 @@ public final class FoliosChunkConcordeMixin {
                     int needWorld = 0xFFFF;
                     int needOcean = 0xFFFF;
                     for (int cy = loopMaxCy; cy >= loopMinCy; cy--) {
-                        nc.selectCellYZ(cy, cz);
                         int cellBaseY = (cellMinY + cy) * cellH;
+                        // A cell proved to be plain air needs no block-by-block work.
+                        if (bounds != null && cellBaseY > beardTop && bounds.isNegative(cz, cy)) {
+                            int x0 = chunkMinX + cx * cellW, z0 = chunkMinZ + cz * cellW;
+                            if (dry.concorde$isDryRegion(x0, cellBaseY, z0,
+                                    x0 + cellW - 1, cellBaseY + cellH - 1, z0 + cellW - 1)) {
+                                airCells++;
+                                continue;
+                            }
+                        }
+                        nc.selectCellYZ(cy, cz);
                         boolean isTopCell = checkTopPlane && (cy == loopMaxCy);
                         for (int dy = cellH - 1; dy >= 0; dy--) {
                             int wy = cellBaseY + dy;
@@ -928,6 +1046,7 @@ public final class FoliosChunkConcordeMixin {
                 }
                 nc.swapSlices();
             }
+            ConcordeTelemetry.airCellsSkipped.add(airCells);
             return hitTop;
         }
     }

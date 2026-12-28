@@ -662,6 +662,7 @@ public final class FoliosChunkConcorde1 {
                     || mixinClassName.endsWith("$NoiseChunkSliceBandMixin")
                     || mixinClassName.endsWith("$NoiseInterpolatorSliceMixin")
                     || mixinClassName.endsWith("$RandomStateMixin")
+                    || mixinClassName.endsWith("$NoiseBasedAquiferDryMixin")
                     || mixinClassName.endsWith("$PerlinNoiseFastMixin")
                     || mixinClassName.endsWith("$ImprovedNoiseFastMixin"))
                     && (ModFlags.HAS_C2ME || ModFlags.HAS_MOONRISE || ModFlags.HAS_NOISIUM
@@ -763,6 +764,7 @@ public final class FoliosChunkConcorde1 {
         public static final LongAdder noiseIntervalsProved = new LongAdder();
         public static final LongAdder noiseUniformSolid = new LongAdder();
         public static final LongAdder provedCeilingSum = new LongAdder();
+        public static final LongAdder airCellsSkipped = new LongAdder();
         public static final LongAdder spireExtends = new LongAdder();
         public static final LongAdder noiseNanos = new LongAdder();
 
@@ -814,6 +816,7 @@ public final class FoliosChunkConcorde1 {
             noiseIntervalsProved.reset();
             noiseUniformSolid.reset();
             provedCeilingSum.reset();
+            airCellsSkipped.reset();
             spireExtends.reset();
             noiseNanos.reset();
             wrapShortCircuits.reset();
@@ -898,11 +901,11 @@ public final class FoliosChunkConcorde1 {
                     "=== Folio's Chunk Concorde v" + MOD_VERSION + " Stats ===",
                     String.format(Locale.ROOT, "Mode: enabled=%s profile=%s par=%s cps=%.2f (full=%d) freeHeap=%dMB",
                             cfg.enabled, cfg.profile, parState, recentCps(), totalFullChunks.sum(), freeHeapMB()),
-                    String.format(Locale.ROOT, "NOISE: chunks=%d avg=%.2fms | skippedCells=%d solidSec=%d intvOk=%d intvFail=%s avgCeil=%d spireExt=%d",
+                    String.format(Locale.ROOT, "NOISE: chunks=%d avg=%.2fms | skippedCells=%d solidSec=%d intvOk=%d intvFail=%s avgCeil=%d spireExt=%d airCells=%d",
                             noiseChunksBanded.sum(), (noiseNanos.sum() / 1e6) / nc,
                             noiseBandCellsSkipped.sum(), noiseUniformSolid.sum(),
                             noiseIntervalsProved.sum(), FoliosChunkConcorde4.lastIntvFail(),
-                            provedCeilingSum.sum() / Math.max(1L, noiseIntervalsProved.sum()), spireExtends.sum()),
+                            provedCeilingSum.sum() / Math.max(1L, noiseIntervalsProved.sum()), spireExtends.sum(), airCellsSkipped.sum()),
                     String.format(Locale.ROOT, "DFGRAPH: cseDedup=%d pure=%d compiled=%d fastNoise=%s finalCls=%s wrapSC=%d | baseH=%.1f%%(%d/%d)",
                             FoliosChunkConcorde4.lastDedupedCount(), FoliosChunkConcorde4.lastPureCount(),
                             FoliosChunkConcorde4.lastCompiledCount(), FoliosChunkConcorde4.lastFastNoise(),

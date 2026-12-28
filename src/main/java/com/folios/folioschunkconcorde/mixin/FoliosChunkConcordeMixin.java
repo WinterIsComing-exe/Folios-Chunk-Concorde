@@ -97,10 +97,6 @@ import net.minecraft.world.level.levelgen.placement.SurfaceRelativeThresholdFilt
 import net.minecraft.world.level.levelgen.placement.SurfaceWaterDepthFilter;
 import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
-import net.minecraft.world.level.levelgen.structure.pools.JigsawJunction;
-import net.minecraft.world.level.levelgen.structure.PoolElementStructurePiece;
-import net.minecraft.world.level.levelgen.structure.StructurePiece;
-import net.minecraft.world.level.levelgen.structure.TerrainAdjustment;
 import net.minecraft.world.level.levelgen.structure.pieces.StructurePiecesBuilder;
 import net.minecraft.world.level.levelgen.structure.structures.NetherFortressStructure;
 import net.minecraft.world.level.levelgen.structure.structures.StrongholdStructure;
@@ -467,7 +463,7 @@ public final class FoliosChunkConcordeMixin {
             int x = gx * 16 + 5, y = gy * 12 - 1, z = gz * 16 + 5;
             // Barriers form less than 5 blocks above a fluid level; 8 leaves room.
             int clear = y - 8;
-            if (!globalFluidPicker.computeFluid(x, clear, z).at(clear).isAir()) return false;
+            if (!concorde$dryBelow(globalFluidPicker.computeFluid(x, clear, z), clear)) return false;
             // One ordinary lookup makes vanilla place the twelve source positions.
             concorde$probing = true;
             try {
@@ -481,11 +477,20 @@ public final class FoliosChunkConcordeMixin {
                         int index = getIndex(gx + dx, gy + dy, gz + dz);
                         if (index < 0 || index >= aquiferLocationCache.length) return false;
                         long source = aquiferLocationCache[index];
-                        if (source == Long.MAX_VALUE || !getAquiferStatus(source).at(clear).isAir()) return false;
+                        if (source == Long.MAX_VALUE || !concorde$dryBelow(getAquiferStatus(source), clear)) return false;
                     }
                 }
             }
             return true;
+        }
+
+        /**
+         * A fluid level below {@code y}. A status whose fluid is itself an air block is
+         * not counted: its level still shapes barriers, which the test above cannot see.
+         */
+        @Unique
+        private static boolean concorde$dryBelow(Aquifer.FluidStatus status, int y) {
+            return status.at(y).isAir() && !status.at(Integer.MIN_VALUE).isAir();
         }
     }
 
@@ -783,7 +788,7 @@ public final class FoliosChunkConcordeMixin {
 
                 /* Air is skipped only where the interval analysis proves it. A guessed
                    ceiling would silently cut off floating terrain from datapacks. */
-                beardTop = concorde$beardTop(chunk, structureManager);
+                beardTop = CellAirBounds.beardTop(nc);
                 int floorY = concorde$skipFloor(nc, chunk, beardTop, Math.max(seaLevel, maxPrelimRaw));
                 reqMaxY = floorY >= worldMaxY || CellAirBounds.fillHooked() ? worldMaxY : FoliosChunkConcorde4.proveUpperAirY(
                         random, chunkMinX, chunkMinZ, floorY, worldMaxY, cellH);
@@ -924,26 +929,6 @@ public final class FoliosChunkConcordeMixin {
             return Math.max(surface + 8, beardTop);
         }
 
-        /** Highest Y the beardifier can change in this chunk, plus a margin. */
-        @Unique
-        private static int concorde$beardTop(ChunkAccess chunk, StructureManager structureManager) {
-            int top = Integer.MIN_VALUE;
-            // Same selection as Beardifier.forStructuresInChunk; its kernel reaches 12 blocks.
-            for (StructureStart start : structureManager.startsForStructure(
-                    chunk.getPos(), s -> s.terrainAdaptation() != TerrainAdjustment.NONE)) {
-                for (StructurePiece piece : start.getPieces()) {
-                    if (!piece.isCloseToChunk(chunk.getPos(), 12)) continue;
-                    top = Math.max(top, piece.getBoundingBox().maxY() + 24);
-                    if (piece instanceof PoolElementStructurePiece pool) {
-                        for (JigsawJunction junction : pool.getJunctions()) {
-                            top = Math.max(top, junction.getSourceGroundY() + 24);
-                        }
-                    }
-                }
-            }
-            return top;
-        }
-
         @Unique
         private static boolean concorde$runCellLoop(NoiseChunk nc, ChunkAccess chunk,
                                                     int cellMinY, int cellCountXZ, int cellW, int cellH,
@@ -972,7 +957,9 @@ public final class FoliosChunkConcordeMixin {
             BlockState[][] secBufs = slab.secBufs;
 
             BlockState lastState = air;
-            boolean lastIsAir = true, lastTickBlk = false, lastTickFld = false, lastBlocksMotion = false;
+            // lastIsAir: plain air, not written. lastAirLike: written, but counts as air.
+            boolean lastIsAir = true, lastAirLike = false;
+            boolean lastTickBlk = false, lastTickFld = false, lastBlocksMotion = false;
 
             for (int cx = 0; cx < cellCountXZ; cx++) {
                 nc.advanceCellX(cx);
@@ -1043,8 +1030,8 @@ public final class FoliosChunkConcordeMixin {
                                     if (st != lastState) {
                                         lastState = st;
                                         if (st == air) lastIsAir = true;
-                                        else if (st == defaultBlock) { lastIsAir = false; lastTickBlk = false; lastTickFld = false; lastBlocksMotion = true; }
-                                        else { lastIsAir = st.isAir(); if (!lastIsAir) { lastTickBlk = st.isRandomlyTicking(); lastTickFld = st.getFluidState().isRandomlyTicking(); lastBlocksMotion = st.blocksMotion(); } }
+                                        else if (st == defaultBlock) { lastIsAir = false; lastAirLike = false; lastTickBlk = false; lastTickFld = false; lastBlocksMotion = true; }
+                                        else { lastIsAir = false; lastAirLike = st.isAir(); lastTickBlk = !lastAirLike && st.isRandomlyTicking(); lastTickFld = st.getFluidState().isRandomlyTicking(); lastBlocksMotion = st.blocksMotion(); }
                                     }
                                     if (lastIsAir) continue;
                                     if (isTopRow) hitTop = true;
@@ -1060,7 +1047,7 @@ public final class FoliosChunkConcordeMixin {
                                             } else if (fs0 != st) {
                                                 uniformSame[sy] = false;
                                             }
-                                            nonEmpty[sy]++;
+                                            if (!lastAirLike) nonEmpty[sy]++;
                                             if (lastTickBlk) tickBlk[sy]++;
                                             if (lastTickFld) tickFld[sy]++;
                                         } else {
@@ -1075,7 +1062,7 @@ public final class FoliosChunkConcordeMixin {
                                         chunk.markPosForPostprocessing(mpos);
                                     }
                                     int bit = 1 << ((dz << 2) | dx);
-                                    if ((needWorld & bit) != 0) {
+                                    if (!lastAirLike && (needWorld & bit) != 0) {
                                         needWorld &= ~bit;
                                         topWorld[(lz << 4) | lx] = (short) wy;
                                     }

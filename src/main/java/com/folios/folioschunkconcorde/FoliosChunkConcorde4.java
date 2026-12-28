@@ -1381,6 +1381,10 @@ public final class FoliosChunkConcorde4 {
     }
 
     private static double[] fallbackInterval(DensityFunction df) {
+        if (!CellAirBounds.boundsTrusted(df, new IdentityHashMap<>(), 0)) {
+            LAST_INTV_FAIL = "untrusted:" + df.getClass().getSimpleName();
+            return UNKNOWN_INTERVAL;
+        }
         try {
             double lo = df.minValue();
             double hi = df.maxValue();
@@ -1481,6 +1485,10 @@ public final class FoliosChunkConcorde4 {
                     String up = mType.toUpperCase(Locale.ROOT);
                     if (up.equals("FLATCACHE") || up.equals("FLAT_CACHE")) {
                         return ctx.flatRange(wrapped);
+                    }
+                    if ((up.equals("CACHE2D") || up.equals("CACHE_2D")) && !DfCompiler.Build.heightFree(wrapped, 0)) {
+                        LAST_INTV_FAIL = "cache2d-over-height";
+                        return fallbackInterval(wrapped);
                     }
                     if (up.equals("INTERPOLATED") || up.equals("CACHE2D") || up.equals("CACHE_2D")
                             || up.equals("CACHEONCE") || up.equals("CACHE_ONCE")

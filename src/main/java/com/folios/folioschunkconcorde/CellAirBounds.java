@@ -109,9 +109,8 @@ public final class CellAirBounds {
         if (known == null) {
             List<String> found = new ArrayList<>();
             for (Class<?> type : new Class<?>[] {NoiseChunk.class, Beardifier.class, OreVeinifier.class,
-                    MaterialRuleList.class, nested(Aquifer.class, "NoiseBasedAquifer"),
-                    nested(NoiseChunk.class, "NoiseInterpolator")}) {
-                foreignMixins(type, found);
+                    MaterialRuleList.class, Aquifer.class, DensityFunctions.class, CubicSpline.class}) {
+                scan(type, found);
             }
             if (!found.isEmpty()) {
                 FoliosChunkConcorde1.LOG.info("[Concorde cells] not skipping cells: {} also change the noise fill", found);
@@ -121,19 +120,18 @@ public final class CellAirBounds {
         return known;
     }
 
-    private static Class<?> nested(Class<?> outer, String name) {
-        for (Class<?> type : outer.getDeclaredClasses()) {
-            if (type.getSimpleName().equals(name)) return type;
+    /** The class and everything declared inside it. */
+    private static void scan(Class<?> type, List<String> found) {
+        foreignMixins(type, found);
+        try {
+            for (Class<?> inner : type.getDeclaredClasses()) scan(inner, found);
+        } catch (Throwable t) {
+            found.add(type.getSimpleName() + " (not inspectable)");
         }
-        return null;
     }
 
     private static void foreignMixins(Class<?> type, List<String> found) {
-        // A class that cannot be found or inspected counts as changed.
-        if (type == null) {
-            found.add("an unknown class");
-            return;
-        }
+        // A class that cannot be inspected counts as changed.
         try {
             for (Method method : type.getDeclaredMethods()) {
                 for (Annotation annotation : method.getDeclaredAnnotations()) {
@@ -165,6 +163,41 @@ public final class CellAirBounds {
         return !(mixin.equals("dev.worldgen.lithostitched.mixin.common.BeardifierMixin")
                 // Also matches the MixinExtras bridge and the "Adaption" spelling of 1.5.x.
                 && method.contains("$overrideTerrainAdapt"));
+    }
+
+    /**
+     * Highest y the chunk's own beardifier can change, plus a margin. Integer.MIN_VALUE
+     * when it holds nothing, Integer.MAX_VALUE when it cannot be read.
+     */
+    public static int beardTop(NoiseChunk chunk) {
+        try {
+            List<?> caches = ((NoiseChunkAccess) (Object) chunk).concorde$getCellCaches();
+            if (caches.isEmpty()) return Integer.MAX_VALUE;
+            if (!(caches.get(caches.size() - 1) instanceof DensityFunctions.MarkerOrMarked cache)) {
+                return Integer.MAX_VALUE;
+            }
+            Beardifier beardifier = findBeardifier(cache.wrapped(), 0);
+            if (beardifier == null) return Integer.MAX_VALUE;
+            int[] boxes = beardBoxes(beardifier);
+            int top = Integer.MIN_VALUE;
+            for (int i = 0; i < boxes.length; i += 6) top = Math.max(top, boxes[i + 4]);
+            return top;
+        } catch (Throwable t) {
+            return Integer.MAX_VALUE;
+        }
+    }
+
+    /** The beardifier is added to the final density, a few nodes below the root at most. */
+    private static Beardifier findBeardifier(DensityFunction df, int depth) throws Exception {
+        if (df.getClass() == Beardifier.class) return (Beardifier) df;
+        if (depth >= 3 || !df.getClass().isRecord()) return null;
+        for (Object value : fields(df)) {
+            if (value instanceof DensityFunction child) {
+                Beardifier found = findBeardifier(child, depth + 1);
+                if (found != null) return found;
+            }
+        }
+        return null;
     }
 
     /** True when the beardifier may add density somewhere inside this block box. */

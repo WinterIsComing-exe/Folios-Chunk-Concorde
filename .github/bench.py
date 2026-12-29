@@ -189,6 +189,13 @@ def has_budget(min_sec=180):
     return time_left() > min_sec
 
 
+def measured_timeout(radius, is_soak):
+    """Seconds to allow one measured pregen. Large radii get time for 8 chunks/s, within the job's budget."""
+    chunks = (2 * ((radius + 15) // 16) + 1) ** 2
+    limit = max(4800 if is_soak else 1500, chunks // 8)
+    return int(max(60, min(limit, time_left() - 60)))
+
+
 def build_suites():
     if PRESET == "smoke":
         return [{"name": "vanilla_only", "mods": [], "perf": "none"}]
@@ -953,7 +960,7 @@ def run_one(suite_name, resolved_mods, gc_mode, rep, mode, radius=RADIUS, mwc=MA
         t_meas_0 = time.time()
         cpu_0 = proc_cpu_seconds(java_pid)
         n, dt, cps, inst, max_gap_s = sess.run_chunky(
-            CENTER_X, CENTER_Z, radius, timeout=(4800 if is_soak else 1500),
+            CENTER_X, CENTER_Z, radius, timeout=measured_timeout(radius, is_soak),
             sample_cb=(soak_cb if is_soak else None))
         t_meas_1 = time.time()
         cores_used = max(0.0, proc_cpu_seconds(java_pid) - cpu_0) / max(0.001, t_meas_1 - t_meas_0)

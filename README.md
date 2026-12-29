@@ -1,4 +1,4 @@
-# Folio's Chunk Concorde (`v1.0.1`)
+# Folio's Chunk Concorde (`v1.1.0`)
 
 Standalone, pure-JVM worldgen and pregeneration accelerator for **Minecraft 1.21.1 / NeoForge 21.1.268 / Java 21**.
 
@@ -32,16 +32,15 @@ Full-run chunks per second (`measured_chunks / wall_clock_seconds`), median of 3
 
 **Protocol:** `.github/workflows/bench.yml` with `radius=300` (1,521 chunks), warmup excluded, cold JVM per run, interleaved reps, fixed seed, `-Xms6G -Xmx6G` G1.
 
-### Current build (2026-12-28), default settings
+### Version 1.1.0 (2026-12-29), default settings
 
 | Suite | CPU | Unmodded | `supersonic` | C2ME |
 |---|---|---:|---:|---:|
-| `terratonic` | EPYC 7763 | 17.62 | **35.12** (1.99x) | 25.23 (1.43x) |
-| `terratonic` | EPYC 9V74 | 22.20 | **43.86** (1.98x) | 31.26 (1.41x) |
-| `mega_structures` | EPYC 9V74 | 19.50 | **42.14** (2.16x) | 30.19 (1.55x) |
-| `mega_structures` | Xeon 6973P-C | 23.68 | **47.29** (2.00x) | 30.18 (1.27x) |
+| `terratonic` | EPYC 9V74 | 22.36 | **43.40** (1.94x) | 30.21 (1.35x) |
+| `mega_structures` | EPYC 9V45 | 28.70 | **54.98** (1.92x) | 38.02 (1.32x) |
+| `terratonic` | Xeon 6975P-C | 25.74 | **49.17** (1.91x) | 33.23 (1.29x) |
 
-**About 2x, not a guarantee.** The slowest `supersonic` rep against the fastest unmodded rep of the same run was `1.88x`–`1.93x`. Results depend on the CPU, the modpack and the mods listed under [When cells are not skipped](#when-cells-are-not-skipped). `subsonic`, larger radii and more than 4 vCPUs have not been measured with this build.
+**About 1.9x-2x, not a guaranteed 2x.** Four runs of the same skip engine on 2026-12-28 measured `1.98x`-`2.16x`. The only repeat on the same CPU model was 43.86 then and 43.40 now (EPYC 9V74, `terratonic`). The slowest `supersonic` rep against the fastest unmodded rep of the same run was `1.62x`-`1.86x` today. Shorter runs score lower (`1.83x`-`1.85x` at radius 250). Results depend on the CPU, the modpack and [the other mods installed](#running-beside-other-speed-mods). `subsonic`, larger radii and more than 4 vCPUs have not been measured with this build.
 
 ### Where the speed comes from: skipping cells, exactly
 
@@ -57,9 +56,9 @@ Range values reported by other mods' density functions are not trusted: Tectonic
 
 ### When cells are not skipped
 
-If another mod's mixin changes one of the classes that decide which block goes where (`NoiseChunk`, its interpolator, `Beardifier`, `Aquifer`, `OreVeinifier`, `MaterialRuleList`), Concorde cannot know what was changed, so it computes everything. The log then says `[Concorde cells] not skipping cells: [...]`. The Lithostitched beardifier mixin is checked and allowed.
+If another mod's mixin changes one of the classes that decide which block goes where (`NoiseChunk`, `Beardifier`, `Aquifer`, `DensityFunctions`, `CubicSpline`, `OreVeinifier`, `MaterialRuleList`, including classes nested in them), Concorde cannot know what was changed, so it computes everything. The log then says `[Concorde cells] not skipping cells: [...]`. A few patches whose code was read and found not to change results are allowed: Lithostitched (beardifier adaptation, `mapAll` memoisation), Noisium and Noisiumed (material rule chain, biome writes) and ModernFix (allocation and biome caching patches).
 
-With skipping off, the same build measured `1.49x` (`terratonic`, C2ME `1.34x`) and `1.43x` (`mega_structures`, C2ME `1.34x`). Cells are also computed normally near structures that shape terrain, and in chunks that blend with chunks from an older version.
+With skipping off, an earlier build measured `1.43x`-`1.49x`. Cells are also computed normally near structures that shape terrain, and in chunks that blend with chunks from an older version.
 
 ### The older height shortcut
 
@@ -67,41 +66,58 @@ With skipping off, the same build measured `1.49x` (`terratonic`, C2ME `1.34x`) 
 
 ---
 
+## Running Beside Other Speed Mods
+
+Measured with `terratonic`, radius 250, 2 reps, all on one runner (Xeon 8370C) except the Moonrise rows (EPYC 7763). Compare each row with `supersonic` on its own runner.
+
+| Installed | Chunks/s | vs unmodded | What Concorde does |
+|---|---:|---:|---|
+| `supersonic` alone | 28.90 | 1.85x | |
+| + zFastNoise | 29.31 | 1.88x | keeps its own noise fill and parallel stages |
+| + Noisium | 29.39 | 1.88x | same |
+| + Noisiumed | 28.87 | 1.85x | same |
+| + Lithium (with ScalableLux) + ModernFix | 32.60 | 2.09x | same |
+| + C2ME | 21.15 | 1.36x | **stands down**: C2ME alone measured 1.36x |
+| `supersonic` alone (second runner) | 30.92 | 1.83x | |
+| + Moonrise | 12.23 | 0.72x | **stands down**: Moonrise alone measured 0.64x |
+
+- **zFastNoise, Noisium, Noisiumed, Lithium, ModernFix:** Concorde was as fast as alone, or faster, within run-to-run noise. Nothing has to be paired with anything.
+- **C2ME and Moonrise: not compatible for speed.** Each replaces the whole chunk system, so Concorde turns off its own parallel stages and noise fill and you get their speed. On these 4 vCPU runners that is slower than Concorde alone. Use one or the other.
+- **Create** (and ChunkOpt, Polycore, ZeroSeek, FastChunkGen, Sleepium, Valkyrien Skies 2, Cubic Chunks) still turns parallel stages off. That costs speed; it has not been measured, or checked whether it is needed.
+
+**Terrain with these mods.** The terrain gate generates each set of companions with and without Concorde. Adding Concorde changed no block, biome, heightmap or structure. Noisium and Noisiumed by themselves did differ from unmodded in the test pack (some biomes and surface blocks over 810 chunks), and Concorde keeps whatever they produce.
+
+---
+
 ## How It Compares
 
-Scores are out of 100, higher is better. **Measured** rows come from the CI runs above (4 vCPUs, two modpack suites). **Judgment** rows are opinions based on each project's published claims and design, not on tests here.
+Scores are out of 100, higher is better. **Measured** rows come from CI runs (4 vCPUs). **Judgment** rows are opinions based on each project's published claims and design, not on tests here.
 
 | Aspect | Basis | Concorde | C2ME | Noisiumed | zFastNoise | Lithium | Moonrise |
 |---|---|---:|---:|---:|---:|---:|---:|
-| Pregen speed, 4 vCPU | Measured | 100 | 69 | 49 | 49 | not run | not run |
-| Smoothness (longest stall) | Measured | 85 | 87 | not re-run | not re-run | not run | not run |
-| Memory allocated per chunk | Measured | 57 | 90 | not re-run | not re-run | not run | not run |
-| CPU time per chunk | Measured | 88 | 88 | not re-run | not re-run | not run | not run |
-| Vanilla parity | Judgment (Concorde tested) | 85 | 85 | 90 | 80 | 95 | 85 |
-| Mod compatibility | Judgment | 65 | 70 | 80 | 75 | 95 | 60 |
+| Pregen speed, 4 vCPU | Measured | 100 | 70 | 53 | 53 | 55 | 35 |
+| Smoothness (longest stall) | Measured | 100 | 100 | 51 | 47 | 46 | 35 |
+| Memory allocated per chunk | Estimated from GC logs | 65 | 100 | 51 | 44 | 70 | 70 |
+| World size on disk | Measured | 66 | 100 | 70 | 70 | 70 | 70 |
+| Vanilla parity | Judgment (Concorde tested) | 85 | 85 | 75 | 80 | 95 | 85 |
+| Mod compatibility | Judgment | 70 | 70 | 80 | 75 | 95 | 60 |
 | Scaling past 4 cores | Judgment | 40 | 95 | 40 | 40 | 40 | 85 |
 | Track record | Judgment | 20 | 85 | 65 | 55 | 98 | 75 |
 
-Speed is scaled so the fastest result here (about 2.03x, the average of the four Concorde medians) is 100. Noisiumed and zFastNoise were measured on an earlier build at `0.98x`–`1.02x`.
+Measured rows are relative to the best result (100), each taken against Concorde or unmodded on the same runner: speed is `vs unmodded` (Concorde's 1.83x-1.94x in the same run = 100), stalls are the longest gap between finished chunks, memory is memory reclaimed by the garbage collector divided by chunks per second (rough), disk is the size of the region files. Every mod was run alone.
 
-**Against C2ME on these runners**
-- **Speed:** Concorde was ahead in all four runs.
-- **CPU time per chunk:** about the same (77–104 ms against 81–101 ms). Concorde finishes sooner because it keeps about 3.6 of 4 vCPUs busy, C2ME about 2.5.
-- **Stalls:** about the same (longest gaps 3.5–4.9 s against 3.4–4.6 s).
-- **Allocation:** C2ME is better. Concorde allocates about 48 MB per chunk against about 31 MB (unmodded: about 45 MB).
-- **Many cores:** untested here. C2ME's authors publish about 11x at 16 threads.
+- **Lacking against C2ME:** memory (about 22-28 MB allocated per chunk against 14-17 MB; unmodded 23-28 MB), disk size (C2ME's region files were about a third smaller than Concorde's, and Concorde's about 7% larger than unmodded because it uses a faster compression level) and, by its authors' figures (about 11x at 16 threads), scaling on many cores, which is untested here. An earlier version of this file reported disk sizes as memory allocation; that was wrong.
+- **Lacking against Lithium:** mod compatibility and years of use.
+- **Moonrise** used about 1.3 of the 4 vCPUs at its default settings, which is why it scored low here. It may do much better on larger machines.
 
 Speed claims by other projects: [C2ME](https://modrinth.com/mod/c2me-fabric), [Noisium](https://modrinth.com/mod/Noisium), [zFastNoise](https://www.curseforge.com/minecraft/mc-mods/zfastnoise), [Moonrise](https://modrinth.com/mod/moonrise-opt).
-
-### Companion mods
-ScalableLux and Lithium are handled by the yields below. Their speed effect with the current build has not been measured.
 
 ---
 
 ## Parity and Safety
 
 ### Terrain gate
-`.github/workflows/terrain-gate.yml` runs on every source change (and by default before each manual benchmark). On a fixed seed it generates ten 9x9-chunk patches with unmodded (twice), `subsonic` and `supersonic` (three times), with Terralith, Tectonic, Lithostitched, CTOV, When Dungeons Arise, Repurposed Structures and Dungeons & Taverns. It fails on any difference in block states, biomes, heightmaps or structure data, a missing chunk, a bad palette, a density-compiler self-test failure, or a parallel step error.
+`.github/workflows/terrain-gate.yml` runs on every source change (and by default before each manual benchmark). On a fixed seed it generates ten 9x9-chunk patches with unmodded (twice), `subsonic` and `supersonic` (three times), with Terralith, Tectonic, Lithostitched, CTOV, When Dungeons Arise, Repurposed Structures and Dungeons & Taverns. It then repeats `supersonic` beside zFastNoise + Lithium + ModernFix, Noisiumed + Lithium + ModernFix, and Noisium + ModernFix. It fails on any difference in block states, biomes, heightmaps or structure data, a missing chunk, a bad palette, a density-compiler self-test failure, or a parallel step error.
 
 **Not covered**
 - **Decoration features** (trees, ores, vegetation) are removed for the comparison, because two unmodded servers already differ with them on.
@@ -111,18 +127,14 @@ ScalableLux and Lithium are handled by the yields below. Their speed effect with
 - Modpacks other than the one above. Test yours before trusting it with a world you care about.
 - Features from other mods that keep static mutable state could misbehave under parallel `FEATURES`; that cannot be checked from here.
 
-### Changed on 2026-12-28
+### New in 1.1.0 (2026-12-29)
+- Concorde keeps its own noise fill and parallel stages beside zFastNoise, Noisium and Noisiumed. Before, pairing them was slower than Concorde alone.
+- Lithostitched, ModernFix and Noisium patches that do not change results no longer switch cell skipping off.
+- C2ME and Moonrise no longer take turns placing structures because of a Concorde lock.
 - Added exact cell skipping (air and solid) and the dry-region water/lava shortcut.
 - Skips read structure terrain shaping from the beardifier itself, including pieces that supply their own box.
-- Vanilla `min`/`max` are no longer compiled when the second argument's range comes from mod code.
-
-### Fixed on 2026-12-27
-- The project did not compile; a stage cache that could lose data was removed.
-- Fluid post-processing, the jigsaw cache key and fast Perlin noise now match vanilla.
-- Density-function subtrees are now compiled; a `ShiftB` sampling error that this exposed is fixed, and compiled functions are self-tested on 256 points.
-- Structure placement runs one chunk at a time, and the structure template palette cache is thread-safe.
-- The flat biome index was removed: no measurable gain, and ties could resolve differently.
-- The `strictIntervalBanding` config key is no longer read.
+- Fixed edge cases that unusual mods or datapacks could turn into terrain differences: untrusted density ranges in `min`/`max` and the upper-air proof, `cache_2d` over height-dependent input, custom fluid pickers, `cave_air`/`void_air`, and patches to nested classes.
+- With Lithium, section block counts are rebuilt after direct writes.
 
 ### Likely next targets
 1. Reduce allocation in the noise and surface stages.
@@ -143,9 +155,11 @@ Concorde uses `IMixinConfigPlugin` to yield overlapping hooks automatically (che
 | ScalableLux / Starlight | Supported — yields `ChunkAccessLightMixin` |
 | Lithium / Radium / Canary / Harium | Supported — disables unchecked palette writes |
 | Structure Layout Optimizer / ThreeDash | Supported — yields `JigsawLayoutMixin` & `StructureTemplateMixin` |
-| **zFastNoise** | Yields noise/router mixins, keeps parallel stages |
-| Noisium / Noisiumed / FastNoise / NoiseBoost / WGAccel | Auto-yields overlapping noise (and `Noisium*` yields parallel stages) |
-| C2ME / Moonrise / ChunkOpt / FastChunkGen / Sleepium / Polycore / ZeroSeek | Auto-yields overlapping noise, light, IO, structure sync, and parallel hooks |
+| zFastNoise / Noisium / Noisiumed | Supported — [measured](#running-beside-other-speed-mods); Concorde keeps its own noise fill and parallel stages |
+| NoiseBoost / WGAccel | Not tested — Concorde yields its noise hooks to them and keeps parallel stages |
+| FastNoise (mod id `fastnoise`) | Not tested — yields noise hooks and parallel stages |
+| C2ME / Moonrise | **Not compatible for speed** — Concorde stands down; see [above](#running-beside-other-speed-mods) |
+| ChunkOpt / FastChunkGen / Sleepium / Polycore / ZeroSeek | Not tested — yields overlapping noise, light, IO, structure sync and parallel hooks |
 | Create | `supersonic` currently auto-yields to `subsonic` (`par=YIELDED(mod:create)`) pending CI verification with Create 6.0.x |
 | Valkyrien Skies 2 / Cubic Chunks / Immersive Portals | Auto-yields noise and parallel hooks |
 

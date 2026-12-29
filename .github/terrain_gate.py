@@ -38,8 +38,9 @@ MODS = [m for m in os.environ.get(
 # Radius in blocks around each centre; 64 is a 9x9 chunk patch.
 RADIUS = int(os.environ.get("GATE_RADIUS", "64"))
 SUPER_RUNS = int(os.environ.get("GATE_SUPERSONIC_RUNS", "3"))
-# Other speed mods installed beside Concorde. Each set must still match plain unmodded terrain,
-# with Concorde's own fill still doing the work.
+# Other speed mods installed beside Concorde. Some of them change terrain or biomes by themselves,
+# so each set is first generated without Concorde. Adding Concorde must give that same world (or
+# the plain unmodded one), with Concorde's own fill still doing the work.
 COMPANIONS = [c for c in os.environ.get(
     "GATE_COMPANIONS",
     "zfastnoise+lithium+modernfix;noisiumed+lithium+modernfix;noisium+modernfix").split(";") if c]
@@ -251,6 +252,14 @@ def describe_diffs(reference, chunks, limit=8):
     return out[:limit]
 
 
+def differences(reference, chunks):
+    d = parity.compare({"region": reference, "meta": {"crad": 2}}, {"region": chunks})
+    bad = {"missing chunks": d["miss"], "block states": d["blk_total"], "biomes": d["bio_total"],
+           "heightmap chunks": d["hm_chunks"], "structure chunks": d["struct_chunks"],
+           "bad palettes": d["corrupt_pal"]}
+    return d, [f"{k}={v}" for k, v in bad.items() if v]
+
+
 def log_problems(label, mode, log):
     problems = []
     for needle in ("DF self-test failed", "DF emit fallback", "DensityGraph compile fallback",
@@ -301,6 +310,7 @@ def main():
         extras[label] = [v["filename"] for k, v in with_them.items() if k not in resolved]
         print(f"[gate] {label}: " + ", ".join(sorted(extras[label])), flush=True)
         cases.append((label, "supersonic"))
+    note_own = []
     for label, mode in cases:
         chunks, log = generate(label, mode, extra_jars=extras.get(label, ()))
         for line in log.splitlines():
@@ -311,11 +321,15 @@ def main():
                 print(line.rstrip(), flush=True)
             if re.search(r"(NOISE|DFGRAPH|STRUCT/PAR):", line):
                 print(f"[gate] {label} " + line[line.index(re.search(r"(NOISE|DFGRAPH|STRUCT/PAR):", line).group(0)):], flush=True)
-        d = parity.compare({"region": reference, "meta": {"crad": 2}}, {"region": chunks})
-        bad = {"missing chunks": d["miss"], "block states": d["blk_total"], "biomes": d["bio_total"],
-               "heightmap chunks": d["hm_chunks"], "structure chunks": d["struct_chunks"],
-               "bad palettes": d["corrupt_pal"]}
-        wrong = [f"{k}={v}" for k, v in bad.items() if v]
+        against, d, wrong = reference, *differences(reference, chunks)
+        if label in extras and wrong:
+            control, _ = generate(f"control_{label}", "vanilla", extra_jars=extras[label])
+            own, own_wrong = differences(reference, control)
+            note_own.append(f"- {label.removeprefix('with_')} without Concorde differs from unmodded in: "
+                            f"{', '.join(own_wrong) or 'nothing'}")
+            if own_wrong:
+                against = control
+                d, wrong = differences(control, chunks)
         problems = [] if mode == "vanilla" else log_problems(label, mode, log)
         if label in extras:
             skipped = re.findall(r"airCells=(\d+)", log)
@@ -325,7 +339,8 @@ def main():
                 kept = re.findall(r"keptFills=(\d+)", log)
                 if not kept or int(kept[-1]) == 0:
                     problems.append(f"{label}: zFastNoise's fill replaced Concorde's")
-        rows.append(f"| {label} | {d['chunks']} | {d['miss']} | {d['blk_total']} | {d['bio_total']} "
+        shown = label if against is reference else f"{label} (against the same mods without Concorde)"
+        rows.append(f"| {shown} | {d['chunks']} | {d['miss']} | {d['blk_total']} | {d['bio_total']} "
                     f"| {d['hm_chunks']} | {d['struct_chunks']} | {d['be_chunks']} | {d['corrupt_pal']} | {d['tick_chunks']} "
                     f"| {'FAIL' if wrong or problems else 'PASS'} |")
         if wrong:
@@ -333,7 +348,7 @@ def main():
             failures.append(f"{label}: {', '.join(wrong)}; first: {d['first']}{note}")
         failures.extend(problems)
         if wrong:
-            failures.extend(f"{label}: {line}" for line in describe_diffs(reference, chunks))
+            failures.extend(f"{label}: {line}" for line in describe_diffs(against, chunks))
 
     if any("mineshaft" in str(c["structure_ids"]) for c in reference.values()):
         failures.append("mineshafts were not switched off in the strict cases")
@@ -357,6 +372,8 @@ def main():
              f"and {d['hm_chunks']} chunks' heightmaps differ from unmodded."]
     note += [f"- {line}" for line in describe_diffs(reference, cut)]
 
+    if note_own:
+        note += ["", "Other mods' own differences:"] + note_own
     report = [f"## Terrain gate: {len(reference)} chunks, seed from server.properties, features stripped, no mineshafts",
               ""] + rows + [""] + note + [""]
     report += ["**FAILED**"] + [f"- {f}" for f in failures] if failures else ["**PASSED**: identical to unmodded."]

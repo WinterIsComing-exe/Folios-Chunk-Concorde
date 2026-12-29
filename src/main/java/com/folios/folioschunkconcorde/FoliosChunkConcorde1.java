@@ -120,6 +120,7 @@ public final class FoliosChunkConcorde1 {
         public static volatile boolean HAS_NOISIUM;
         public static volatile boolean HAS_ZFASTNOISE;
         public static volatile boolean HAS_NOISE_BOOST;
+        public static volatile boolean HAS_FASTNOISE;
         public static volatile boolean HAS_LITHIUM;
         public static volatile boolean HAS_MOONRISE;
         public static volatile boolean HAS_TERRABLENDER;
@@ -155,6 +156,8 @@ public final class FoliosChunkConcorde1 {
             HAS_NOISIUM = hasAny(list, "noisium", "noisiumforked", "noisiumed");
             HAS_ZFASTNOISE = hasAny(list, "zfastnoise");
             HAS_NOISE_BOOST = hasAny(list, "noise_boost", "noiseboost", "wgaccel", "fastnoise");
+            // Never inspected, so parallel stages stay off beside it as before.
+            HAS_FASTNOISE = hasAny(list, "fastnoise");
             HAS_LITHIUM = hasAny(list, "lithium", "radium", "canary", "harium");
             HAS_MOONRISE = hasAny(list, "moonrise");
             HAS_TERRABLENDER = hasAny(list, "terrablender");
@@ -692,10 +695,14 @@ public final class FoliosChunkConcorde1 {
 
             if ((mixinClassName.endsWith("$ChunkMapParallelMixin")
                     || mixinClassName.endsWith("$ChunkMapSaveGuardMixin"))
-                    && (ModFlags.HAS_C2ME || ModFlags.HAS_MOONRISE
+                    && (ModFlags.HAS_C2ME || ModFlags.HAS_MOONRISE || ModFlags.HAS_FASTNOISE
                     || ModFlags.HAS_CHUNKOPT || ModFlags.HAS_POLYCORE || ModFlags.HAS_ZEROSEEK
                     || ModFlags.HAS_FASTCHUNKGEN || ModFlags.HAS_SLEEPIUM
                     || ModFlags.HAS_CREATE || ModFlags.HAS_VS2 || ModFlags.HAS_CUBIC)) return false;
+
+            // These mods run features on their own threads; the placement lock would make them take turns.
+            if (mixinClassName.endsWith("$StructurePlaceSerialMixin")
+                    && (ModFlags.HAS_C2ME || ModFlags.HAS_MOONRISE)) return false;
 
             if ((mixinClassName.endsWith("$JigsawLayoutMixin")
                     || mixinClassName.endsWith("$StructureTemplateMixin"))

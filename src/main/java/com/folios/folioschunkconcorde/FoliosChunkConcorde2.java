@@ -695,6 +695,7 @@ public final class FoliosChunkConcorde2 {
             if (F_WG_CONTEXT == null) return "missing:worldGenContext";
             if (ModFlags.HAS_C2ME) return "mod:c2me";
             if (ModFlags.HAS_MOONRISE) return "mod:moonrise";
+            if (ModFlags.HAS_FASTNOISE) return "mod:fastnoise";
             if (ModFlags.HAS_CHUNKOPT) return "mod:chunkopt";
             if (ModFlags.HAS_POLYCORE) return "mod:polycore";
             if (ModFlags.HAS_ZEROSEEK) return "mod:zeroseek";
@@ -756,7 +757,7 @@ public final class FoliosChunkConcorde2 {
                     || ModFlags.HAS_ZEROSEEK || ModFlags.HAS_MOONRISE
                     || ModFlags.HAS_FASTCHUNKGEN || ModFlags.HAS_SLEEPIUM
                     || ModFlags.HAS_CREATE || ModFlags.HAS_VS2
-                    || ModFlags.HAS_CUBIC) return false;
+                    || ModFlags.HAS_CUBIC || ModFlags.HAS_FASTNOISE) return false;
             return !LATCHED_OFF.contains(st);
         }
 

@@ -750,6 +750,13 @@ public final class FoliosChunkConcordeMixin {
         @Unique private static final String[] concorde$REPLACERS = {
                 "org.codeberg.zenxarch.fastnoise.mixin.perf.noise.NoiseChunkGeneratorMixin",
         };
+        /** Other mods' hooks on the fill step that may be skipped along with a replacer. */
+        @Unique private static final String[] concorde$SKIPPABLE = {
+                "io.github.steveplays28.noisium.mixin.NoiseChunkGeneratorMixin",
+                "io.github.steveplays28.noisium.mixin.compat.lithium.LithiumNoiseChunkGeneratorMixin",
+                "za.co.infernos.noisiumed.mixin.NoiseChunkGeneratorMixin",
+                "za.co.infernos.noisiumed.mixin.compat.lithium.LithiumNoiseChunkGeneratorMixin",
+        };
         @Unique private static volatile Boolean concorde$replaced;
 
         @Shadow @Final protected Holder<NoiseGeneratorSettings> settings;
@@ -789,6 +796,14 @@ public final class FoliosChunkConcordeMixin {
                 boolean found = false;
                 for (String mixin : concorde$REPLACERS) {
                     found |= CellAirBounds.merged(NoiseBasedChunkGenerator.class, mixin);
+                }
+                if (found) {
+                    // A hook from a mod not listed here may matter, so the fill step is then left alone.
+                    List<String> known = new ArrayList<>(List.of(concorde$REPLACERS));
+                    known.addAll(List.of(concorde$SKIPPABLE));
+                    found = CellAirBounds.onlyHookedBy(NoiseBasedChunkGenerator.class, known,
+                            ChunkAccess.class, int.class, NoiseSettings.class, int.class, Blender.class,
+                            StructureManager.class, RandomState.class, int.class);
                 }
                 concorde$replaced = replaced = found;
             }

@@ -1044,8 +1044,9 @@ public final class FoliosChunkConcorde4 {
                         case"Constant","ShiftA","ShiftB","BlendAlpha","BlendOffset"->{return true;}
                         case"Marker"->{
                             for(Object o:v)if(o instanceof Enum<?> e){String t=e.name().toUpperCase(Locale.ROOT).replace("_","");
-                                if(t.equals("FLATCACHE")||t.equals("CACHE2D"))return true;
-                                if(!t.equals("CACHEONCE"))return false;}
+                                /* FlatCache always samples at y=0. Cache2D only remembers by x and z, so its input decides. */
+                                if(t.equals("FLATCACHE"))return true;
+                                if(!t.equals("CACHEONCE")&&!t.equals("CACHE2D"))return false;}
                             for(Object o:v)if(o instanceof DensityFunction w)return heightFree(w,depth+1);
                             return false;
                         }
@@ -1298,6 +1299,7 @@ public final class FoliosChunkConcorde4 {
         final int x0, z0;
         final IdentityHashMap<DensityFunction, double[]> flat = new IdentityHashMap<>(16);
         ProofCtx(int x0, int z0) { this.x0 = x0; this.z0 = z0; }
+        final IdentityHashMap<Object, Boolean> trust = new IdentityHashMap<>(32);
 
         double[] flatRange(DensityFunction wrapped) {
             double[] range = flat.get(wrapped);
@@ -1380,8 +1382,8 @@ public final class FoliosChunkConcorde4 {
         } catch (Throwable ignored) { }
     }
 
-    private static double[] fallbackInterval(DensityFunction df) {
-        if (!CellAirBounds.boundsTrusted(df, new IdentityHashMap<>(), 0)) {
+    private static double[] fallbackInterval(DensityFunction df, ProofCtx ctx) {
+        if (!CellAirBounds.boundsTrusted(df, ctx.trust, 0)) {
             LAST_INTV_FAIL = "untrusted:" + df.getClass().getSimpleName();
             return UNKNOWN_INTERVAL;
         }
@@ -1431,7 +1433,7 @@ public final class FoliosChunkConcorde4 {
         if (sn.equals("BlendOffset")) return ZERO_INTERVAL;
         RecordInfo info = RECORD_INFO.get(cls);
         if (info == null) {
-            return fallbackInterval(df);
+            return fallbackInterval(df, ctx);
         }
         try {
             switch (sn) {
@@ -1488,7 +1490,7 @@ public final class FoliosChunkConcorde4 {
                     }
                     if ((up.equals("CACHE2D") || up.equals("CACHE_2D")) && !DfCompiler.Build.heightFree(wrapped, 0)) {
                         LAST_INTV_FAIL = "cache2d-over-height";
-                        return fallbackInterval(wrapped);
+                        return fallbackInterval(wrapped, ctx);
                     }
                     if (up.equals("INTERPOLATED") || up.equals("CACHE2D") || up.equals("CACHE_2D")
                             || up.equals("CACHEONCE") || up.equals("CACHE_ONCE")
@@ -1608,7 +1610,7 @@ public final class FoliosChunkConcorde4 {
             LAST_INTV_FAIL = "err:" + sn;
             return UNKNOWN_INTERVAL;
         }
-        return fallbackInterval(df);
+        return fallbackInterval(df, ctx);
     }
 
     private static double clampedMap(double y, double fromY, double toY, double fromV, double toV) {

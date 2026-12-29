@@ -22,6 +22,7 @@ import java.lang.annotation.Annotation;
 import java.lang.reflect.Method;
 import java.lang.reflect.RecordComponent;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.regex.Pattern;
@@ -151,6 +152,30 @@ public final class CellAirBounds {
         return false;
     }
 
+    /**
+     * True when every method another mod merged into {@code type} that takes these
+     * parameters first comes from one of the listed mixins.
+     */
+    public static boolean onlyHookedBy(Class<?> type, List<String> mixins, Class<?>... leading) {
+        try {
+            for (Method method : type.getDeclaredMethods()) {
+                Class<?>[] params = method.getParameterTypes();
+                if (params.length < leading.length
+                        || !Arrays.equals(params, 0, leading.length, leading, 0, leading.length)) continue;
+                for (Annotation annotation : method.getDeclaredAnnotations()) {
+                    if (!annotation.annotationType().getName().endsWith(".MixinMerged")) continue;
+                    String mixin = String.valueOf(annotation.annotationType().getMethod("mixin").invoke(annotation));
+                    if (mixin.startsWith("com.folios.") || mixins.contains(mixin)) continue;
+                    FoliosChunkConcorde1.LOG.info("[Concorde] {} also hooks the noise fill step; leaving it as it is", mixin);
+                    return false;
+                }
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     /** The class and everything declared inside it. */
     private static void scan(Class<?> type, List<String> found) {
         foreignMixins(type, found);
@@ -202,6 +227,11 @@ public final class CellAirBounds {
             {MODERNFIX + "worldgen_allocation.DensityFunctionsHolderHolderMixin", "$memoizeMapAll"},
             {MODERNFIX + "worldgen_allocation.SplineCoordinateMixin", "$memoizeMapAl"},
             {MODERNFIX + "climate_column_cache.NoiseChunkMixin", "$cacheHeightInvariantClimate"},
+            // Remembers what mapAll returned for a function it has already visited.
+            {"dev.worldgen.lithostitched.mixin.common.density.DensityFunctionsMapAllMixin", "cacheMapAllSafely"},
+            // Faster biome writes. These leave the block counts alone.
+            {"io.github.steveplays28.noisium.mixin.ChunkSectionMixin", "fillBiomesFromNoise"},
+            {"za.co.infernos.noisiumed.mixin.ChunkSectionMixin", "fillBiomesFromNoise"},
     };
 
     /** Name prefixes Mixin gives the handlers of injectors, which alter existing code. */

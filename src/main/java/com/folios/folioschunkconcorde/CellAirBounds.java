@@ -120,6 +120,37 @@ public final class CellAirBounds {
         return known;
     }
 
+    private static volatile Boolean sectionTracked;
+
+    /**
+     * True when another mod patches chunk sections, for example to keep its own
+     * block counts. Their counts are then rebuilt after blocks are written directly.
+     */
+    public static boolean sectionPatched() {
+        Boolean known = sectionTracked;
+        if (known == null) {
+            List<String> found = new ArrayList<>();
+            foreignMixins(net.minecraft.world.level.chunk.LevelChunkSection.class, found);
+            sectionTracked = known = !found.isEmpty();
+        }
+        return known;
+    }
+
+    /** True when a method of {@code type} was merged by exactly this mixin class. */
+    public static boolean merged(Class<?> type, String mixinClass) {
+        try {
+            for (Method method : type.getDeclaredMethods()) {
+                for (Annotation annotation : method.getDeclaredAnnotations()) {
+                    if (annotation.annotationType().getName().endsWith(".MixinMerged") && mixinClass.equals(
+                            String.valueOf(annotation.annotationType().getMethod("mixin").invoke(annotation)))) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) { }
+        return false;
+    }
+
     /** The class and everything declared inside it. */
     private static void scan(Class<?> type, List<String> found) {
         foreignMixins(type, found);
@@ -140,7 +171,7 @@ public final class CellAirBounds {
                     if (mixin.startsWith("com.folios.") || found.contains(mixin)) continue;
                     if (changesBehaviour(method.getName(), mixin)) {
                         found.add(mixin);
-                        FoliosChunkConcorde1.LOG.info("[Concorde cells] {} merged {} into {}",
+                        FoliosChunkConcorde1.LOG.info("[Concorde] {} merged {} into {}",
                                 mixin, method.getName(), type.getSimpleName());
                     }
                 }
@@ -150,6 +181,29 @@ public final class CellAirBounds {
         }
     }
 
+    private static final String MODERNFIX = "org.embeddedt.modernfix.common.mixin.perf.";
+
+    /**
+     * Patches by other mods to the fill's classes whose code was read and found not
+     * to change what a cell comes out as: {mixin class, part of the method name}.
+     * Nothing here is needed for Concorde to run; anything not listed only turns
+     * cell skipping off.
+     */
+    private static final String[][] SAME_RESULT = {
+            // Swaps the terrain adaptation of a piece as it is added; the list is read after it is built.
+            // Also matches the MixinExtras bridge and the "Adaption" spelling of 1.5.x.
+            {"dev.worldgen.lithostitched.mixin.common.BeardifierMixin", "$overrideTerrainAdapt"},
+            // The same first-non-null loop over the material rules.
+            {"io.github.steveplays28.noisium.mixin.ChainedBlockSourceMixin", "calculate"},
+            {"za.co.infernos.noisiumed.mixin.ChainedBlockSourceMixin", "calculate"},
+            {MODERNFIX + "worldgen_allocation.MaterialRuleListMixin", "calculate"},
+            // Reuse of identical density function objects, and biome climate caching.
+            {MODERNFIX + "worldgen_allocation.NoiseChunkMixin", "$useMemoizingVisitor"},
+            {MODERNFIX + "worldgen_allocation.DensityFunctionsHolderHolderMixin", "$memoizeMapAll"},
+            {MODERNFIX + "worldgen_allocation.SplineCoordinateMixin", "$memoizeMapAl"},
+            {MODERNFIX + "climate_column_cache.NoiseChunkMixin", "$cacheHeightInvariantClimate"},
+    };
+
     /** Name prefixes Mixin gives the handlers of injectors, which alter existing code. */
     private static final Pattern INJECTOR = Pattern.compile(
             "(handler|redirect|modify\\w*|localvar|constant|args|wrapOperation|wrapMethod|wrapWithCondition)\\$.*");
@@ -158,11 +212,10 @@ public final class CellAirBounds {
         // Accessors, invokers and added helpers carry a mod prefix and change nothing by themselves.
         // A name without one may be an overwrite.
         if (method.indexOf('$') >= 0 && !INJECTOR.matcher(method).matches()) return false;
-        /* Lithostitched swaps the terrain adaptation of an entry as it is added to
-           the beardifier's piece list. That list is read after it is built. */
-        return !(mixin.equals("dev.worldgen.lithostitched.mixin.common.BeardifierMixin")
-                // Also matches the MixinExtras bridge and the "Adaption" spelling of 1.5.x.
-                && method.contains("$overrideTerrainAdapt"));
+        for (String[] patch : SAME_RESULT) {
+            if (mixin.equals(patch[0]) && method.contains(patch[1])) return false;
+        }
+        return true;
     }
 
     /**

@@ -73,6 +73,9 @@ COMPETITORS = {
     "noisiumed": ["noisiumed"],
     "zfastnoise": ["zfastnoise"],
     "lithium": ["lithium", "scalablelux"],
+    "noisium": ["noisium"],
+    "modernfix": ["modernfix"],
+    "moonrise": ["moonrise-opt"],
 }
 COMPETITOR_JARS = {}
 CONCORDE_MODES = ("subsonic", "supersonic", "supersonic-cut")
@@ -249,7 +252,7 @@ def analyze_compat(mod_slugs, perf_slugs):
     if "zfastnoise" in all_s:
         soft.append("zFastNoise active: Concorde yields noise/router mixins (NoiseGenDoFill, NoiseChunkBand, RandomState, WrapPrelim, BaseHeight); keeps parallel stages active for v8.0 CI testing.")
     if "lithium" in all_s:
-        soft.append("Lithium active: Concorde switches off unchecked palette writes to preserve Lithium section tracking.")
+        soft.append("Lithium active: Concorde rebuilds each section's block counts after writing it, so Lithium's tracking stays correct.")
     if "structure-layout-optimizer" in all_s:
         soft.append("SLO active: Concorde yields JigsawLayoutMixin and StructureTemplateMixin automatically.")
     return hard, soft, auto_add

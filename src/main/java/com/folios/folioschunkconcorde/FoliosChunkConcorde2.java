@@ -695,7 +695,6 @@ public final class FoliosChunkConcorde2 {
             if (F_WG_CONTEXT == null) return "missing:worldGenContext";
             if (ModFlags.HAS_C2ME) return "mod:c2me";
             if (ModFlags.HAS_MOONRISE) return "mod:moonrise";
-            if (ModFlags.HAS_NOISIUM) return "mod:noisium";
             if (ModFlags.HAS_CHUNKOPT) return "mod:chunkopt";
             if (ModFlags.HAS_POLYCORE) return "mod:polycore";
             if (ModFlags.HAS_ZEROSEEK) return "mod:zeroseek";
@@ -752,8 +751,7 @@ public final class FoliosChunkConcorde2 {
         private static boolean canDispatchFresh(ChunkStatus st) {
             ConfigSnapshot cfg = ConcordeConfig.current();
             if (!cfg.enabled || !cfg.parallelStages || F_WG_CONTEXT == null) return false;
-            // Note: zfastnoise intentionally decoupled from HAS_NOISIUM here for CI verification!
-            if (ModFlags.HAS_C2ME || ModFlags.HAS_NOISIUM
+            if (ModFlags.HAS_C2ME
                     || ModFlags.HAS_CHUNKOPT || ModFlags.HAS_POLYCORE
                     || ModFlags.HAS_ZEROSEEK || ModFlags.HAS_MOONRISE
                     || ModFlags.HAS_FASTCHUNKGEN || ModFlags.HAS_SLEEPIUM

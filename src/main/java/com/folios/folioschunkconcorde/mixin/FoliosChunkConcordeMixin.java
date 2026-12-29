@@ -118,6 +118,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import java.io.OutputStream;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
@@ -738,6 +739,73 @@ public final class FoliosChunkConcordeMixin {
         }
     }
 
+    /**
+     * Keeps Concorde's own fill running when a mod replaces the whole async fill
+     * step instead of just the block loop inside it. The higher priority puts this
+     * outside the other mod's wrapper. Without such a mod it only passes through.
+     */
+    @Mixin(value = NoiseBasedChunkGenerator.class, priority = 1500)
+    public abstract static class NoiseFillKeeperMixin {
+        /** Fill replacers checked to be speed-only, so that skipping them changes no terrain. */
+        @Unique private static final String[] concorde$REPLACERS = {
+                "org.codeberg.zenxarch.fastnoise.mixin.perf.noise.NoiseChunkGeneratorMixin",
+        };
+        @Unique private static volatile Boolean concorde$replaced;
+
+        @Shadow @Final protected Holder<NoiseGeneratorSettings> settings;
+        @Shadow protected abstract ChunkAccess doFill(Blender blender, StructureManager structureManager,
+                                                      RandomState random, ChunkAccess chunk,
+                                                      int cellMinY, int cellCountY);
+
+        @WrapMethod(method = "lambda$fillFromNoise$11", require = 0)
+        private ChunkAccess concorde$keepFill(ChunkAccess chunk, int cellCountY, NoiseSettings noise, int minY,
+                                              Blender blender, StructureManager structureManager,
+                                              RandomState random, int cellMinY,
+                                              Operation<ChunkAccess> original) {
+            if (!concorde$takesOver(blender, random)) {
+                return original.call(chunk, cellCountY, noise, minY, blender, structureManager, random, cellMinY);
+            }
+            // What the vanilla fill step does around doFill.
+            int top = chunk.getSectionIndex(cellCountY * noise.getCellHeight() - 1 + minY);
+            int bottom = chunk.getSectionIndex(minY);
+            List<LevelChunkSection> held = new ArrayList<>();
+            for (int i = top; i >= bottom; i--) {
+                LevelChunkSection section = chunk.getSection(i);
+                section.acquire();
+                held.add(section);
+            }
+            try {
+                return doFill(blender, structureManager, random, chunk, cellMinY, cellCountY);
+            } finally {
+                for (LevelChunkSection section : held) section.release();
+            }
+        }
+
+        /** True when a known replacer is present and Concorde's fill will accept this chunk. */
+        @Unique
+        private boolean concorde$takesOver(Blender blender, RandomState random) {
+            Boolean replaced = concorde$replaced;
+            if (replaced == null) {
+                boolean found = false;
+                for (String mixin : concorde$REPLACERS) {
+                    found |= CellAirBounds.merged(NoiseBasedChunkGenerator.class, mixin);
+                }
+                concorde$replaced = replaced = found;
+            }
+            if (!replaced || (Object) this.getClass() != NoiseBasedChunkGenerator.class) return false;
+            ConfigSnapshot cfg = ConcordeConfig.current();
+            if (!cfg.enabled || !cfg.noiseBanding) return false;
+            if (blender != null && blender != Blender.empty()) return false;
+            NoiseGeneratorSettings ngs = settings.value();
+            if (!ngs.defaultBlock().is(Blocks.STONE) || ngs.defaultFluid().hasBlockEntity()
+                    || ngs.noiseSettings().getCellWidth() != 4) return false;
+            RouterProfile profile = FoliosChunkConcorde4.getOrCompile(random);
+            if (profile == null || profile.initialDensityConstantOrLow) return false;
+            ConcordeTelemetry.fillsKept.increment();
+            return true;
+        }
+    }
+
     @Mixin(NoiseBasedChunkGenerator.class)
     public abstract static class NoiseGenDoFillMixin {
         @Shadow @Final protected Holder<NoiseGeneratorSettings> settings;
@@ -823,7 +891,8 @@ public final class FoliosChunkConcordeMixin {
             Arrays.fill(topOcean, initH);
 
             int numSecs = chunk.getSections().length;
-            boolean useDirect = !ModFlags.HAS_LITHIUM;
+            boolean useDirect = true;
+            boolean recount = CellAirBounds.sectionPatched() || ModFlags.HAS_LITHIUM;
             slab.ensureSections(numSecs);
             boolean[] dirty = slab.dirty;
             boolean[] wasEmpty = slab.wasEmpty;
@@ -899,6 +968,7 @@ public final class FoliosChunkConcordeMixin {
                             sacc.concorde$setTickingBlockCount(tickBlk[sy]);
                             sacc.concorde$setTickingFluidCount(tickFld[sy]);
                         }
+                        if (recount) sec.recalcBlockCounts();
                     } else {
                         sec.recalcBlockCounts();
                     }

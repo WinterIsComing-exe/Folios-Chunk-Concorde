@@ -38,6 +38,11 @@ MODS = [m for m in os.environ.get(
 # Radius in blocks around each centre; 64 is a 9x9 chunk patch.
 RADIUS = int(os.environ.get("GATE_RADIUS", "64"))
 SUPER_RUNS = int(os.environ.get("GATE_SUPERSONIC_RUNS", "3"))
+# Other speed mods installed beside Concorde. Each set must still match plain unmodded terrain,
+# with Concorde's own fill still doing the work.
+COMPANIONS = [c for c in os.environ.get(
+    "GATE_COMPANIONS",
+    "zfastnoise+lithium+modernfix;noisiumed+lithium+modernfix;noisium+modernfix").split(";") if c]
 CENTERS = [tuple(int(v) for v in c.split(",")) for c in os.environ.get(
     "GATE_CENTERS", "2000,2000;-15008,-15008;40000,-8000;-6000,23008;100000,100000;"
         "8000,8000;-30000,12000;64000,64000;-90000,-20000;12000,-70000").split(";")]
@@ -105,7 +110,7 @@ def strip_modded_mineshafts(run_dir, pack):
     print(f"[gate] switched off {len(stripped)} mod mineshaft structures", flush=True)
 
 
-def generate(label, mode, mineshafts=False):
+def generate(label, mode, mineshafts=False, extra_jars=()):
     run_dir = os.path.join(parity.WORK_ROOT, f"gate_{label}")
     shutil.rmtree(run_dir, ignore_errors=True)
     os.makedirs(run_dir)
@@ -113,6 +118,8 @@ def generate(label, mode, mineshafts=False):
     for name in ("run.sh", "eula.txt", "server.properties"):
         shutil.copy2(os.path.join(parity.BASE_DIR, name), os.path.join(run_dir, name))
     shutil.copytree(os.path.join(parity.BASE_DIR, "mods"), os.path.join(run_dir, "mods"))
+    for jar in extra_jars:
+        shutil.copy2(os.path.join(bench.JAR_CACHE_DIR, jar), os.path.join(run_dir, "mods", jar))
     write_datapack(run_dir, mineshafts)
     if mode != "vanilla":
         shutil.copy2(bench.CONCORDE_JAR, os.path.join(run_dir, "mods", os.path.basename(bench.CONCORDE_JAR)))
@@ -285,9 +292,20 @@ def main():
     cases = [("vanilla_b", "vanilla"), ("subsonic", "subsonic")]
     # Parallel scheduling differs from run to run, so one clean supersonic run proves little.
     cases += [(f"supersonic_{i + 1}", "supersonic") for i in range(SUPER_RUNS)]
+    extras = {}
+    for companion in COMPANIONS:
+        mode = f"supersonic+{companion}"
+        slugs = bench.companions(mode)
+        with_them, _ = bench.resolve_suite_mods(MODS + slugs, [], auto_add)
+        label = "with_" + companion.replace("+", "_")
+        extras[label] = [v["filename"] for k, v in with_them.items() if k not in resolved]
+        print(f"[gate] {label}: " + ", ".join(sorted(extras[label])), flush=True)
+        cases.append((label, "supersonic"))
     for label, mode in cases:
-        chunks, log = generate(label, mode)
+        chunks, log = generate(label, mode, extra_jars=extras.get(label, ()))
         for line in log.splitlines():
+            if label in extras and ("[Concorde]" in line or "[Concorde cells]" in line):
+                print(f"[gate] {label} {line.rstrip()[-240:]}", flush=True)
             if label == "subsonic" and ("[Concorde proof]" in line or "[Concorde cells]" in line
                                         or "air proof" in line):
                 print(line.rstrip(), flush=True)
@@ -299,6 +317,14 @@ def main():
                "bad palettes": d["corrupt_pal"]}
         wrong = [f"{k}={v}" for k, v in bad.items() if v]
         problems = [] if mode == "vanilla" else log_problems(label, mode, log)
+        if label in extras:
+            skipped = re.findall(r"airCells=(\d+)", log)
+            if not skipped or int(skipped[-1]) == 0:
+                problems.append(f"{label}: Concorde's cell skipping did not run beside these mods")
+            if "zfastnoise" in label:
+                kept = re.findall(r"keptFills=(\d+)", log)
+                if not kept or int(kept[-1]) == 0:
+                    problems.append(f"{label}: zFastNoise's fill replaced Concorde's")
         rows.append(f"| {label} | {d['chunks']} | {d['miss']} | {d['blk_total']} | {d['bio_total']} "
                     f"| {d['hm_chunks']} | {d['struct_chunks']} | {d['be_chunks']} | {d['corrupt_pal']} | {d['tick_chunks']} "
                     f"| {'FAIL' if wrong or problems else 'PASS'} |")

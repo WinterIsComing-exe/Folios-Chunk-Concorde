@@ -152,9 +152,9 @@ public final class FoliosChunkConcorde1 {
             HAS_C2ME = hasAny(list, "c2me", "c2me_base", "c2me_opts_dfc", "c2me_opts_allocs", "c2me_opts_worldgen_general",
                     "c2me_opts_worldgen_vanilla", "c2me_opts_chunkio", "c2me_rewrites_chunk_serializer",
                     "c2me_rewrites_chunk_system", "c2me_rewrites_chunkio", "c2me_threading_worldgen");
-            HAS_NOISIUM = hasAny(list, "noisium", "noisiumforked", "noisiumed", "fastnoise");
+            HAS_NOISIUM = hasAny(list, "noisium", "noisiumforked", "noisiumed");
             HAS_ZFASTNOISE = hasAny(list, "zfastnoise");
-            HAS_NOISE_BOOST = hasAny(list, "noise_boost", "noiseboost", "wgaccel");
+            HAS_NOISE_BOOST = hasAny(list, "noise_boost", "noiseboost", "wgaccel", "fastnoise");
             HAS_LITHIUM = hasAny(list, "lithium", "radium", "canary", "harium");
             HAS_MOONRISE = hasAny(list, "moonrise");
             HAS_TERRABLENDER = hasAny(list, "terrablender");
@@ -224,12 +224,8 @@ public final class FoliosChunkConcorde1 {
                 LOG.info("[Concorde v{}] Tip: standalone ScalableLux removes vanilla lighting bottlenecks on tall modded terrain.",
                         MOD_VERSION);
             }
-            if (ModFlags.HAS_NOISIUM) {
-                LOG.info("[Concorde v{}] Note: Noisium/Noisiumed/FastNoise detected — yielding NoiseGenDoFill, NoiseChunkBand, RandomState, and ChunkMapParallel mixins.",
-                        MOD_VERSION);
-            }
-            if (ModFlags.HAS_ZFASTNOISE) {
-                LOG.info("[Concorde v{}] Note: zFastNoise detected — yielding noise/router mixins; keeping parallel stages active for testing.",
+            if (ModFlags.HAS_NOISIUM || ModFlags.HAS_ZFASTNOISE) {
+                LOG.info("[Concorde v{}] Noisium/zFastNoise detected: Concorde keeps its own noise fill and parallel stages; their other optimisations still apply.",
                         MOD_VERSION);
             }
         }
@@ -665,16 +661,16 @@ public final class FoliosChunkConcorde1 {
                     || mixinClassName.endsWith("$NoiseBasedAquiferDryMixin")
                     || mixinClassName.endsWith("$NoiseChunkVeinMixin")
                     || mixinClassName.endsWith("$BeardifierAccess")
+                    || mixinClassName.endsWith("$NoiseFillKeeperMixin")
                     || mixinClassName.endsWith("$PerlinNoiseFastMixin")
                     || mixinClassName.endsWith("$ImprovedNoiseFastMixin"))
-                    && (ModFlags.HAS_C2ME || ModFlags.HAS_MOONRISE || ModFlags.HAS_NOISIUM
-                    || ModFlags.HAS_ZFASTNOISE || ModFlags.HAS_NOISE_BOOST
+                    && (ModFlags.HAS_C2ME || ModFlags.HAS_MOONRISE || ModFlags.HAS_NOISE_BOOST
                     || ModFlags.HAS_VS2 || ModFlags.HAS_CUBIC)) return false;
 
             if ((mixinClassName.endsWith("$NoiseChunkWrapPrelimMixin")
                     || mixinClassName.endsWith("$NoiseGenBaseHeightMixin"))
                     && (ModFlags.HAS_C2ME || ModFlags.HAS_MOONRISE
-                    || ModFlags.HAS_ZFASTNOISE || ModFlags.HAS_VS2 || ModFlags.HAS_CUBIC)) return false;
+                    || ModFlags.HAS_VS2 || ModFlags.HAS_CUBIC)) return false;
 
             if (mixinClassName.endsWith("$ChunkAccessLightMixin")
                     && (ModFlags.HAS_C2ME || ModFlags.HAS_MOONRISE || ModFlags.HAS_SCALABLELUX)) return false;
@@ -696,7 +692,7 @@ public final class FoliosChunkConcorde1 {
 
             if ((mixinClassName.endsWith("$ChunkMapParallelMixin")
                     || mixinClassName.endsWith("$ChunkMapSaveGuardMixin"))
-                    && (ModFlags.HAS_C2ME || ModFlags.HAS_MOONRISE || ModFlags.HAS_NOISIUM
+                    && (ModFlags.HAS_C2ME || ModFlags.HAS_MOONRISE
                     || ModFlags.HAS_CHUNKOPT || ModFlags.HAS_POLYCORE || ModFlags.HAS_ZEROSEEK
                     || ModFlags.HAS_FASTCHUNKGEN || ModFlags.HAS_SLEEPIUM
                     || ModFlags.HAS_CREATE || ModFlags.HAS_VS2 || ModFlags.HAS_CUBIC)) return false;
@@ -768,6 +764,7 @@ public final class FoliosChunkConcorde1 {
         public static final LongAdder provedCeilingSum = new LongAdder();
         public static final LongAdder airCellsSkipped = new LongAdder();
         public static final LongAdder solidCellsAnswered = new LongAdder();
+        public static final LongAdder fillsKept = new LongAdder();
         public static final LongAdder spireExtends = new LongAdder();
         public static final LongAdder noiseNanos = new LongAdder();
 
@@ -821,6 +818,7 @@ public final class FoliosChunkConcorde1 {
             provedCeilingSum.reset();
             airCellsSkipped.reset();
             solidCellsAnswered.reset();
+            fillsKept.reset();
             spireExtends.reset();
             noiseNanos.reset();
             wrapShortCircuits.reset();
@@ -905,12 +903,12 @@ public final class FoliosChunkConcorde1 {
                     "=== Folio's Chunk Concorde v" + MOD_VERSION + " Stats ===",
                     String.format(Locale.ROOT, "Mode: enabled=%s profile=%s par=%s cps=%.2f (full=%d) freeHeap=%dMB",
                             cfg.enabled, cfg.profile, parState, recentCps(), totalFullChunks.sum(), freeHeapMB()),
-                    String.format(Locale.ROOT, "NOISE: chunks=%d avg=%.2fms | skippedCells=%d solidSec=%d intvOk=%d intvFail=%s avgCeil=%d spireExt=%d airCells=%d solidCells=%d",
+                    String.format(Locale.ROOT, "NOISE: chunks=%d avg=%.2fms | skippedCells=%d solidSec=%d intvOk=%d intvFail=%s avgCeil=%d spireExt=%d airCells=%d solidCells=%d keptFills=%d",
                             noiseChunksBanded.sum(), (noiseNanos.sum() / 1e6) / nc,
                             noiseBandCellsSkipped.sum(), noiseUniformSolid.sum(),
                             noiseIntervalsProved.sum(), FoliosChunkConcorde4.lastIntvFail(),
                             provedCeilingSum.sum() / Math.max(1L, noiseIntervalsProved.sum()), spireExtends.sum(), airCellsSkipped.sum(),
-                            solidCellsAnswered.sum()),
+                            solidCellsAnswered.sum(), fillsKept.sum()),
                     String.format(Locale.ROOT, "DFGRAPH: cseDedup=%d pure=%d compiled=%d fastNoise=%s finalCls=%s wrapSC=%d | baseH=%.1f%%(%d/%d)",
                             FoliosChunkConcorde4.lastDedupedCount(), FoliosChunkConcorde4.lastPureCount(),
                             FoliosChunkConcorde4.lastCompiledCount(), FoliosChunkConcorde4.lastFastNoise(),

@@ -41,6 +41,7 @@
     "FoliosChunkConcordeMixin$RandomStateMixin",
     "FoliosChunkConcordeMixin$NoiseGenBaseHeightMixin",
     "FoliosChunkConcordeMixin$NoiseGenDoFillMixin",
+    "FoliosChunkConcordeMixin$NoiseFillKeeperMixin",
     "FoliosChunkConcordeMixin$SurfaceSystemMixin",
     "FoliosChunkConcordeMixin$SurfaceRulesContextMixin",
     "FoliosChunkConcordeMixin$PlacedFeatureMixin",

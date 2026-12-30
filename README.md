@@ -40,7 +40,7 @@ Full-run chunks per second (`measured_chunks / wall_clock_seconds`), median of 3
 | `mega_structures` | EPYC 9V45 | 28.70 | **54.98** (1.92x) | 38.02 (1.32x) |
 | `terratonic` | Xeon 6975P-C | 25.74 | **49.17** (1.91x) | 33.23 (1.29x) |
 
-**About 1.9x-2x, not a guaranteed 2x.** Four runs of the same skip engine on 2026-12-28 measured `1.98x`-`2.16x`. The only repeat on the same CPU model was 43.86 then and 43.40 now (EPYC 9V74, `terratonic`). The slowest `supersonic` rep against the fastest unmodded rep of the same run was `1.62x`-`1.86x` today. Shorter runs score lower (`1.83x`-`1.85x` at radius 250). Results depend on the CPU, the modpack and [the other mods installed](#running-beside-other-speed-mods). `subsonic`, larger radii and more than 4 vCPUs have not been measured with this build.
+**About 1.9x-2x, not a guaranteed 2x.** Four runs of the same skip engine on 2026-12-28 measured `1.98x`-`2.16x`. The only repeat on the same CPU model was 43.86 then and 43.40 now (EPYC 9V74, `terratonic`). The slowest `supersonic` rep against the fastest unmodded rep of the same run was `1.62x`-`1.86x` today. Shorter runs score lower (`1.83x`-`1.85x` at radius 250). Results depend on the CPU, the modpack and [the other mods installed](#running-beside-other-speed-mods). One radius 2528 run (100,489 chunks, `custom` suite with Terralith and Tectonic, EPYC 7763) finished at 37.61 chunks/s with no errors and at least 3.1 GB of heap free. It had no unmodded run beside it. `subsonic` speed and more than 4 vCPUs have not been measured with this build.
 
 ### Where the speed comes from: skipping cells, exactly
 
@@ -119,13 +119,27 @@ Speed claims by other projects: [C2ME](https://modrinth.com/mod/c2me-fabric), [N
 ### Terrain gate
 `.github/workflows/terrain-gate.yml` runs on every source change (and by default before each manual benchmark). On a fixed seed it generates ten 9x9-chunk patches with unmodded (twice), `subsonic` and `supersonic` (three times), with Terralith, Tectonic, Lithostitched, CTOV, When Dungeons Arise, Repurposed Structures and Dungeons & Taverns. It then repeats `supersonic` beside zFastNoise + Lithium + ModernFix, Noisiumed + Lithium + ModernFix, and Noisium + ModernFix. It fails on any difference in block states, biomes, heightmaps or structure data, a missing chunk, a bad palette, a density-compiler self-test failure, or a parallel step error.
 
-**Not covered**
-- **Decoration features** (trees, ores, vegetation) are removed for the comparison, because two unmodded servers already differ with them on.
+### Decoration check
+`.github/workflows/decoration-check.yml` (run by hand) keeps decoration features on and generates 1,734 chunks per run with the gate's mod list: unmodded four times, `supersonic` three times, plus two controls. It failed nothing on 2026-12-30: no new log errors, no missing chunks, and no block type's total outside unmodded variation (279 types).
+
+Positions differ more than between unmodded runs, because decoration depends on the order chunks are decorated in. Counted on positions where three unmodded runs agree:
+
+| Run | Positions changed |
+|---|---:|
+| Unmodded | 78,016 |
+| `subsonic` | 87,108 |
+| `supersonic` (three runs) | 139,690 - 153,403 |
+| Unmodded, chunks requested in another order | 254,150 |
+
+So `supersonic` does not reproduce unmodded decoration position for position, but stays well inside what changing the generation order does. The most common swaps are the same kinds as in the reordered run (which of two overlapping blobs was placed first).
+
+**Not covered by the gate**
+- **Decoration features** (trees, ores, vegetation) are removed for the comparison, because two unmodded servers already differ with them on. The decoration check above covers totals and errors, not exact positions.
 - **Mineshafts**, vanilla and modded, are removed from the strict cases. A spider corridor remembers whether it has placed its spawner, which changes the random numbers later chunks draw, so the result depends on which chunk is decorated first. Unmodded has the same dependence; Repurposed Structures' ocean mineshafts differed between two unmodded runs. The gate reports the vanilla case without failing. Use `subsonic` if you need it to match.
 - **Scheduled block ticks** are reported but not judged: they differ between unmodded runs too.
 - Only the Overworld, on one seed. No save/reload test.
 - Modpacks other than the one above. Test yours before trusting it with a world you care about.
-- Features from other mods that keep static mutable state could misbehave under parallel `FEATURES`; that cannot be checked from here.
+- Features from other mods that keep static mutable state could misbehave under parallel `FEATURES`. The decoration check exercises only the mods listed above, and a rare race could escape it.
 
 ### New in 1.1.0 (2026-12-29)
 - Concorde keeps its own noise fill and parallel stages beside zFastNoise, Noisium and Noisiumed. Before, pairing them was slower than Concorde alone.

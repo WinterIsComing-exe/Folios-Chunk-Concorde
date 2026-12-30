@@ -190,6 +190,52 @@ def has_budget(min_sec=180):
     return time_left() > min_sec
 
 
+STALL_DUMP_SEC = float(os.environ.get("CONCORDE_STALL_DUMP_SEC", "4"))
+STABILITY_WINDOW_SEC = 30.0
+
+
+def summarise_stacks(jstack_text):
+    """The server thread's top frames, and what the other busy threads are doing."""
+    server, others = [], {}
+    for block in (jstack_text or "").split("\n\n"):
+        head = re.match(r'"([^"]+)"', block.strip())
+        if not head:
+            continue
+        frames = [l.strip()[3:] for l in block.splitlines() if l.strip().startswith("at ")]
+        if head.group(1) == "Server thread":
+            server = frames[:14]
+        elif frames and re.match(r"(Worker-|IO-Worker|C2ME|concorde|Concorde)", head.group(1)):
+            key = (re.sub(r"\d+", "#", head.group(1)), " <- ".join(f.split("(")[0] for f in frames[:3]))
+            others[key] = others.get(key, 0) + 1
+    out = ["    server thread:"] + [f"      {f}" for f in server]
+    out += [f"    {n}x {name}: {top}" for (name, top), n in sorted(others.items(), key=lambda kv: -kv[1])[:10]]
+    return "\n".join(out)
+
+
+def report_stability(label, timeline, stacks):
+    """Throughput per 30s window and every pause over STALL_DUMP_SEC, so a slow patch can be located."""
+    if len(timeline) < 2:
+        return
+    windows, start_t, start_v = [], timeline[0][0], timeline[0][1]
+    for t, v in timeline[1:]:
+        if t - start_t >= STABILITY_WINDOW_SEC:
+            windows.append((v - start_v) / (t - start_t))
+            start_t, start_v = t, v
+    if windows:
+        ordered = sorted(windows)
+        print(f"  STABILITY [{label}] {len(windows)} windows of {STABILITY_WINDOW_SEC:.0f}s: "
+              f"lowest={ordered[0]:.1f} p10={ordered[len(ordered) // 10]:.1f} median={ordered[len(ordered) // 2]:.1f} "
+              f"highest={ordered[-1]:.1f} chunks/s", flush=True)
+        print(f"  STABILITY [{label}] in order: " + " ".join(f"{w:.0f}" for w in windows), flush=True)
+    pauses = [(t1, v0, t1 - t0) for (t0, v0), (t1, _) in zip(timeline, timeline[1:]) if t1 - t0 > STALL_DUMP_SEC]
+    print(f"  STABILITY [{label}] pauses over {STALL_DUMP_SEC:.0f}s: {len(pauses)}, "
+          f"{sum(p[2] for p in pauses):.0f}s in total", flush=True)
+    for end, done, length in sorted(pauses, key=lambda p: -p[2])[:8]:
+        print(f"  STABILITY [{label}]   {length:.1f}s ending at {end:.0f}s, after {done} chunks", flush=True)
+    for at, done, text in stacks:
+        print(f"  STABILITY [{label}] threads during a pause at {at:.0f}s ({done} chunks):\n{text}", flush=True)
+
+
 def measured_timeout(radius, is_soak):
     """Seconds to allow one measured pregen. Large radii get time for 8 chunks/s, within the job's budget."""
     chunks = (2 * ((radius + 15) // 16) + 1) ** 2
@@ -719,13 +765,14 @@ class ServerSession:
         self.p.stdin.write(cmd + "\n")
         self.p.stdin.flush()
 
-    def wait_for(self, needle, timeout=150, track_chunky=False, sample_cb=None):
+    def wait_for(self, needle, timeout=150, track_chunky=False, sample_cb=None, expected_total=0):
         lines = []
         t0 = time.monotonic()
         last_prog_ts = t0
         last_prog_val = None
         max_gap_s = 0.0
         stall_dumped = False
+        timeline, stacks, dumped_for = [], [], None
         next_sample = t0 + 60.0
         nl = needle.lower()
         while True:
@@ -773,6 +820,11 @@ class ServerSession:
                             max_gap_s = gap
                         last_prog_ts = ts
                         last_prog_val = val
+                        timeline.append((ts - t0, val))
+                    elif (ts - last_prog_ts > STALL_DUMP_SEC and dumped_for != last_prog_val
+                          and len(stacks) < 4 and val < 0.99 * expected_total):
+                        dumped_for = last_prog_val
+                        stacks.append((ts - t0, val, summarise_stacks(self._capture_jstack())))
             if sample_cb and ts >= next_sample:
                 next_sample = ts + 60.0
                 sample_cb()
@@ -781,6 +833,8 @@ class ServerSession:
                     gap = ts - last_prog_ts
                     if gap > max_gap_s:
                         max_gap_s = gap
+                if track_chunky:
+                    report_stability(self.label, timeline, stacks)
                 return lines, ts - t0, max_gap_s
 
     def dump(self, cmd, tag):
@@ -796,7 +850,8 @@ class ServerSession:
         self.send(f"chunky center {cx} {cz}")
         self.send(f"chunky radius {radius}")
         self.send("chunky start")
-        lines, dt, max_gap_s = self.wait_for("task finished", timeout=timeout, track_chunky=True, sample_cb=sample_cb)
+        lines, dt, max_gap_s = self.wait_for("task finished", timeout=timeout, track_chunky=True, sample_cb=sample_cb,
+                                             expected_total=(2 * ((radius + 15) // 16) + 1) ** 2)
         joined = "".join(lines)
         matches = re.findall(r"Processed:\s*(\d+)", joined)
         if not matches:

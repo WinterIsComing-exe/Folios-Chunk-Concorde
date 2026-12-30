@@ -16,7 +16,9 @@ import shutil
 import statistics
 import subprocess
 import sys
+import time
 import urllib.request
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -72,6 +74,30 @@ def setup():
         f.write(SERVER_PROPERTIES)
 
 
+def compression_table(run_dir, sample=1500):
+    """Recompress the chunks a run saved at each zlib level: size on disk (4 KiB sectors) and time."""
+    raw = []
+    for path in sorted(glob.glob(f"{run_dir}/world/region/*.mca")):
+        with open(path, "rb") as f:
+            data = f.read()
+        for slot in range(1024):
+            entry = int.from_bytes(data[slot * 4:slot * 4 + 4], "big")
+            start = (entry >> 8) * 4096
+            if not start or len(raw) >= sample:
+                continue
+            length = int.from_bytes(data[start:start + 4], "big")
+            if data[start + 4] == 2:
+                raw.append(zlib.decompress(data[start + 5:start + 4 + length]))
+    rows = []
+    for level in (1, 2, 3, 4, 5, 6):
+        t0 = time.process_time()
+        sizes = [len(zlib.compress(chunk, level)) for chunk in raw]
+        ms = (time.process_time() - t0) * 1000.0 / max(1, len(raw))
+        rows.append((level, sum(sizes) / 1024.0 / max(1, len(raw)),
+                     sum((n + 5 + 4095) // 4096 * 4 for n in sizes) / max(1, len(raw)), ms))
+    return len(raw), sum(map(len, raw)) / 1024.0 / max(1, len(raw)), rows
+
+
 def serial_split(jfr_path):
     """Share of the worker threads' samples that ran inside each one-at-a-time mailbox."""
     out = subprocess.run(["java", os.path.join(HERE, "JfrStacks.java"), jfr_path],
@@ -124,10 +150,11 @@ def main():
     _, _, auto_add = bench.analyze_compat(mods, [])
     resolved, _ = bench.resolve_suite_mods(mods, [], auto_add)
 
-    def run(mode, cpus, rep, jfr=False):
+    def run(mode, cpus, rep, jfr=False, inspect=None):
         pin = ",".join(str(c) for c in order[:cpus])
         return bench.run_one("scaling", resolved, bench.GC_LIST[0], rep, mode, radius=radius,
-                             tag_suffix=f"_c{cpus}" + ("_jfr" if jfr else ""), use_jfr=jfr, cpus=pin)
+                             tag_suffix=f"_c{cpus}" + ("_jfr" if jfr else ""), use_jfr=jfr, cpus=pin,
+                             inspect=inspect)
 
     cps, cores_used, work = {}, {}, {}
     for rep in range(reps):
@@ -140,7 +167,12 @@ def main():
 
     # Profile on one CPU per physical core, so CPU time is not inflated by two threads sharing a core.
     base = physical if physical in counts else max(counts)
-    serial = {mode: serial_resources(run(mode, base, 0, jfr=True)) for mode in MODES}
+    serial, compression = {}, None
+    for mode in MODES:
+        profiled = run(mode, base, 0, jfr=True, inspect=compression_table if mode == "supersonic" else None)
+        print(f"\n##### JFR {mode} #####\n{profiled['jfr_summary']}\n##### END JFR #####", flush=True)
+        serial[mode] = serial_resources(profiled)
+        compression = profiled["inspected"] or compression
 
     med = {k: statistics.median(v) for k, v in cps.items()}
     out = ["# Core scaling", "",
@@ -194,6 +226,14 @@ def main():
             v, c = row["vanilla"], row["supersonic"]
             out.append(f"| {p} | {v[0]:.0f} to {v[1]:.0f} | {c[0]:.0f} to {c[1]:.0f} | "
                        f"{c[0] / now:.1f}x to {c[1] / now:.1f}x |")
+
+    if compression:
+        chunks, raw_kb, rows = compression
+        out += ["", "## Save compression", "",
+                f"{chunks} saved chunks ({raw_kb:.0f} KiB each before compression), recompressed at each zlib level. "
+                "Region files store whole 4 KiB sectors.", "",
+                "| level | compressed KiB | KiB on disk | CPU ms per chunk |", "|---:|---:|---:|---:|"]
+        out += [f"| {lvl} | {kb:.2f} | {disk:.2f} | {ms:.3f} |" for lvl, kb, disk, ms in rows]
 
     text = "\n".join(out) + "\n"
     print("\n" + text, flush=True)

@@ -1017,7 +1017,7 @@ def thread_cpu_by_group(before, after):
 
 def run_one(suite_name, resolved_mods, gc_mode, rep, mode, radius=RADIUS, mwc=MAX_WORKING,
             stage_profiler=False, prop_overrides=None, tag_suffix="", use_jfr=False, is_soak=False,
-            cpus=None):
+            cpus=None, inspect=None):
     label = f"{suite_name}_{gc_mode}_r{rep}_{mode}{tag_suffix}"
     run_dir = os.path.join(WORK_ROOT, label)
     log_path = os.path.join(OUT_DIR, f"{label}.log")
@@ -1088,6 +1088,7 @@ def run_one(suite_name, resolved_mods, gc_mode, rep, mode, radius=RADIUS, mwc=MA
         if is_concorde(mode):
             post_flush_stats = sess.dump("concorde stats", "__PF_STATS_END__")
         sess.stop()
+        inspected = inspect(run_dir) if inspect else None
 
         tot_bytes = world_bytes(run_dir)
         gen_bytes = max(0, tot_bytes - spawn_bytes)
@@ -1134,6 +1135,7 @@ def run_one(suite_name, resolved_mods, gc_mode, rep, mode, radius=RADIUS, mwc=MA
             "thread_cpu": thread_cpu,
             "cores_used": cores_used,
             "jfr_path": jfr_path if use_jfr else None,
+            "inspected": inspected,
         }
     except Exception:
         capture_forensics(label, run_dir, log_path)

@@ -701,13 +701,13 @@ def diagnose_failure(log_text, jstack_text):
 
 
 class ServerSession:
-    def __init__(self, cwd, log_path, label=""):
+    def __init__(self, cwd, log_path, label="", cpus=None):
         self.cwd = cwd
         self.label = label
         self.log_path = log_path
         self.log_f = open(log_path, "w", buffering=1)
         self.p = subprocess.Popen(
-            ["bash", "run.sh", "nogui"],
+            (["taskset", "-c", cpus] if cpus else []) + ["bash", "run.sh", "nogui"],
             cwd=cwd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -775,12 +775,18 @@ class ServerSession:
         timeline, stacks, dumped_for = [], [], None
         next_sample = t0 + 60.0
         nl = needle.lower()
+
+        def pause_due(now):
+            return (last_prog_val is not None and now - last_prog_ts > STALL_DUMP_SEC
+                    and dumped_for != last_prog_val and len(stacks) < 4
+                    and last_prog_val < 0.99 * expected_total)
+
         while True:
             rem = timeout - (time.monotonic() - t0)
             if rem <= 0:
                 self._dump_and_kill(lines)
                 raise TimeoutError(f"Timeout waiting for '{needle}' after {timeout}s\n--- TAIL ---\n{''.join(lines[-80:])}")
-            poll_wait = min(rem, 5.0 if (track_chunky or sample_cb) else rem)
+            poll_wait = min(rem, 1.0 if track_chunky else 5.0 if sample_cb else rem)
             try:
                 ts, ln = self.q.get(timeout=poll_wait)
             except queue.Empty:
@@ -789,6 +795,9 @@ class ServerSession:
                     gap = now - last_prog_ts
                     if gap > max_gap_s:
                         max_gap_s = gap
+                    if pause_due(now):
+                        dumped_for = last_prog_val
+                        stacks.append((now - t0, last_prog_val, summarise_stacks(self._capture_jstack())))
                     if gap > 30.0 and not stall_dumped:
                         stall_dumped = True
                         js = self._capture_jstack()
@@ -821,8 +830,7 @@ class ServerSession:
                         last_prog_ts = ts
                         last_prog_val = val
                         timeline.append((ts - t0, val))
-                    elif (ts - last_prog_ts > STALL_DUMP_SEC and dumped_for != last_prog_val
-                          and len(stacks) < 4 and val < 0.99 * expected_total):
+                    elif pause_due(ts):
                         dumped_for = last_prog_val
                         stacks.append((ts - t0, val, summarise_stacks(self._capture_jstack())))
             if sample_cb and ts >= next_sample:
@@ -975,8 +983,41 @@ def proc_cpu_seconds(pid):
         return 0.0
 
 
+def thread_cpu_times(pid):
+    """CPU seconds of every live thread, keyed by thread id, with the thread's name."""
+    out = {}
+    hz = os.sysconf("SC_CLK_TCK")
+    for stat in glob.glob(f"/proc/{pid}/task/*/stat"):
+        try:
+            with open(stat) as f:
+                head, tail = f.read().rsplit(")", 1)
+            fields = tail.split()
+            out[stat.split("/")[4]] = (head.split("(", 1)[1], (int(fields[11]) + int(fields[12])) / hz)
+        except (OSError, IndexError, ValueError):
+            pass
+    return out
+
+
+def thread_group(name):
+    """Thread names are cut to 15 characters by Linux."""
+    for prefix, group in (("Server thread", "server"), ("Worker-", "workers"), ("Concorde-", "concorde"),
+                          ("IO-Worker", "io"), ("GC ", "gc"), ("G1 ", "gc"), ("C1 ", "jit"), ("C2 ", "jit")):
+        if name.startswith(prefix):
+            return group
+    return "other"
+
+
+def thread_cpu_by_group(before, after):
+    groups = {}
+    for tid, (name, secs) in after.items():
+        used = secs - before.get(tid, (name, 0.0))[1]
+        groups[thread_group(name)] = groups.get(thread_group(name), 0.0) + max(0.0, used)
+    return groups
+
+
 def run_one(suite_name, resolved_mods, gc_mode, rep, mode, radius=RADIUS, mwc=MAX_WORKING,
-            stage_profiler=False, prop_overrides=None, tag_suffix="", use_jfr=False, is_soak=False):
+            stage_profiler=False, prop_overrides=None, tag_suffix="", use_jfr=False, is_soak=False,
+            cpus=None):
     label = f"{suite_name}_{gc_mode}_r{rep}_{mode}{tag_suffix}"
     run_dir = os.path.join(WORK_ROOT, label)
     log_path = os.path.join(OUT_DIR, f"{label}.log")
@@ -984,7 +1025,7 @@ def run_one(suite_name, resolved_mods, gc_mode, rep, mode, radius=RADIUS, mwc=MA
     print(f"\n=== [{label}] r={radius} gc={gc_mode} mwc={mwc} left={time_left()/60:.1f}m ===", flush=True)
     prepare_run_dir(run_dir, resolved_mods, mode, gc_mode, gc_log_path, mwc, stage_profiler, prop_overrides)
 
-    sess = ServerSession(run_dir, log_path, label)
+    sess = ServerSession(run_dir, log_path, label, cpus)
     soak_samples = []
     jfr_summary = ""
     try:
@@ -1004,6 +1045,9 @@ def run_one(suite_name, resolved_mods, gc_mode, rep, mode, radius=RADIUS, mwc=MA
         java_pid = sess.get_java_pid()
         jfr_path = os.path.join(OUT_DIR, f"{label}.jfr")
         if use_jfr:
+            # Deep feature stacks would otherwise lose the bottom frames that say which mailbox ran them.
+            subprocess.run(["jcmd", str(java_pid), "JFR.configure", "stackdepth=256"],
+                           capture_output=True, text=True, timeout=15)
             subprocess.run(["jcmd", str(java_pid), "JFR.start", "name=concorde", "settings=profile"],
                            capture_output=True, text=True, timeout=15)
 
@@ -1015,11 +1059,13 @@ def run_one(suite_name, resolved_mods, gc_mode, rep, mode, radius=RADIUS, mwc=MA
 
         t_meas_0 = time.time()
         cpu_0 = proc_cpu_seconds(java_pid)
+        threads_0 = thread_cpu_times(java_pid)
         n, dt, cps, inst, max_gap_s = sess.run_chunky(
             CENTER_X, CENTER_Z, radius, timeout=measured_timeout(radius, is_soak),
             sample_cb=(soak_cb if is_soak else None))
         t_meas_1 = time.time()
         cores_used = max(0.0, proc_cpu_seconds(java_pid) - cpu_0) / max(0.001, t_meas_1 - t_meas_0)
+        thread_cpu = thread_cpu_by_group(threads_0, thread_cpu_times(java_pid))
 
         if use_jfr:
             subprocess.run(["jcmd", str(java_pid), "JFR.dump", "name=concorde", f"filename={jfr_path}"],
@@ -1085,6 +1131,9 @@ def run_one(suite_name, resolved_mods, gc_mode, rep, mode, radius=RADIUS, mwc=MA
             "stages": stages,
             "jfr_summary": jfr_summary,
             "soak_sample_count": len(soak_samples),
+            "thread_cpu": thread_cpu,
+            "cores_used": cores_used,
+            "jfr_path": jfr_path if use_jfr else None,
         }
     except Exception:
         capture_forensics(label, run_dir, log_path)

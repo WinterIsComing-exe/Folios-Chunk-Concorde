@@ -1,0 +1,46 @@
+name: Core Scaling
+
+on:
+  workflow_dispatch:
+    inputs:
+      reps:
+        description: "Runs per setting"
+        type: string
+        default: "2"
+      radius:
+        description: "Pregen radius in blocks"
+        type: string
+        default: "400"
+  push:
+    paths:
+      - ".github/scaling.py"
+      - ".github/workflows/scaling.yml"
+
+jobs:
+  scaling:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          java-version: "21"
+          distribution: "temurin"
+      - uses: gradle/actions/setup-gradle@v5
+      - uses: actions/cache@v5
+        with:
+          path: /tmp/mc-cache
+          key: mc-1.21.1-nf-21.1.268-worldgen-lab-v4
+      - name: Measure core scaling
+        env:
+          SCALING_REPS: ${{ inputs.reps }}
+          SCALING_RADIUS: ${{ inputs.radius }}
+        run: |
+          lscpu | grep -E "Model name|^CPU\(s\)|Thread\(s\) per core|Core\(s\) per socket"
+          SCALING_REPS="${SCALING_REPS:-2}" SCALING_RADIUS="${SCALING_RADIUS:-400}" python3 -B .github/scaling.py
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: concorde-scaling
+          path: /tmp/bench-out/
+          if-no-files-found: warn

@@ -76,6 +76,7 @@ COMPETITORS = {
     "noisium": ["noisium"],
     "modernfix": ["modernfix"],
     "moonrise": ["moonrise-opt"],
+    "create": ["create"],
 }
 COMPETITOR_JARS = {}
 CONCORDE_MODES = ("subsonic", "supersonic", "supersonic-cut")

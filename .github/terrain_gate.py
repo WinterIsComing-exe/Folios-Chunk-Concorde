@@ -43,6 +43,9 @@ SUPER_RUNS = int(os.environ.get("GATE_SUPERSONIC_RUNS", "3"))
 # "none" skips the companion cases.
 COMPANIONS = [c for c in (os.environ.get("GATE_COMPANIONS") or
     "zfastnoise+lithium+modernfix;noisiumed+lithium+modernfix;noisium+modernfix").split(";") if c and c != "none"]
+# Stop-and-resume case: how many times the server is stopped (0 skips it), and the area used.
+RESTARTS = int(os.environ.get("GATE_RESTARTS") or "2")
+RESTART_RADIUS = int(os.environ.get("GATE_RESTART_RADIUS") or "384")
 CENTERS = [tuple(int(v) for v in c.split(",")) for c in os.environ.get(
     "GATE_CENTERS", "2000,2000;-15008,-15008;40000,-8000;-6000,23008;100000,100000;"
         "8000,8000;-30000,12000;64000,64000;-90000,-20000;12000,-70000").split(";")]
@@ -111,7 +114,10 @@ def strip_modded_mineshafts(run_dir, pack):
     print(f"[gate] switched off {len(stripped)} mod mineshaft structures", flush=True)
 
 
-def generate(label, mode, mineshafts=False, extra_jars=(), features=False, pattern="region"):
+def generate(label, mode, mineshafts=False, extra_jars=(), features=False, pattern="region",
+             centers=CENTERS, radius=RADIUS, restarts=0):
+    """Pregenerate every centre and read the chunks back. With restarts, the server is stopped that
+    many times partway through (one centre only) and Chunky resumes the task after each boot."""
     run_dir = os.path.join(parity.WORK_ROOT, f"gate_{label}")
     shutil.rmtree(run_dir, ignore_errors=True)
     os.makedirs(run_dir)
@@ -132,11 +138,32 @@ def generate(label, mode, mineshafts=False, extra_jars=(), features=False, patte
         f.write("-Xms2G\n-Xmx6G\n-XX:+UseG1GC\n")
 
     lines = []
-    p = subprocess.Popen(["bash", "run.sh", "nogui"], cwd=run_dir, stdin=subprocess.PIPE,
-                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                         bufsize=1, start_new_session=True)
-    q = queue.Queue()
-    threading.Thread(target=lambda: ([q.put(l) for l in p.stdout], q.put(None)), daemon=True).start()
+    p = q = None
+
+    def boot():
+        nonlocal p, q
+        p = subprocess.Popen(["bash", "run.sh", "nogui"], cwd=run_dir, stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                             bufsize=1, start_new_session=True)
+        q = queue.Queue()
+        out, into = p.stdout, q
+        threading.Thread(target=lambda: ([into.put(l) for l in out], into.put(None)), daemon=True).start()
+        wait_for("Done (")
+        for command in ("tick freeze", "gamerule randomTickSpeed 0", "gamerule doFireTick false",
+                        "gamerule doMobSpawning false", "gamerule spawnChunkRadius 0"):
+            send(command)
+
+    def shut_down():
+        send("stop")
+        p.wait(timeout=90)
+        while True:
+            try:
+                line = q.get(timeout=5)
+            except queue.Empty:
+                break
+            if line is None:
+                break
+            lines.append(line)
 
     def send(command):
         p.stdin.write(command + "\n")
@@ -161,39 +188,46 @@ def generate(label, mode, mineshafts=False, extra_jars=(), features=False, patte
             if needle.lower() in line.lower():
                 return
 
+    half = (radius + 15) // 16
+    total = (2 * half + 1) ** 2
+    stopped_at = []
+
+    def wait_for_progress(chunks):
+        while True:
+            wait_for("Processed:")
+            if "task finished" in lines[-1].lower():
+                raise RuntimeError(f"gate[{label}] finished before it could be stopped")
+            found = re.search(r"Processed:\s*(\d+)", lines[-1])
+            if found and int(found.group(1)) >= chunks:
+                return int(found.group(1))
+
     try:
         print(f"[gate] {label} ({mode})", flush=True)
-        wait_for("Done (")
-        for command in ("tick freeze", "gamerule randomTickSpeed 0", "gamerule doFireTick false",
-                        "gamerule doMobSpawning false", "gamerule spawnChunkRadius 0"):
-            send(command)
-        for cx, cz in CENTERS:
+        boot()
+        for cx, cz in centers:
             for command in ("chunky world minecraft:overworld", f"chunky pattern {pattern}",
                             "chunky shape square", f"chunky center {cx} {cz}",
-                            f"chunky radius {RADIUS}", "chunky start"):
+                            f"chunky radius {radius}", "chunky start"):
                 send(command)
+            for i in range(restarts):
+                stopped_at.append(wait_for_progress(total * (i + 1) // (restarts + 1)))
+                shut_down()
+                boot()
+                send("chunky continue")
             wait_for("task finished")
+        if restarts:
+            print(f"[gate] {label}: stopped and resumed after {stopped_at} of {total} chunks", flush=True)
         if mode != "vanilla":
             send("concorde stats")
             send("say GATE_STATS_END")
             wait_for("GATE_STATS_END", 60)
         send("save-all flush")
         wait_for("Saved the game", 180)
-        send("stop")
-        p.wait(timeout=60)
-        while True:
-            try:
-                line = q.get(timeout=5)
-            except queue.Empty:
-                break
-            if line is None:
-                break
-            lines.append(line)
+        shut_down()
 
         region = os.path.join(run_dir, "world", "region")
-        half = (RADIUS + 15) // 16
         chunks = {}
-        for cx, cz in CENTERS:
+        for cx, cz in centers:
             got, _, _ = parity.read_mca_folder(region, cx >> 4, cz >> 4, half, "region")
             chunks.update(got)
         return chunks, "".join(lines)
@@ -371,6 +405,26 @@ def main():
     note += ["", f"Optional height shortcut, unsafeHeightShortcut=true (not judged): {d['blk_total']} block states "
              f"and {d['hm_chunks']} chunks' heightmaps differ from unmodded."]
     note += [f"- {line}" for line in describe_diffs(reference, cut)]
+
+    if RESTARTS:
+        big = {"centers": CENTERS[:1], "radius": RESTART_RADIUS}
+        whole, _ = generate("vanilla_whole", "vanilla", **big)
+        resumed, resumed_log = generate("supersonic_restarted", "supersonic", restarts=RESTARTS, **big)
+        d, wrong = differences(whole, resumed)
+        problems = log_problems("supersonic_restarted", "supersonic", resumed_log)
+        for needle in ("Worker shutdown timeout", "Exception stopping the server"):
+            if needle.lower() in resumed_log.lower():
+                problems.append(f"supersonic_restarted: log contains '{needle}'")
+        expected_whole = (2 * ((RESTART_RADIUS + 15) // 16) + 1) ** 2
+        if len(whole) < expected_whole:
+            problems.append(f"restart reference has {len(whole)} full chunks, expected {expected_whole}")
+        rows.append(f"| stopped {RESTARTS} times and resumed | {d['chunks']} | {d['miss']} | {d['blk_total']} | {d['bio_total']} "
+                    f"| {d['hm_chunks']} | {d['struct_chunks']} | {d['be_chunks']} | {d['corrupt_pal']} | {d['tick_chunks']} "
+                    f"| {'FAIL' if wrong or problems else 'PASS'} |")
+        if wrong:
+            failures.append(f"supersonic_restarted: {', '.join(wrong)}; first: {d['first']}")
+            failures.extend(f"supersonic_restarted: {line}" for line in describe_diffs(whole, resumed))
+        failures.extend(problems)
 
     if note_own:
         note += ["", "Other mods' own differences:"] + note_own

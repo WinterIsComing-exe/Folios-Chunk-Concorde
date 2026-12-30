@@ -34,7 +34,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 MODS = [m for m in os.environ.get(
     "GATE_MODS",
     "terralith,tectonic,lithostitched,ct-overhaul-village,when-dungeons-arise,"
-    "repurposed-structures-forge,dungeons-and-taverns").split(",") if m]
+    "repurposed-structures-forge,dungeons-and-taverns,create").split(",") if m]
 # Radius in blocks around each centre; 64 is a 9x9 chunk patch.
 RADIUS = int(os.environ.get("GATE_RADIUS", "64"))
 SUPER_RUNS = int(os.environ.get("GATE_SUPERSONIC_RUNS", "3"))

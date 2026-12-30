@@ -701,7 +701,6 @@ public final class FoliosChunkConcorde2 {
             if (ModFlags.HAS_ZEROSEEK) return "mod:zeroseek";
             if (ModFlags.HAS_FASTCHUNKGEN) return "mod:fastchunkgen";
             if (ModFlags.HAS_SLEEPIUM) return "mod:sleepium";
-            if (ModFlags.HAS_CREATE) return "mod:create";
             if (ModFlags.HAS_VS2) return "mod:vs2";
             if (ModFlags.HAS_CUBIC) return "mod:cubic";
             if (Runtime.getRuntime().availableProcessors() <= 1 || FoliosChunkConcorde1.maxHeapMB() < 2500L) {
@@ -756,7 +755,7 @@ public final class FoliosChunkConcorde2 {
                     || ModFlags.HAS_CHUNKOPT || ModFlags.HAS_POLYCORE
                     || ModFlags.HAS_ZEROSEEK || ModFlags.HAS_MOONRISE
                     || ModFlags.HAS_FASTCHUNKGEN || ModFlags.HAS_SLEEPIUM
-                    || ModFlags.HAS_CREATE || ModFlags.HAS_VS2
+                    || ModFlags.HAS_VS2
                     || ModFlags.HAS_CUBIC || ModFlags.HAS_FASTNOISE) return false;
             return !LATCHED_OFF.contains(st);
         }

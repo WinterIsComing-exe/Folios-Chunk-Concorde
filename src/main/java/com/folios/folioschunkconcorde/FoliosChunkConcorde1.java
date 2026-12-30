@@ -698,7 +698,7 @@ public final class FoliosChunkConcorde1 {
                     && (ModFlags.HAS_C2ME || ModFlags.HAS_MOONRISE || ModFlags.HAS_FASTNOISE
                     || ModFlags.HAS_CHUNKOPT || ModFlags.HAS_POLYCORE || ModFlags.HAS_ZEROSEEK
                     || ModFlags.HAS_FASTCHUNKGEN || ModFlags.HAS_SLEEPIUM
-                    || ModFlags.HAS_CREATE || ModFlags.HAS_VS2 || ModFlags.HAS_CUBIC)) return false;
+                    || ModFlags.HAS_VS2 || ModFlags.HAS_CUBIC)) return false;
 
             // These mods run features on their own threads; the placement lock would make them take turns.
             if (mixinClassName.endsWith("$StructurePlaceSerialMixin")

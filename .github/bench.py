@@ -981,7 +981,9 @@ def summarize_jfr(jfr_path, label):
         cells = ln.split("\t")
         if len(cells) < 3:
             continue
-        chain = " <- ".join(clean(f)[1] for f in cells[2:7])
+        # Past the first frame, library plumbing is skipped so the caller that matters is shown.
+        frames = cells[2:3] + [f for f in cells[3:] if not f.startswith(("com.google.common.", "java."))]
+        chain = " <- ".join(clean(f)[1] for f in frames[:6])
         key = f"{cells[0].split('.')[-1]} at {chain}"
         sites[key] = sites.get(key, 0.0) + float(cells[1])
     parts.append("Top Allocation Sites (MB):\n" + "\n".join(f"  {b/1048576:6.1f}MB  {k}" for k, b in sorted(sites.items(), key=lambda x: -x[1])[:25]))

@@ -115,9 +115,12 @@ def strip_modded_mineshafts(run_dir, pack):
 
 
 def generate(label, mode, mineshafts=False, extra_jars=(), features=False, pattern="region",
-             centers=CENTERS, radius=RADIUS, restarts=0):
+             centers=CENTERS, radius=RADIUS, restarts=0, freeze=True):
     """Pregenerate every centre and read the chunks back. With restarts, the server is stopped that
-    many times partway through (one centre only) and Chunky resumes the task after each boot."""
+    many times partway through (one centre only) and Chunky resumes the task after each boot.
+
+    A frozen game never expires the tickets chunk loading leaves behind, so chunks only unload once
+    generation is over. freeze=False unloads them while it is still running, as a real pregen does."""
     run_dir = os.path.join(parity.WORK_ROOT, f"gate_{label}")
     shutil.rmtree(run_dir, ignore_errors=True)
     os.makedirs(run_dir)
@@ -149,7 +152,7 @@ def generate(label, mode, mineshafts=False, extra_jars=(), features=False, patte
         out, into = p.stdout, q
         threading.Thread(target=lambda: ([into.put(l) for l in out], into.put(None)), daemon=True).start()
         wait_for("Done (")
-        for command in ("tick freeze", "gamerule randomTickSpeed 0", "gamerule doFireTick false",
+        for command in (*(("tick freeze",) if freeze else ()), "gamerule randomTickSpeed 0", "gamerule doFireTick false",
                         "gamerule doMobSpawning false", "gamerule spawnChunkRadius 0"):
             send(command)
 
@@ -211,6 +214,9 @@ def generate(label, mode, mineshafts=False, extra_jars=(), features=False, patte
                 send(command)
             for i in range(restarts):
                 stopped_at.append(wait_for_progress(total * (i + 1) // (restarts + 1)))
+                # A flushing save in the middle of generation must leave nothing behind.
+                send("save-all flush")
+                wait_for("Saved the game", 180)
                 shut_down()
                 boot()
                 send("chunky continue")
@@ -311,9 +317,9 @@ def log_problems(label, mode, log):
         steps = re.findall(r"parSteps=(\d+)", log)
         if not steps or int(steps[-1]) == 0:
             problems.append(f"{label}: no parallel steps ran, so supersonic was not exercised")
-        waits = re.findall(r"retriesLeftForNextTick=(\d+)", log)
-        if not waits or int(waits[-1]) == 0:
-            problems.append(f"{label}: no unload retry was put off, so the unload fix did not apply")
+        passes = re.findall(r"UNLOAD: passes=(\d+)", log)
+        if not passes or int(passes[-1]) == 0:
+            problems.append(f"{label}: the unload hook never ran")
     return problems
 
 
@@ -414,11 +420,14 @@ def main():
     note += [f"- {line}" for line in describe_diffs(reference, cut)]
 
     if RESTARTS:
-        big = {"centers": CENTERS[:1], "radius": RESTART_RADIUS}
+        big = {"centers": CENTERS[:1], "radius": RESTART_RADIUS, "freeze": False}
         whole, _ = generate("vanilla_whole", "vanilla", **big)
         resumed, resumed_log = generate("supersonic_restarted", "supersonic", restarts=RESTARTS, **big)
         d, wrong = differences(whole, resumed)
         problems = log_problems("supersonic_restarted", "supersonic", resumed_log)
+        waits = re.findall(r"retriesLeftForNextTick=(\d+)", resumed_log)
+        if not waits or int(waits[-1]) == 0:
+            problems.append("supersonic_restarted: no unload retry was put off, so the unload fix was not exercised")
         for needle in ("Worker shutdown timeout", "Exception stopping the server"):
             if needle.lower() in resumed_log.lower():
                 problems.append(f"supersonic_restarted: log contains '{needle}'")

@@ -171,6 +171,7 @@ def main():
     for mode in MODES:
         profiled = run(mode, base, 0, jfr=True, inspect=compression_table if mode == "supersonic" else None)
         print(f"\n##### JFR {mode} #####\n{profiled['jfr_summary']}\n##### END JFR #####", flush=True)
+        print(profiled["stats"], flush=True)
         serial[mode] = serial_resources(profiled)
         compression = profiled["inspected"] or compression
 

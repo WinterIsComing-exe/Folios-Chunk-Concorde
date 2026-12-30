@@ -383,7 +383,7 @@ public final class CellAirBounds {
         boolean sawInterpolator;
         private int nodes;
 
-        private final IdentityHashMap<Object, Boolean> trust = new IdentityHashMap<>();
+        private final IdentityHashMap<Object, Boolean> trust = new IdentityHashMap<>(256);
         private final int[] span;
 
         Builder(int[] span) {

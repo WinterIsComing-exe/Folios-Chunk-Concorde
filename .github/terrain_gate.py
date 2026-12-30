@@ -112,7 +112,7 @@ def strip_modded_mineshafts(run_dir, pack):
     print(f"[gate] switched off {len(stripped)} mod mineshaft structures", flush=True)
 
 
-def generate(label, mode, mineshafts=False, extra_jars=(), features=False):
+def generate(label, mode, mineshafts=False, extra_jars=(), features=False, pattern="region"):
     run_dir = os.path.join(parity.WORK_ROOT, f"gate_{label}")
     shutil.rmtree(run_dir, ignore_errors=True)
     os.makedirs(run_dir)
@@ -169,7 +169,7 @@ def generate(label, mode, mineshafts=False, extra_jars=(), features=False):
                         "gamerule doMobSpawning false", "gamerule spawnChunkRadius 0"):
             send(command)
         for cx, cz in CENTERS:
-            for command in ("chunky world minecraft:overworld", "chunky pattern region",
+            for command in ("chunky world minecraft:overworld", f"chunky pattern {pattern}",
                             "chunky shape square", f"chunky center {cx} {cz}",
                             f"chunky radius {RADIUS}", "chunky start"):
                 send(command)

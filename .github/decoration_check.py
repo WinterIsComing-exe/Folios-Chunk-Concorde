@@ -9,8 +9,10 @@ them on. This check keeps them and compares supersonic with that natural variati
 - error lines in the server log that unmodded runs do not produce;
 - missing chunks and broken palettes.
 
-A different decoration order is not a bug by itself, so the position counts are
-reported but only totals, errors and damaged data can fail the run.
+A different decoration order is not a bug by itself, so two controls say what
+order alone does: unmodded generating the same chunks in another order, and
+subsonic, which is Concorde with no parallel stages. The position counts are
+reported; only totals, errors and damaged data can fail the run.
 """
 import collections
 import importlib.util
@@ -47,6 +49,11 @@ def decode(section):
     return states, corrupt
 
 
+def block_id(state):
+    m = BLOCK_ID.search(state)
+    return m.group(0) if m else state
+
+
 def census(chunks):
     counts, corrupt = collections.Counter(), 0
     for chunk in chunks.values():
@@ -57,14 +64,14 @@ def census(chunks):
                 counts.update(states)
     by_block = collections.Counter()
     for state, n in counts.items():
-        m = BLOCK_ID.search(state)
-        by_block[m.group(0) if m else state] += n
+        by_block[block_id(state)] += n
     return by_block, corrupt
 
 
 def changed_positions(training, others):
     """For positions where every training run agrees, how many each other run changes."""
     changed = [0] * len(others)
+    pairs = [collections.Counter() for _ in others]
     stable_total = 0
     base = training[0]
     for pos, chunk in base.items():
@@ -87,8 +94,11 @@ def changed_positions(training, others):
                 states = decode(section)[0]
                 if states is None:
                     continue
-                changed[n] += sum(1 for i in stable if states[i] != decoded[0][i])
-    return stable_total, changed
+                for i in stable:
+                    if states[i] != decoded[0][i]:
+                        changed[n] += 1
+                        pairs[n][(block_id(decoded[0][i]), block_id(states[i]))] += 1
+    return stable_total, changed, pairs
 
 
 def error_lines(log):
@@ -110,9 +120,13 @@ def main():
 
     failures, runs, errors = [], {}, {}
     names = [f"vanilla_{i + 1}" for i in range(VANILLA_RUNS)] + [f"supersonic_{i + 1}" for i in range(SUPER_RUNS)]
-    for name in names:
+    controls = ["reordered_1", "subsonic_1"]
+    for name in names + controls:
         mode = name.rsplit("_", 1)[0]
-        chunks, log = gate.generate(f"deco_{name}", mode, mineshafts=True, features=True)
+        pattern = "region"
+        if mode == "reordered":
+            mode, pattern = "vanilla", "concentric"
+        chunks, log = gate.generate(f"deco_{name}", mode, mineshafts=True, features=True, pattern=pattern)
         runs[name], errors[name] = chunks, error_lines(log)
         if mode == "supersonic":
             failures.extend(gate.log_problems(name, mode, log))
@@ -143,8 +157,8 @@ def main():
         if mean_v >= 200 or block in flagged:
             rows.append((abs(delta) / max(mean_v, 1), block, v, s, delta / max(mean_v, 1)))
 
-    stable, changed = changed_positions([runs[n] for n in vanilla[:-1]],
-                                        [runs[vanilla[-1]]] + [runs[n] for n in supersonic])
+    compared = [vanilla[-1]] + controls + supersonic
+    stable, changed, pairs = changed_positions([runs[n] for n in vanilla[:-1]], [runs[n] for n in compared])
 
     known = set().union(*(errors[n] for n in vanilla))
     for name in supersonic:
@@ -157,8 +171,20 @@ def main():
     text = [f"## Decoration check: {expected} chunks per run, features on", "",
             f"Positions on which {len(vanilla) - 1} unmodded runs agree: {stable:,}. Changed by:", "",
             "| Run | Positions changed |", "|---|---:|",
-            f"| {vanilla[-1]} (unmodded, for comparison) | {changed[0]:,} |"]
-    text += [f"| {name} | {changed[i + 1]:,} |" for i, name in enumerate(supersonic)]
+            ]
+    meaning = {vanilla[-1]: "unmodded", "reordered_1": "unmodded, other chunk order",
+               "subsonic_1": "Concorde without parallel stages"}
+    text += [f"| {name}{f' ({meaning[name]})' if name in meaning else ''} | {changed[i]:,} |"
+             for i, name in enumerate(compared)]
+    short = lambda block: block.removeprefix("minecraft:")
+    mean_super = collections.Counter()
+    for name in supersonic:
+        mean_super.update(pairs[compared.index(name)])
+    text += ["", "Most common changes (unmodded block to this run's block):", "",
+             "| Change | supersonic (mean) | other chunk order | unmodded |", "|---|---:|---:|---:|"]
+    for pair, n in mean_super.most_common(15):
+        text.append(f"| {short(pair[0])} to {short(pair[1])} | {n // len(supersonic):,} "
+                    f"| {pairs[compared.index('reordered_1')][pair]:,} | {pairs[0][pair]:,} |")
     text += ["", "Block totals, largest relative differences first:", "",
              "| Block | Unmodded min..max | Supersonic min..max | Mean difference | Outside variation |",
              "|---|---:|---:|---:|---|"]

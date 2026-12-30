@@ -225,6 +225,10 @@ def generate(label, mode, mineshafts=False, extra_jars=(), features=False, patte
         wait_for("Saved the game", 180)
         shut_down()
 
+        for line in lines:
+            if re.search(r"UNLOAD:|STRUCT/PAR:|ChunkMapUnload", line):
+                print(f"[gate] {label}: {line.strip()[:400]}", flush=True)
+
         region = os.path.join(run_dir, "world", "region")
         chunks = {}
         for cx, cz in centers:

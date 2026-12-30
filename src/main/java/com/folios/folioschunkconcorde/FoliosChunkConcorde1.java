@@ -86,7 +86,7 @@ import java.util.function.Predicate;
 public final class FoliosChunkConcorde1 {
     public static final String MOD_ID = "folioschunkconcorde";
     public static final Logger LOG = LogUtils.getLogger();
-    public static volatile String MOD_VERSION = "1.1.1";
+    public static volatile String MOD_VERSION = "1.1";
     public static volatile MinecraftServer ACTIVE_SERVER;
 
     public interface BiomeMaskHolder {
@@ -386,7 +386,7 @@ public final class FoliosChunkConcorde1 {
                 true, false, 0,
                 true, true,
                 false, false,
-                "server", 1, true
+                "server", 6, true
         );
 
         public static ConfigSnapshot current() { return CURRENT; }
@@ -594,14 +594,26 @@ public final class FoliosChunkConcorde1 {
                     getBool(props, "stageProfiler", false),
                     getBool(props, "debugCounters", false),
                     compMode,
-                    Mth.clamp(getInt(props, "deflateLevel", 1), 1, 9),
+                    savedDeflateLevel(props),
                     getBool(props, "calmUnloading", true)
             );
             install(next, true);
         }
 
+        /** Builds before the v1.1 release saved their own default, level 1, which made saves larger than vanilla's. */
+        private static int savedDeflateLevel(Properties props) {
+            int level = Mth.clamp(getInt(props, "deflateLevel", 6), 1, 9);
+            if (level == 1 && !props.containsKey("configVersion")) {
+                LOG.info("[Concorde v{}] deflateLevel 1 was the old default; now using 6, vanilla's level. "
+                        + "Use /concorde deflatelevel 1 to go back.", MOD_VERSION);
+                return 6;
+            }
+            return level;
+        }
+
         private static void saveLocked(ConfigSnapshot c) {
             Properties props = new Properties();
+            props.setProperty("configVersion", "2");
             props.setProperty("enabled", Boolean.toString(c.enabled));
             props.setProperty("profile", c.profile);
             props.setProperty("noiseBanding", Boolean.toString(c.noiseBanding));
@@ -817,6 +829,7 @@ public final class FoliosChunkConcorde1 {
         public static final LongAdder deflateChunks = new LongAdder();
         public static final LongAdder autosaveDeferred = new LongAdder();
         public static final LongAdder unloadWaits = new LongAdder();
+        public static final LongAdder unloadPasses = new LongAdder();
         public static final LongAdder fallbackErrors = new LongAdder();
 
         public static final LongAdder totalFullChunks = new LongAdder();
@@ -865,6 +878,7 @@ public final class FoliosChunkConcorde1 {
             deflateChunks.reset();
             autosaveDeferred.reset();
             unloadWaits.reset();
+            unloadPasses.reset();
             fallbackErrors.reset();
             totalFullChunks.reset();
             for (int i = 0; i < CPS_RING; i++) CPS_SLOTS.set(i, null);
@@ -948,7 +962,8 @@ public final class FoliosChunkConcorde1 {
                     String.format(Locale.ROOT, "IO: comp=%s(lvl=%d) directNbt=%d deflate=%d errs=%d",
                             cfg.compressionMode, cfg.deflateLevel, directNbtSections.sum(),
                             deflateChunks.sum(), fallbackErrors.sum()),
-                    String.format(Locale.ROOT, "UNLOAD: retriesLeftForNextTick=%d", unloadWaits.sum())
+                    String.format(Locale.ROOT, "UNLOAD: passes=%d retriesLeftForNextTick=%d",
+                            unloadPasses.sum(), unloadWaits.sum())
             );
         }
     }

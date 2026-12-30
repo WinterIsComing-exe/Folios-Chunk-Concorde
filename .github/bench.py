@@ -170,7 +170,7 @@ SUBSONIC_ABLATION_TOGGLES = [
     ("baseHeightCache", "false"),
     ("directNbtSerialize", "false"),
     ("pooledDeflate", "false"),
-    ("deflateLevel", "6"),
+    ("deflateLevel", "1"),
 ]
 
 MEGA_JIGSAW_TOGGLES = [
@@ -618,7 +618,8 @@ def make_concorde_props(mode, stage_profiler=False, overrides=None):
         "stageProfiler": str(stage_profiler).lower(),
         "debugCounters": "false",
         "compressionMode": "server",
-        "deflateLevel": "1",
+        "deflateLevel": "6",
+        "configVersion": "2",
     }
     if is_cut:
         props["unsafeHeightShortcut"] = "true"
@@ -974,6 +975,16 @@ def summarize_jfr(jfr_path, label):
     parts.append("Callers Of NormalNoise.getValue:\n" + "\n".join(f"  {c:6d}  {f}" for f, c in sorted(noise.items(), key=lambda x: -x[1])[:25]))
     parts.append("Samples By Thread:\n" + "\n".join(f"  {c:6d}  {f}" for f, c in sorted(threads.items(), key=lambda x: -x[1])[:15]))
     parts.append("Top Allocations (MB):\n" + "\n".join(f"  {b/1048576:6.1f}MB  {k}" for k, b in sorted(alloc.items(), key=lambda x: -x[1])[:10]))
+    sites = {}
+    jsites = subprocess.run(["java", dumper, jfr_path, "alloc"], capture_output=True, text=True, timeout=180)
+    for ln in jsites.stdout.splitlines():
+        cells = ln.split("\t")
+        if len(cells) < 3:
+            continue
+        chain = " <- ".join(clean(f)[1] for f in cells[2:7])
+        key = f"{cells[0].split('.')[-1]} at {chain}"
+        sites[key] = sites.get(key, 0.0) + float(cells[1])
+    parts.append("Top Allocation Sites (MB):\n" + "\n".join(f"  {b/1048576:6.1f}MB  {k}" for k, b in sorted(sites.items(), key=lambda x: -x[1])[:25]))
     parts.append("Top Thread Parks:\n" + "\n".join(f"  {v[0]:5d}x {v[1]:7.1f}ms  {k}" for k, v in sorted(parks.items(), key=lambda x: -x[1][1])[:10]))
     return "\n\n".join(parts)
 

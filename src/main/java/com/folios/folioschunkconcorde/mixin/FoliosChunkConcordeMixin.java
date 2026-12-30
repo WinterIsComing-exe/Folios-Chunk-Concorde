@@ -1524,6 +1524,7 @@ public final class FoliosChunkConcordeMixin {
 
         @Inject(method = "processUnloads", at = @At("HEAD"), require = 0)
         private void concorde$requeueWaiting(BooleanSupplier hasMoreTime, CallbackInfo ci) {
+            ConcordeTelemetry.unloadPasses.increment();
             if (this.concorde$waiting.isEmpty()) return;
             List<Runnable> due = new ArrayList<>(this.concorde$waiting);
             this.concorde$waiting.clear();

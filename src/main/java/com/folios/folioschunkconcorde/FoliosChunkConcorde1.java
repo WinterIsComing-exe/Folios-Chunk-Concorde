@@ -334,6 +334,7 @@ public final class FoliosChunkConcorde1 {
             public final boolean debugCounters;
             public final String compressionMode;
             public final int deflateLevel;
+            public final boolean calmUnloading;
 
             ConfigSnapshot(int version, boolean enabled, String profile,
                            boolean noiseBanding, boolean strictIntervalBanding, boolean jaggedGuard,
@@ -344,7 +345,7 @@ public final class FoliosChunkConcorde1 {
                            boolean parallelStages, boolean parallelSpawn, int parallelMaxThreads,
                            boolean directNbtSerialize, boolean pooledDeflate,
                            boolean stageProfiler, boolean debugCounters,
-                           String compressionMode, int deflateLevel) {
+                           String compressionMode, int deflateLevel, boolean calmUnloading) {
                 this.version = version;
                 this.enabled = enabled;
                 this.profile = profile;
@@ -370,6 +371,7 @@ public final class FoliosChunkConcorde1 {
                 this.debugCounters = debugCounters;
                 this.compressionMode = compressionMode;
                 this.deflateLevel = deflateLevel;
+                this.calmUnloading = calmUnloading;
             }
         }
 
@@ -384,7 +386,7 @@ public final class FoliosChunkConcorde1 {
                 true, false, 0,
                 true, true,
                 false, false,
-                "server", 1
+                "server", 1, true
         );
 
         public static ConfigSnapshot current() { return CURRENT; }
@@ -423,6 +425,7 @@ public final class FoliosChunkConcorde1 {
             boolean debugCounters = c.debugCounters;
             String compressionMode = c.compressionMode;
             int deflateLevel = c.deflateLevel;
+            boolean calmUnloading = c.calmUnloading;
 
             if (key != null) {
                 switch (key) {
@@ -449,6 +452,7 @@ public final class FoliosChunkConcorde1 {
                     case "debug" -> debugCounters = (Boolean) val;
                     case "compressionMode" -> compressionMode = (String) val;
                     case "deflateLevel" -> deflateLevel = Mth.clamp((Integer) val, 1, 9);
+                    case "unload" -> calmUnloading = (Boolean) val;
                 }
             }
             return new ConfigSnapshot(ver, enabled, profile,
@@ -460,7 +464,7 @@ public final class FoliosChunkConcorde1 {
                     parallelStages, parallelSpawn, parallelMaxThreads,
                     directNbtSerialize, pooledDeflate,
                     stageProfiler, debugCounters,
-                    compressionMode, deflateLevel);
+                    compressionMode, deflateLevel, calmUnloading);
         }
 
         public static synchronized Boolean toggle(String mod) {
@@ -486,6 +490,7 @@ public final class FoliosChunkConcorde1 {
                 case "deflate" -> !c.pooledDeflate;
                 case "stages" -> !c.stageProfiler;
                 case "debug" -> !c.debugCounters;
+                case "unload" -> !c.calmUnloading;
                 default -> null;
             };
             if (next == null) return null;
@@ -514,7 +519,7 @@ public final class FoliosChunkConcorde1 {
                     isSuper, false, c.parallelMaxThreads,
                     true, true,
                     c.stageProfiler, c.debugCounters,
-                    c.compressionMode, c.deflateLevel);
+                    c.compressionMode, c.deflateLevel, c.calmUnloading);
             install(next, true);
         }
 
@@ -589,7 +594,8 @@ public final class FoliosChunkConcorde1 {
                     getBool(props, "stageProfiler", false),
                     getBool(props, "debugCounters", false),
                     compMode,
-                    Mth.clamp(getInt(props, "deflateLevel", 1), 1, 9)
+                    Mth.clamp(getInt(props, "deflateLevel", 1), 1, 9),
+                    getBool(props, "calmUnloading", true)
             );
             install(next, true);
         }
@@ -620,6 +626,7 @@ public final class FoliosChunkConcorde1 {
             props.setProperty("debugCounters", Boolean.toString(c.debugCounters));
             props.setProperty("compressionMode", c.compressionMode);
             props.setProperty("deflateLevel", Integer.toString(c.deflateLevel));
+            props.setProperty("calmUnloading", Boolean.toString(c.calmUnloading));
             try {
                 Files.createDirectories(path().getParent());
                 try (OutputStream out = Files.newOutputStream(path())) {
@@ -702,6 +709,10 @@ public final class FoliosChunkConcorde1 {
 
             // These mods run features on their own threads; the placement lock would make them take turns.
             if (mixinClassName.endsWith("$StructurePlaceSerialMixin")
+                    && (ModFlags.HAS_C2ME || ModFlags.HAS_MOONRISE)) return false;
+
+            // These mods replace chunk unloading with their own.
+            if (mixinClassName.endsWith("$ChunkMapUnloadMixin")
                     && (ModFlags.HAS_C2ME || ModFlags.HAS_MOONRISE)) return false;
 
             if ((mixinClassName.endsWith("$JigsawLayoutMixin")
@@ -805,6 +816,7 @@ public final class FoliosChunkConcorde1 {
         public static final LongAdder directNbtSections = new LongAdder();
         public static final LongAdder deflateChunks = new LongAdder();
         public static final LongAdder autosaveDeferred = new LongAdder();
+        public static final LongAdder unloadWaits = new LongAdder();
         public static final LongAdder fallbackErrors = new LongAdder();
 
         public static final LongAdder totalFullChunks = new LongAdder();
@@ -852,6 +864,7 @@ public final class FoliosChunkConcorde1 {
             directNbtSections.reset();
             deflateChunks.reset();
             autosaveDeferred.reset();
+            unloadWaits.reset();
             fallbackErrors.reset();
             totalFullChunks.reset();
             for (int i = 0; i < CPS_RING; i++) CPS_SLOTS.set(i, null);
@@ -934,7 +947,8 @@ public final class FoliosChunkConcorde1 {
                             autosaveDeferred.sum(), jigsawCacheHits.sum(), 100.0 * jigsawCacheHits.sum() / jTot),
                     String.format(Locale.ROOT, "IO: comp=%s(lvl=%d) directNbt=%d deflate=%d errs=%d",
                             cfg.compressionMode, cfg.deflateLevel, directNbtSections.sum(),
-                            deflateChunks.sum(), fallbackErrors.sum())
+                            deflateChunks.sum(), fallbackErrors.sum()),
+                    String.format(Locale.ROOT, "UNLOAD: retriesLeftForNextTick=%d", unloadWaits.sum())
             );
         }
     }

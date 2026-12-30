@@ -1,5 +1,6 @@
 package com.folios.folioschunkconcorde.mixin;
 
+import java.util.function.BooleanSupplier;
 import com.folios.folioschunkconcorde.CellAirBounds;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde1.BiomeMaskHolder;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde1.ConcordeConfig;
@@ -1490,6 +1491,53 @@ public final class FoliosChunkConcordeMixin {
                 ConcordeTelemetry.autosaveDeferred.increment();
                 cir.setReturnValue(false);
             }
+        }
+    }
+
+    /**
+     * A chunk that is not ready to be saved has its unload put back on the queue that is being
+     * drained, so vanilla's server thread goes round that queue until the tick runs out. Here each
+     * such chunk is looked at once per tick. Saving and stopping keep the vanilla behaviour, because
+     * they need the queue to be empty before they return.
+     */
+    @Mixin(ChunkMap.class)
+    public abstract static class ChunkMapUnloadMixin {
+        @Shadow @Final ServerLevel level;
+        @Shadow private void scheduleUnload(long chunkPos, ChunkHolder holder) { throw new AssertionError(); }
+
+        // Server thread only: the unload queue is drained there.
+        @Unique private final List<Runnable> concorde$waiting = new ArrayList<>();
+        @Unique private int concorde$saving;
+
+        @WrapOperation(method = "lambda$scheduleUnload$12",
+                at = @At(value = "INVOKE", target = "Lnet/minecraft/server/level/ChunkMap;scheduleUnload(JLnet/minecraft/server/level/ChunkHolder;)V"),
+                require = 0)
+        private void concorde$waitForNextTick(ChunkMap map, long chunkPos, ChunkHolder holder, Operation<Void> original) {
+            ConcordeConfig.ConfigSnapshot cfg = ConcordeConfig.current();
+            if (!cfg.enabled || !cfg.calmUnloading || concorde$saving > 0 || !this.level.getServer().isRunning()) {
+                original.call(map, chunkPos, holder);
+                return;
+            }
+            ConcordeTelemetry.unloadWaits.increment();
+            this.concorde$waiting.add(() -> scheduleUnload(chunkPos, holder));
+        }
+
+        @Inject(method = "processUnloads", at = @At("HEAD"), require = 0)
+        private void concorde$requeueWaiting(BooleanSupplier hasMoreTime, CallbackInfo ci) {
+            if (this.concorde$waiting.isEmpty()) return;
+            List<Runnable> due = new ArrayList<>(this.concorde$waiting);
+            this.concorde$waiting.clear();
+            for (Runnable retry : due) retry.run();
+        }
+
+        @Inject(method = "saveAllChunks", at = @At("HEAD"), require = 0)
+        private void concorde$saveStarts(boolean flush, CallbackInfo ci) {
+            if (flush) this.concorde$saving++;
+        }
+
+        @Inject(method = "saveAllChunks", at = @At("RETURN"), require = 0)
+        private void concorde$saveEnds(boolean flush, CallbackInfo ci) {
+            if (flush) this.concorde$saving--;
         }
     }
 }

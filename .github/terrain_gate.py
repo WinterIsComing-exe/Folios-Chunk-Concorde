@@ -307,6 +307,9 @@ def log_problems(label, mode, log):
         steps = re.findall(r"parSteps=(\d+)", log)
         if not steps or int(steps[-1]) == 0:
             problems.append(f"{label}: no parallel steps ran, so supersonic was not exercised")
+        waits = re.findall(r"retriesLeftForNextTick=(\d+)", log)
+        if not waits or int(waits[-1]) == 0:
+            problems.append(f"{label}: no unload retry was put off, so the unload fix did not apply")
     return problems
 
 

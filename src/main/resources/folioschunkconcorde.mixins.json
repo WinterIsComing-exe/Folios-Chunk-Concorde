@@ -57,7 +57,8 @@
     "FoliosChunkConcordeMixin$RegionVersionMixin",
     "FoliosChunkConcordeMixin$ChunkMapTelemetryMixin",
     "FoliosChunkConcordeMixin$ChunkMapParallelMixin",
-    "FoliosChunkConcordeMixin$ChunkMapSaveGuardMixin"
+    "FoliosChunkConcordeMixin$ChunkMapSaveGuardMixin",
+    "FoliosChunkConcordeMixin$ChunkMapUnloadMixin"
   ],
   "injectors": {
     "defaultRequire": 1

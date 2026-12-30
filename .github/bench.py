@@ -79,7 +79,7 @@ COMPETITORS = {
     "create": ["create"],
 }
 COMPETITOR_JARS = {}
-CONCORDE_MODES = ("subsonic", "supersonic", "supersonic-cut")
+CONCORDE_MODES = ("subsonic", "supersonic", "supersonic-cut", "supersonic-spin")
 
 
 def is_concorde(mode):
@@ -591,10 +591,13 @@ def inst_cps_summary(lines):
 def make_concorde_props(mode, stage_profiler=False, overrides=None):
     # supersonic-cut: supersonic plus the guessed height ceiling (off by default in the mod).
     is_cut = (mode == "supersonic-cut")
-    is_super = is_cut or mode == "supersonic"
+    # supersonic-spin: supersonic with vanilla's chunk unload loop, to measure what calming it is worth.
+    is_spin = (mode == "supersonic-spin")
+    is_super = is_cut or is_spin or mode == "supersonic"
     props = {
         "enabled": "true",
-        "profile": "supersonic" if is_cut else mode,
+        "profile": "supersonic" if (is_cut or is_spin) else mode,
+        "calmUnloading": str(not is_spin).lower(),
         "noiseBanding": "true",
         "jaggedGuard": "true",
         "dfCse": "true",

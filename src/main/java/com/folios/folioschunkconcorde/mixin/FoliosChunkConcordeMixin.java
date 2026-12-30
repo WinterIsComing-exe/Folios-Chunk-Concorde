@@ -1497,8 +1497,13 @@ public final class FoliosChunkConcordeMixin {
     /**
      * A chunk that is not ready to be saved has its unload put back on the queue that is being
      * drained, so vanilla's server thread goes round that queue until the tick runs out. Here each
-     * such chunk is looked at once per tick. Saving and stopping keep the vanilla behaviour, because
-     * they need the queue to be empty before they return.
+     * such chunk is looked at once per tick. A flushing save keeps the vanilla behaviour, because it
+     * needs the queue to be empty before it returns.
+     *
+     * <p>Stopping is deferred too. A holder can wait on a task that only the server thread can run,
+     * and vanilla's spin never lets it run, so a stop in the middle of a pregen can hang for good
+     * (seen without this mod installed). The stop loop runs those tasks between its passes and goes
+     * on until nothing is left to unload, so nothing is skipped.
      */
     @Mixin(ChunkMap.class)
     public abstract static class ChunkMapUnloadMixin {
@@ -1514,7 +1519,7 @@ public final class FoliosChunkConcordeMixin {
                 require = 0)
         private void concorde$waitForNextTick(ChunkMap map, long chunkPos, ChunkHolder holder, Operation<Void> original) {
             ConcordeConfig.ConfigSnapshot cfg = ConcordeConfig.current();
-            if (!cfg.enabled || !cfg.calmUnloading || concorde$saving > 0 || !this.level.getServer().isRunning()) {
+            if (!cfg.enabled || !cfg.calmUnloading || concorde$saving > 0) {
                 original.call(map, chunkPos, holder);
                 return;
             }

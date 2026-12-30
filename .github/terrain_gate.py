@@ -114,8 +114,21 @@ def strip_modded_mineshafts(run_dir, pack):
     print(f"[gate] switched off {len(stripped)} mod mineshaft structures", flush=True)
 
 
+def dump_threads(label, shell_pid):
+    """Print what the threads that matter are doing in a server that will not stop."""
+    child = subprocess.run(["pgrep", "-P", str(shell_pid), "java"], capture_output=True, text=True).stdout.split()
+    if not child:
+        return
+    dump = subprocess.run(["jstack", child[0]], capture_output=True, text=True, timeout=60).stdout
+    shown = 0
+    for block in dump.split("\n\n"):
+        if re.match(r'"(Server thread|Server Shutdown|Concorde-|Worker-Main|IO-Worker|DestroyJavaVM)', block) and shown < 14:
+            print(f"[gate] {label} thread: " + "\n".join(block.splitlines()[:28]), flush=True)
+            shown += 1
+
+
 def generate(label, mode, mineshafts=False, extra_jars=(), features=False, pattern="region",
-             centers=CENTERS, radius=RADIUS, restarts=0, freeze=True):
+             centers=CENTERS, radius=RADIUS, restarts=0, freeze=True, props=None):
     """Pregenerate every centre and read the chunks back. With restarts, the server is stopped that
     many times partway through (one centre only) and Chunky resumes the task after each boot.
 
@@ -135,7 +148,7 @@ def generate(label, mode, mineshafts=False, extra_jars=(), features=False, patte
         shutil.copy2(bench.CONCORDE_JAR, os.path.join(run_dir, "mods", os.path.basename(bench.CONCORDE_JAR)))
         os.makedirs(os.path.join(run_dir, "config"))
         with open(os.path.join(run_dir, "config", "folioschunkconcorde.properties"), "w") as f:
-            for k, v in bench.make_concorde_props(mode).items():
+            for k, v in {**bench.make_concorde_props(mode), **(props or {})}.items():
                 f.write(f"{k}={v}\n")
     with open(os.path.join(run_dir, "user_jvm_args.txt"), "w") as f:
         f.write("-Xms2G\n-Xmx6G\n-XX:+UseG1GC\n")
@@ -158,7 +171,12 @@ def generate(label, mode, mineshafts=False, extra_jars=(), features=False, patte
 
     def shut_down():
         send("stop")
-        p.wait(timeout=90)
+        try:
+            p.wait(timeout=90)
+        except subprocess.TimeoutExpired:
+            dump_threads(label, p.pid)
+            os.killpg(p.pid, 9)
+            raise RuntimeError(f"gate[{label}] did not stop within 90 seconds")
         while True:
             try:
                 line = q.get(timeout=5)

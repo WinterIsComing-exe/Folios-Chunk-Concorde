@@ -1,4 +1,4 @@
-# Folio's Chunk Concorde (`v1.1.0`)
+# Folio's Chunk Concorde (`v1.1.1`)
 
 Standalone, pure-JVM worldgen and pregeneration accelerator for **Minecraft 1.21.1 / NeoForge 21.1.268 / Java 21**.
 
@@ -83,7 +83,8 @@ Measured with `terratonic`, radius 250, 2 reps, all on one runner (Xeon 8370C) e
 
 - **zFastNoise, Noisium, Noisiumed, Lithium, ModernFix:** Concorde was as fast as alone, or faster, within run-to-run noise. Nothing has to be paired with anything.
 - **C2ME and Moonrise: not compatible for speed.** Each replaces the whole chunk system, so Concorde turns off its own parallel stages and noise fill and you get their speed. On these 4 vCPU runners that is slower than Concorde alone. Use one or the other.
-- **Create** (and ChunkOpt, Polycore, ZeroSeek, FastChunkGen, Sleepium, Valkyrien Skies 2, Cubic Chunks) still turns parallel stages off. That costs speed; it has not been measured, or checked whether it is needed.
+- **Create:** parallel stages stay on since 1.1.1. Measured on one EPYC 9V45 runner (`terratonic`, radius 300, 2 reps): `supersonic` 59.92 chunks/s alone and 57.66 with Create. With the old restriction it was 59.13 and 52.55.
+- **ChunkOpt, Polycore, ZeroSeek, FastChunkGen, Sleepium, Valkyrien Skies 2, Cubic Chunks** still turn parallel stages off. That costs speed; it has not been measured, or checked whether it is needed.
 
 **Terrain with these mods.** The terrain gate generates each set of companions with and without Concorde. Adding Concorde changed no block, biome, heightmap or structure. Noisium and Noisiumed by themselves did differ from unmodded in the test pack (some biomes and surface blocks over 810 chunks), and Concorde keeps whatever they produce.
 
@@ -117,19 +118,19 @@ Speed claims by other projects: [C2ME](https://modrinth.com/mod/c2me-fabric), [N
 ## Parity and Safety
 
 ### Terrain gate
-`.github/workflows/terrain-gate.yml` runs on every source change (and by default before each manual benchmark). On a fixed seed it generates ten 9x9-chunk patches with unmodded (twice), `subsonic` and `supersonic` (three times), with Terralith, Tectonic, Lithostitched, CTOV, When Dungeons Arise, Repurposed Structures and Dungeons & Taverns. It then repeats `supersonic` beside zFastNoise + Lithium + ModernFix, Noisiumed + Lithium + ModernFix, and Noisium + ModernFix. It fails on any difference in block states, biomes, heightmaps or structure data, a missing chunk, a bad palette, a density-compiler self-test failure, or a parallel step error.
+`.github/workflows/terrain-gate.yml` runs on every source change (and by default before each manual benchmark). On a fixed seed it generates ten 9x9-chunk patches with unmodded (twice), `subsonic` and `supersonic` (three times), with Terralith, Tectonic, Lithostitched, CTOV, When Dungeons Arise, Repurposed Structures, Dungeons & Taverns and Create. It then repeats `supersonic` beside zFastNoise + Lithium + ModernFix, Noisiumed + Lithium + ModernFix, and Noisium + ModernFix. It fails on any difference in block states, biomes, heightmaps or structure data, a missing chunk, a bad palette, a density-compiler self-test failure, or a parallel step error.
 
 ### Decoration check
-`.github/workflows/decoration-check.yml` (run by hand) keeps decoration features on and generates 1,734 chunks per run with the gate's mod list: unmodded four times, `supersonic` three times, plus two controls. It failed nothing on 2026-12-30: no new log errors, no missing chunks, and no block type's total outside unmodded variation (279 types).
+`.github/workflows/decoration-check.yml` (run by hand) keeps decoration features on and generates 1,734 chunks per run with the gate's mod list: unmodded four times, `supersonic` three times, plus two controls. It failed nothing on 2026-12-30 (Create included): no new log errors, no missing chunks, and no block type's total outside unmodded variation (289 types).
 
 Positions differ more than between unmodded runs, because decoration depends on the order chunks are decorated in. Counted on positions where three unmodded runs agree:
 
 | Run | Positions changed |
 |---|---:|
-| Unmodded | 78,016 |
-| `subsonic` | 87,108 |
-| `supersonic` (three runs) | 139,690 - 153,403 |
-| Unmodded, chunks requested in another order | 254,150 |
+| Unmodded | 65,102 |
+| `subsonic` | 80,935 |
+| `supersonic` (three runs) | 122,779 - 146,430 |
+| Unmodded, chunks requested in another order | 274,874 |
 
 So `supersonic` does not reproduce unmodded decoration position for position, but stays well inside what changing the generation order does. The most common swaps are the same kinds as in the reordered run (which of two overlapping blobs was placed first).
 
@@ -140,6 +141,9 @@ So `supersonic` does not reproduce unmodded decoration position for position, bu
 - Only the Overworld, on one seed. No save/reload test.
 - Modpacks other than the one above. Test yours before trusting it with a world you care about.
 - Features from other mods that keep static mutable state could misbehave under parallel `FEATURES`. The decoration check exercises only the mods listed above, and a rare race could escape it.
+
+### New in 1.1.1 (2026-12-30)
+- Create no longer turns parallel stages off. Create patches nothing in world generation, and the terrain gate and decoration check now include it (Create 6.0.10).
 
 ### New in 1.1.0 (2026-12-29)
 - Concorde keeps its own noise fill and parallel stages beside zFastNoise, Noisium and Noisiumed. Before, pairing them was slower than Concorde alone.
@@ -174,7 +178,7 @@ Concorde uses `IMixinConfigPlugin` to yield overlapping hooks automatically (che
 | FastNoise (mod id `fastnoise`) | Not tested — yields noise hooks and parallel stages |
 | C2ME / Moonrise | **Not compatible for speed** — Concorde stands down; see [above](#running-beside-other-speed-mods) |
 | ChunkOpt / FastChunkGen / Sleepium / Polycore / ZeroSeek | Not tested — yields overlapping noise, light, IO, structure sync and parallel hooks |
-| Create | `supersonic` currently auto-yields to `subsonic` (`par=YIELDED(mod:create)`) pending CI verification with Create 6.0.x |
+| Create | Supported since 1.1.1 — covered by the terrain gate and the decoration check |
 | Valkyrien Skies 2 / Cubic Chunks / Immersive Portals | Auto-yields noise and parallel hooks |
 
 ---

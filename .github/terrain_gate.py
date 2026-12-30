@@ -71,14 +71,15 @@ STRIP_FEATURES = {
 }
 
 
-def write_datapack(run_dir, mineshafts):
+def write_datapack(run_dir, mineshafts, features=False):
     pack = os.path.join(run_dir, "world", "datapacks", "concorde_gate")
     target = os.path.join(pack, "data", "concorde_gate", "neoforge", "biome_modifier")
     os.makedirs(target, exist_ok=True)
     with open(os.path.join(pack, "pack.mcmeta"), "w") as f:
         json.dump({"pack": {"pack_format": 48, "description": "Concorde gate: no features"}}, f)
-    with open(os.path.join(target, "strip_features.json"), "w") as f:
-        json.dump(STRIP_FEATURES, f)
+    if not features:
+        with open(os.path.join(target, "strip_features.json"), "w") as f:
+            json.dump(STRIP_FEATURES, f)
     if not mineshafts:
         tags = os.path.join(pack, "data", "minecraft", "tags", "worldgen", "biome", "has_structure")
         os.makedirs(tags, exist_ok=True)
@@ -111,7 +112,7 @@ def strip_modded_mineshafts(run_dir, pack):
     print(f"[gate] switched off {len(stripped)} mod mineshaft structures", flush=True)
 
 
-def generate(label, mode, mineshafts=False, extra_jars=()):
+def generate(label, mode, mineshafts=False, extra_jars=(), features=False):
     run_dir = os.path.join(parity.WORK_ROOT, f"gate_{label}")
     shutil.rmtree(run_dir, ignore_errors=True)
     os.makedirs(run_dir)
@@ -121,7 +122,7 @@ def generate(label, mode, mineshafts=False, extra_jars=()):
     shutil.copytree(os.path.join(parity.BASE_DIR, "mods"), os.path.join(run_dir, "mods"))
     for jar in extra_jars:
         shutil.copy2(os.path.join(bench.JAR_CACHE_DIR, jar), os.path.join(run_dir, "mods", jar))
-    write_datapack(run_dir, mineshafts)
+    write_datapack(run_dir, mineshafts, features)
     if mode != "vanilla":
         shutil.copy2(bench.CONCORDE_JAR, os.path.join(run_dir, "mods", os.path.basename(bench.CONCORDE_JAR)))
         os.makedirs(os.path.join(run_dir, "config"))

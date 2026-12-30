@@ -1522,7 +1522,8 @@ public final class FoliosChunkConcordeMixin {
             this.concorde$waiting.add(() -> scheduleUnload(chunkPos, holder));
         }
 
-        @Inject(method = "processUnloads", at = @At("HEAD"), require = 0)
+        // Deferring is only safe with the two hooks below, so unlike the wrap above they are required.
+        @Inject(method = "processUnloads", at = @At("HEAD"))
         private void concorde$requeueWaiting(BooleanSupplier hasMoreTime, CallbackInfo ci) {
             ConcordeTelemetry.unloadPasses.increment();
             if (this.concorde$waiting.isEmpty()) return;
@@ -1531,14 +1532,18 @@ public final class FoliosChunkConcordeMixin {
             for (Runnable retry : due) retry.run();
         }
 
-        @Inject(method = "saveAllChunks", at = @At("HEAD"), require = 0)
-        private void concorde$saveStarts(boolean flush, CallbackInfo ci) {
-            if (flush) this.concorde$saving++;
-        }
-
-        @Inject(method = "saveAllChunks", at = @At("RETURN"), require = 0)
-        private void concorde$saveEnds(boolean flush, CallbackInfo ci) {
-            if (flush) this.concorde$saving--;
+        @WrapMethod(method = "saveAllChunks")
+        private void concorde$saveWithoutDeferring(boolean flush, Operation<Void> original) {
+            if (!flush) {
+                original.call(false);
+                return;
+            }
+            this.concorde$saving++;
+            try {
+                original.call(true);
+            } finally {
+                this.concorde$saving--;
+            }
         }
     }
 }

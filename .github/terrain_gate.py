@@ -31,8 +31,7 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-MODS = [m for m in os.environ.get(
-    "GATE_MODS",
+MODS = [m for m in (os.environ.get("GATE_MODS") or
     "terralith,tectonic,lithostitched,ct-overhaul-village,when-dungeons-arise,"
     "repurposed-structures-forge,dungeons-and-taverns,create").split(",") if m]
 # Radius in blocks around each centre; 64 is a 9x9 chunk patch.
@@ -41,9 +40,9 @@ SUPER_RUNS = int(os.environ.get("GATE_SUPERSONIC_RUNS", "3"))
 # Other speed mods installed beside Concorde. Some of them change terrain or biomes by themselves,
 # so each set is first generated without Concorde. Adding Concorde must give that same world (or
 # the plain unmodded one), with Concorde's own fill still doing the work.
-COMPANIONS = [c for c in os.environ.get(
-    "GATE_COMPANIONS",
-    "zfastnoise+lithium+modernfix;noisiumed+lithium+modernfix;noisium+modernfix").split(";") if c]
+# "none" skips the companion cases.
+COMPANIONS = [c for c in (os.environ.get("GATE_COMPANIONS") or
+    "zfastnoise+lithium+modernfix;noisiumed+lithium+modernfix;noisium+modernfix").split(";") if c and c != "none"]
 CENTERS = [tuple(int(v) for v in c.split(",")) for c in os.environ.get(
     "GATE_CENTERS", "2000,2000;-15008,-15008;40000,-8000;-6000,23008;100000,100000;"
         "8000,8000;-30000,12000;64000,64000;-90000,-20000;12000,-70000").split(";")]

@@ -1700,7 +1700,7 @@ public final class FoliosChunkConcorde1 {
                                 Boolean val = ConcordeConfig.toggle(mod);
                                 if (val == null) {
                                     ctx.getSource().sendFailure(Component.literal(
-                                            "all|banding|strictbanding|jagged|cse|wrapsc|baseheight|surface|placement|ore|jigsaw|jigsawlayout|fastlight|dynlight|parallel|spawnpar|directnbt|deflate|stages|debug"));
+                                            "all|banding|strictbanding|jagged|cse|wrapsc|baseheight|surface|placement|ore|jigsaw|jigsawlayout|fastlight|dynlight|parallel|spawnpar|directnbt|deflate|unload|stages|debug"));
                                     return 0;
                                 }
                                 if (mod.equals("cse") || mod.equals("wrapsc") || mod.equals("surface")

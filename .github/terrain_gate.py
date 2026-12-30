@@ -46,6 +46,8 @@ COMPANIONS = [c for c in (os.environ.get("GATE_COMPANIONS") or
 # Stop-and-resume case: how many times the server is stopped (0 skips it), and the area used.
 RESTARTS = int(os.environ.get("GATE_RESTARTS") or "2")
 RESTART_RADIUS = int(os.environ.get("GATE_RESTART_RADIUS") or "384")
+# Unloads have to wait for generation here, so the case covers the deferral. Around 2000,2000 they never did.
+RESTART_CENTER = tuple(int(v) for v in (os.environ.get("GATE_RESTART_CENTER") or "15000,15000").split(","))
 CENTERS = [tuple(int(v) for v in c.split(",")) for c in os.environ.get(
     "GATE_CENTERS", "2000,2000;-15008,-15008;40000,-8000;-6000,23008;100000,100000;"
         "8000,8000;-30000,12000;64000,64000;-90000,-20000;12000,-70000").split(";")]
@@ -438,7 +440,7 @@ def main():
     note += [f"- {line}" for line in describe_diffs(reference, cut)]
 
     if RESTARTS:
-        big = {"centers": CENTERS[:1], "radius": RESTART_RADIUS, "freeze": False}
+        big = {"centers": [RESTART_CENTER], "radius": RESTART_RADIUS, "freeze": False}
         whole, _ = generate("vanilla_whole", "vanilla", **big)
         resumed, resumed_log = generate("supersonic_restarted", "supersonic", restarts=RESTARTS, **big)
         d, wrong = differences(whole, resumed)

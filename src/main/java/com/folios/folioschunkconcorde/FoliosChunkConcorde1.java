@@ -375,7 +375,7 @@ public final class FoliosChunkConcorde1 {
         private static volatile ConfigSnapshot CURRENT = new ConfigSnapshot(
                 1, true, "supersonic",
                 true, false, true,
-                true, true, true,
+                true, true,
                 true, true, true,
                 true, true,
                 true, true,
@@ -505,7 +505,7 @@ public final class FoliosChunkConcorde1 {
             String norm = isSuper ? "supersonic" : "subsonic";
             ConfigSnapshot next = new ConfigSnapshot(++versionCounter, c.enabled, norm,
                     true, c.strictIntervalBanding, true,
-                    true, true, true,
+                    true, true,
                     true, true, true,
                     true, true,
                     true, true,

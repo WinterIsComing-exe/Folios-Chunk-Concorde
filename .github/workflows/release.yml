@@ -1,0 +1,32 @@
+name: Release
+
+# Run by hand. Builds the jar from this commit and publishes it as release v<mod_version>.
+on: [workflow_dispatch]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          java-version: "21"
+          distribution: "temurin"
+
+      - uses: gradle/actions/setup-gradle@v5
+
+      - name: Build
+        run: ./gradlew build
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^mod_version=//p' gradle.properties)
+          gh release create "v$version" build/libs/*.jar --target "$GITHUB_SHA" \
+            --title "v$version" --notes-file .github/release-notes.md

@@ -2,6 +2,7 @@ package com.folios.folioschunkconcorde.mixin;
 
 import java.util.function.BooleanSupplier;
 import com.folios.folioschunkconcorde.CellAirBounds;
+import com.folios.folioschunkconcorde.EndIslandCache;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde1.BiomeMaskHolder;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde1.ConcordeConfig;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde1.ConcordeConfig.ConfigSnapshot;
@@ -76,6 +77,7 @@ import net.minecraft.world.level.levelgen.SurfaceSystem;
 import net.minecraft.world.level.levelgen.WorldGenerationContext;
 import net.minecraft.world.level.levelgen.blending.Blender;
 import net.minecraft.world.level.levelgen.blockpredicates.BlockPredicate;
+import net.minecraft.world.level.levelgen.synth.SimplexNoise;
 import net.minecraft.world.level.levelgen.feature.ConfiguredFeature;
 import net.minecraft.world.level.levelgen.feature.OreFeature;
 import net.minecraft.world.level.levelgen.feature.configurations.OreConfiguration;
@@ -1524,6 +1526,44 @@ public final class FoliosChunkConcordeMixin {
             } finally {
                 this.concorde$saving--;
             }
+        }
+    }
+
+    /**
+     * The End's island shape is a function of the column only, and vanilla recomputes it from 625 noise samples for
+     * every height probe, biome lookup and, with some datapacks, every block. Vanilla's own arithmetic is left as it
+     * is; only the repeated work is answered from {@link EndIslandCache}.
+     */
+    @Mixin(targets = "net.minecraft.world.level.levelgen.DensityFunctions$EndIslandDensityFunction")
+    public abstract static class EndIslandMixin {
+        @WrapMethod(method = "getHeightValue")
+        private static float concorde$rememberHeight(SimplexNoise noise, int x, int z, Operation<Float> original) {
+            ConfigSnapshot cfg = ConcordeConfig.current();
+            if (!cfg.enabled || !cfg.dfCse) return original.call(noise, x, z);
+            EndIslandCache cache = EndIslandCache.of(noise);
+            int slot = EndIslandCache.slot(x, z);
+            long key = EndIslandCache.key(x, z);
+            if (cache.hasHeight(slot, key)) return cache.height(slot);
+            float height = original.call(noise, x, z);
+            cache.putHeight(slot, key, height);
+            return height;
+        }
+
+        @WrapOperation(method = "getHeightValue",
+                at = @At(value = "INVOKE",
+                        target = "Lnet/minecraft/world/level/levelgen/synth/SimplexNoise;getValue(DD)D"),
+                require = 0)
+        private static double concorde$rememberIslandNoise(SimplexNoise noise, double x, double z,
+                                                           Operation<Double> original) {
+            int ix = (int) x, iz = (int) z;
+            if (ix != x || iz != z) return original.call(noise, x, z);
+            EndIslandCache cache = EndIslandCache.of(noise);
+            int slot = EndIslandCache.slot(ix, iz);
+            long key = EndIslandCache.key(ix, iz);
+            if (cache.hasCell(slot, key)) return cache.cell(slot);
+            double value = original.call(noise, x, z);
+            cache.putCell(slot, key, value);
+            return value;
         }
     }
 }

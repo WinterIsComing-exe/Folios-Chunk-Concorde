@@ -45,6 +45,8 @@ PERF_STACK = os.environ.get("PERF_STACK", "none").strip().lower()
 RADIUS = int(os.environ.get("CONCORDE_RADIUS", "400"))
 REPS = max(1, int(os.environ.get("CONCORDE_REPS", "3")))
 MAX_WORKING = int(os.environ.get("CONCORDE_MAX_WORKING", "50"))
+# The dimension Chunky generates, for the benchmark and the terrain gate.
+DIMENSION = os.environ.get("CONCORDE_DIMENSION") or "minecraft:overworld"
 MWC_LIST = [int(x.strip()) for x in os.environ.get("CONCORDE_MWC_LIST", "").split(",") if x.strip()]
 THREADS_LIST = [int(x.strip()) for x in os.environ.get("CONCORDE_THREADS_LIST", "").split(",") if x.strip()]
 RUN_PARITY = os.environ.get("CONCORDE_RUN_PARITY", "true").lower() == "true"
@@ -854,7 +856,7 @@ class ServerSession:
         return "".join(lines)
 
     def run_chunky(self, cx, cz, radius, timeout=1500, sample_cb=None):
-        self.send("chunky world minecraft:overworld")
+        self.send(f"chunky world {DIMENSION}")
         self.send("chunky pattern region")
         self.send("chunky shape square")
         self.send(f"chunky center {cx} {cz}")

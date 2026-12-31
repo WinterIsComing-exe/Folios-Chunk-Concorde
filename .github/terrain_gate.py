@@ -235,7 +235,7 @@ def generate(label, mode, mineshafts=False, extra_jars=(), features=False, patte
         print(f"[gate] {label} ({mode})", flush=True)
         boot()
         for cx, cz in centers:
-            for command in ("chunky world minecraft:overworld", f"chunky pattern {pattern}",
+            for command in (f"chunky world {bench.DIMENSION}", f"chunky pattern {pattern}",
                             "chunky shape square", f"chunky center {cx} {cz}",
                             f"chunky radius {radius}", "chunky start"):
                 send(command)
@@ -267,7 +267,7 @@ def generate(label, mode, mineshafts=False, extra_jars=(), features=False, patte
             if re.search(r"UNLOAD:|STRUCT/PAR:|ChunkMapUnload", line):
                 print(f"[gate] {label}: {line.strip()[:400]}", flush=True)
 
-        region = os.path.join(run_dir, "world", "region")
+        region = os.path.join(run_dir, "world", parity.DIM_SUBDIR[bench.DIMENSION], "region")
         chunks = {}
         for cx, cz in centers:
             got, _, _ = parity.read_mca_folder(region, cx >> 4, cz >> 4, half, "region")
@@ -365,6 +365,7 @@ def main():
     print("[gate] mods: " + ", ".join(f"{k} {v['version']}" for k, v in sorted(resolved.items())), flush=True)
     bench.populate_parity_base(resolved)
 
+    print(f"[gate] dimension: {bench.DIMENSION}", flush=True)
     expected = len(CENTERS) * (2 * ((RADIUS + 15) // 16) + 1) ** 2
     reference, reference_log = generate("vanilla_a", "vanilla")
     failures = []
@@ -482,7 +483,7 @@ def main():
 
     if note_own:
         note += ["", "Other mods' own differences:"] + note_own
-    report = [f"## Terrain gate: {len(reference)} chunks, seed from server.properties, features stripped, no mineshafts",
+    report = [f"## Terrain gate: {len(reference)} chunks of {bench.DIMENSION}, seed from server.properties, features stripped, no mineshafts",
               ""] + rows + [""] + note + [""]
     report += ["**FAILED**"] + [f"- {f}" for f in failures] if failures else ["**PASSED**: identical to unmodded."]
     text = "\n".join(report)

@@ -672,6 +672,7 @@ public final class FoliosChunkConcorde1 {
                     || mixinClassName.endsWith("$NoiseInterpolatorSliceMixin")
                     || mixinClassName.endsWith("$RandomStateMixin")
                     || mixinClassName.endsWith("$NoiseGenBiomeRouterMixin")
+                    || mixinClassName.endsWith("$EndIslandMixin")
                     || mixinClassName.endsWith("$NoiseBasedAquiferDryMixin")
                     || mixinClassName.endsWith("$NoiseChunkVeinMixin")
                     || mixinClassName.endsWith("$BeardifierAccess")

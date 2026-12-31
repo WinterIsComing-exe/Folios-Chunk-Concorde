@@ -1,4 +1,4 @@
-# Folio's Chunk Concorde (`v1.1`)
+# Folio's Chunk Concorde (`v1.1.1`)
 
 Standalone, pure-JVM worldgen and pregeneration accelerator for **Minecraft 1.21.1 / NeoForge 21.1.268 / Java 21**.
 
@@ -31,6 +31,18 @@ Switch live or in `config/folioschunkconcorde.properties`:
 Full-run chunks per second (`measured_chunks / wall_clock_seconds`), median of the repeats, each compared only with unmodded on the **same runner**. GitHub runners have 4 vCPUs (2 physical cores) but different CPU models, so absolute chunks/s is not comparable between rows.
 
 **Protocol:** `.github/workflows/bench.yml`, warmup excluded, cold JVM per run, interleaved reps, fixed seed, `-Xms6G -Xmx6G` G1.
+
+### Version 1.1.1 (2026-12-31), a large server mod list
+
+78 mods from a real server, including Streams Reflowing, Terralith, Lithostitched, Create, Sable, ModernFix, Lithium and Noisiumed; radius 300, 3 reps, one runner. Nine of the server's mods are not on Modrinth and were left out, as was veinminer.
+
+| | Chunks/s (median) | vs unmodded |
+|---|---:|---:|
+| Unmodded | 16.55 | |
+| `supersonic` 1.1 | 17.59 | 1.06x |
+| `supersonic` 1.1.1 | **25.46** | 1.54x |
+
+1.1 was slow here because it made Streams Reflowing switch off its own shortcut for planning streams, so it read about four times as many terrain heights on one thread. Even with that fixed, that planning is the largest single cost on this list (about a third of profiler samples pass through the mod; no other mod reaches 10%), which is why the gain is below 2x. On `terratonic` the two versions measured the same (2.00x and 2.06x).
 
 ### Version 1.1 (2026-12-30), default settings, radius 300 (1,521 chunks), 3 reps
 
@@ -170,8 +182,14 @@ So `supersonic` does not reproduce unmodded decoration position for position, bu
 - **Scheduled block ticks** are reported but not judged: they differ between unmodded runs too.
 - **Block entity contents** are reported but not judged. In the stop-and-resume area one trial spawner differs between two unmodded runs.
 - Only the Overworld, on one seed. The Nether and the End are not checked.
+- The large server list above was run through the gate by hand: everything matched unmodded, including stopping and resuming, except sculk patches in one ancient city, which also differ between two unmodded runs.
 - Modpacks other than the ones above. Test yours before trusting it with a world you care about.
 - Features from other mods that keep static mutable state could misbehave under parallel `FEATURES`. The decoration check exercises only the mods listed above, and a rare race could escape it.
+
+### New in 1.1.1 (2026-12-31)
+- `RandomState.router()` returns vanilla's router to other mods again; only world generation itself is handed the compiled one.
+- The base height cache is gone (`baseHeightCache` in an old config is ignored). On the large list above under 1% of lookups hit it.
+- Together these let Streams Reflowing keep its stream-planning shortcut.
 
 ### New in 1.1 (2026-12-30), first release
 - Exact cell skipping (air and solid) and the dry-region water/lava shortcut. Skips read structure terrain shaping from the beardifier itself, including pieces that supply their own box.
@@ -209,6 +227,7 @@ Concorde uses `IMixinConfigPlugin` to yield overlapping hooks automatically (che
 | C2ME / Moonrise | **Not compatible for speed** — Concorde stands down; see [above](#running-beside-other-speed-mods) |
 | ChunkOpt / FastChunkGen / Sleepium / Polycore / ZeroSeek | Not tested — yields overlapping noise, light, IO, structure sync and parallel hooks |
 | Create | Supported — covered by the terrain gate and the decoration check |
+| Streams Reflowing | Works from 1.1.1 ([measured](#version-111-2026-12-31-a-large-server-mod-list)); 1.1 slowed it down |
 | Valkyrien Skies 2 / Cubic Chunks / Immersive Portals | Auto-yields noise and parallel hooks |
 
 ---

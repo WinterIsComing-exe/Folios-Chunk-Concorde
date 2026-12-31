@@ -69,7 +69,7 @@ With skipping off, an earlier build measured `1.43x`-`1.49x`. Cells are also com
 
 When a chunk is due to unload but generation still needs it, vanilla puts the unload back on the queue it is draining. The server thread then goes round that queue until the tick runs out. Concorde looks at each such chunk once per tick instead (`calmUnloading`, `/concorde toggle unload`). In one A/B run (radius 400, Xeon 6973P-C, 3 reps) this took `supersonic` from 53.30 to 57.51 chunks/s (+8%) and CPU time per chunk from about 68 to 63 ms. A flushing save behaves as in vanilla.
 
-**It also fixes a server that would not stop.** Stopping in the middle of a pregen could leave the server thread in that loop for good. In CI this happened in 3 of 8 stop-and-resume attempts before the fix, including one without Concorde installed, and in 0 of 32 after it.
+**It also fixes a server that would not stop.** Stopping in the middle of a pregen could leave the server thread in that loop for good. In CI this happened in 4 of 10 stop-and-resume attempts without the fix, including one without Concorde installed, and in 0 of 32 with it.
 
 ### More cores
 
@@ -145,22 +145,22 @@ Speed claims by other projects: [C2ME](https://modrinth.com/mod/c2me-fabric), [N
 
 ### Terrain gate
 `.github/workflows/terrain-gate.yml` runs on every source change (and by default before each manual benchmark). On a fixed seed it generates ten 9x9-chunk patches with unmodded (twice), `subsonic` and `supersonic` (three times), with two mod sets:
-- **Structures:** Terralith, Tectonic, Lithostitched, CTOV, When Dungeons Arise, Repurposed Structures, Dungeons & Taverns and Create, then `supersonic` again beside zFastNoise + Lithium + ModernFix, Noisiumed + Lithium + ModernFix, and Noisium + ModernFix. It also stops the server twice in the middle of a 2,401-chunk pregen, resumes it, and compares the result with unmodded.
+- **Structures:** Terralith, Tectonic, Lithostitched, CTOV, When Dungeons Arise, Repurposed Structures, Dungeons & Taverns and Create, then `supersonic` again beside zFastNoise + Lithium + ModernFix, Noisiumed + Lithium + ModernFix, and Noisium + ModernFix. It also stops the server twice in the middle of a 2,401-chunk pregen, resumes it, and compares the result with unmodded, leaving out the chunks that touch a few ocean structures: their seagrass and waterlogging depend on generation order, and unmodded differs from itself there when the order changes.
 - **Biomes:** Terralith, Tectonic, Lithostitched, Biomes O' Plenty (with TerraBlender), Towns and Towers, YUNG's Better Dungeons and YUNG's Better Strongholds.
 
 It fails on any difference in block states, biomes, heightmaps or structure data, a missing chunk, a bad palette, a density-compiler self-test failure, a parallel step error, or a server that does not stop.
 
 ### Decoration check
-`.github/workflows/decoration-check.yml` (run by hand) keeps decoration features on and generates 1,734 chunks per run with the gate's mod list: unmodded four times, `supersonic` three times, plus two controls. It failed nothing on 2026-12-30 (Create included): no new log errors, no missing chunks, and no block type's total outside unmodded variation (289 types).
+`.github/workflows/decoration-check.yml` (run by hand) keeps decoration features on and generates 1,734 chunks per run with the gate's mod list: unmodded four times, `supersonic` three times, plus two controls. It failed nothing on 2026-12-31 (Create included): no new log errors, no missing chunks, and no block type's total outside unmodded variation (289 types).
 
 Positions differ more than between unmodded runs, because decoration depends on the order chunks are decorated in. Counted on positions where three unmodded runs agree:
 
 | Run | Positions changed |
 |---|---:|
-| Unmodded | 65,102 |
-| `subsonic` | 80,935 |
-| `supersonic` (three runs) | 122,779 - 146,430 |
-| Unmodded, chunks requested in another order | 274,874 |
+| Unmodded | 80,336 |
+| `subsonic` | 88,003 |
+| `supersonic` (three runs) | 129,026 - 132,526 |
+| Unmodded, chunks requested in another order | 263,008 |
 
 So `supersonic` does not reproduce unmodded decoration position for position, but stays well inside what changing the generation order does. The most common swaps are the same kinds as in the reordered run (which of two overlapping blobs was placed first).
 

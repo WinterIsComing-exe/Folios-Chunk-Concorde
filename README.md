@@ -168,6 +168,7 @@ So `supersonic` does not reproduce unmodded decoration position for position, bu
 - **Decoration features** (trees, ores, vegetation) are removed for the comparison, because two unmodded servers already differ with them on. The decoration check above covers totals and errors, not exact positions.
 - **Mineshafts**, vanilla and modded, are removed from the strict cases. A spider corridor remembers whether it has placed its spawner, which changes the random numbers later chunks draw, so the result depends on which chunk is decorated first. Unmodded has the same dependence; Repurposed Structures' ocean mineshafts differed between two unmodded runs. The gate reports the vanilla case without failing. Use `subsonic` if you need it to match.
 - **Scheduled block ticks** are reported but not judged: they differ between unmodded runs too.
+- **Block entity contents** are reported but not judged. In the stop-and-resume area one trial spawner differs between two unmodded runs.
 - Only the Overworld, on one seed. The Nether and the End are not checked.
 - Modpacks other than the ones above. Test yours before trusting it with a world you care about.
 - Features from other mods that keep static mutable state could misbehave under parallel `FEATURES`. The decoration check exercises only the mods listed above, and a rare race could escape it.

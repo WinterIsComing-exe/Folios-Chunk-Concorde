@@ -3,6 +3,7 @@ package com.folios.folioschunkconcorde.mixin;
 import java.util.function.BooleanSupplier;
 import com.folios.folioschunkconcorde.CellAirBounds;
 import com.folios.folioschunkconcorde.EndIslandCache;
+import com.folios.folioschunkconcorde.SurfaceBiomeLookup;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde1.BiomeMaskHolder;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde1.ConcordeConfig;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde1.ConcordeConfig.ConfigSnapshot;
@@ -42,6 +43,7 @@ import net.minecraft.server.level.ChunkHolder;
 import net.minecraft.server.level.ChunkMap;
 import net.minecraft.server.level.GenerationChunkHolder;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.WorldGenRegion;
 import net.minecraft.util.RandomSource;
 import net.minecraft.util.StaticCache2D;
 import net.minecraft.util.thread.BlockableEventLoop;
@@ -1163,6 +1165,12 @@ public final class FoliosChunkConcordeMixin {
                 SurfaceCompiler.clearSingleBiome();
                 if (cfg.enabled && cfg.surfaceCompiler) {
                     ruleSource = SurfaceCompiler.sliceForChunk(ruleSource, chunk, biomeManager, biomes);
+                    BiomeManager.NoiseBiomeSource source =
+                            ((BiomeManagerAccessor) (Object) biomeManager).concorde$getNoiseBiomeSource();
+                    if (source.getClass() == WorldGenRegion.class) {
+                        biomeManager = biomeManager.withDifferentSource(
+                                new SurfaceBiomeLookup((WorldGenRegion) source, chunk.getPos()));
+                    }
                 }
                 original.call(randomState, biomeManager, biomes, useLegacyRandom, ctx, chunk, noiseChunk, ruleSource);
             } finally {

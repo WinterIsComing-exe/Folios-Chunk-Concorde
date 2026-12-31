@@ -5,7 +5,6 @@ import com.folios.folioschunkconcorde.FoliosChunkConcorde2.FastChunkNbt;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde2.ParallelMailbox;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde2.SlipstreamIO;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde3.PlacementStreams;
-import com.folios.folioschunkconcorde.FoliosChunkConcorde4.BaseHeightCache;
 import com.folios.folioschunkconcorde.mixin.FoliosChunkConcordeMixin.BiomeManagerAccessor;
 import com.folios.folioschunkconcorde.mixin.FoliosChunkConcordeMixin.LevelChunkSectionAccessor;
 import com.google.common.collect.ImmutableMap;
@@ -183,7 +182,6 @@ public final class FoliosChunkConcorde1 {
         SurfaceCompiler.clearCaches();
         FoliosChunkConcorde3.clearAllCaches();
         FoliosChunkConcorde4.clearCaches();
-        BaseHeightCache.clear();
         FastChunkNbt.clearCaches();
     }
 
@@ -317,7 +315,6 @@ public final class FoliosChunkConcorde1 {
             public final boolean jaggedGuard;
             public final boolean dfCse;
             public final boolean wrapShortCircuit;
-            public final boolean baseHeightCache;
             public final boolean surfaceCompiler;
             public final boolean placementStreams;
             public final boolean fastOre;
@@ -338,7 +335,7 @@ public final class FoliosChunkConcorde1 {
 
             ConfigSnapshot(int version, boolean enabled, String profile,
                            boolean noiseBanding, boolean strictIntervalBanding, boolean jaggedGuard,
-                           boolean dfCse, boolean wrapShortCircuit, boolean baseHeightCache,
+                           boolean dfCse, boolean wrapShortCircuit,
                            boolean surfaceCompiler, boolean placementStreams, boolean fastOre,
                            boolean fastJigsaw, boolean jigsawLayout,
                            boolean fastLightSources, boolean checkDynamicLightBlocks,
@@ -354,7 +351,6 @@ public final class FoliosChunkConcorde1 {
                 this.jaggedGuard = jaggedGuard;
                 this.dfCse = dfCse;
                 this.wrapShortCircuit = wrapShortCircuit;
-                this.baseHeightCache = baseHeightCache;
                 this.surfaceCompiler = surfaceCompiler;
                 this.placementStreams = placementStreams;
                 this.fastOre = fastOre;
@@ -408,7 +404,6 @@ public final class FoliosChunkConcorde1 {
             boolean jaggedGuard = c.jaggedGuard;
             boolean dfCse = c.dfCse;
             boolean wrapShortCircuit = c.wrapShortCircuit;
-            boolean baseHeightCache = c.baseHeightCache;
             boolean surfaceCompiler = c.surfaceCompiler;
             boolean placementStreams = c.placementStreams;
             boolean fastOre = c.fastOre;
@@ -435,7 +430,6 @@ public final class FoliosChunkConcorde1 {
                     case "jagged" -> jaggedGuard = (Boolean) val;
                     case "cse" -> dfCse = (Boolean) val;
                     case "wrapsc" -> wrapShortCircuit = (Boolean) val;
-                    case "baseheight" -> baseHeightCache = (Boolean) val;
                     case "surface" -> surfaceCompiler = (Boolean) val;
                     case "placement" -> placementStreams = (Boolean) val;
                     case "ore" -> fastOre = (Boolean) val;
@@ -457,7 +451,7 @@ public final class FoliosChunkConcorde1 {
             }
             return new ConfigSnapshot(ver, enabled, profile,
                     noiseBanding, strictIntervalBanding, jaggedGuard,
-                    dfCse, wrapShortCircuit, baseHeightCache,
+                    dfCse, wrapShortCircuit,
                     surfaceCompiler, placementStreams, fastOre,
                     fastJigsaw, jigsawLayout,
                     fastLightSources, checkDynamicLightBlocks,
@@ -476,7 +470,6 @@ public final class FoliosChunkConcorde1 {
                 case "jagged" -> !c.jaggedGuard;
                 case "cse" -> !c.dfCse;
                 case "wrapsc" -> !c.wrapShortCircuit;
-                case "baseheight" -> !c.baseHeightCache;
                 case "surface" -> !c.surfaceCompiler;
                 case "placement" -> !c.placementStreams;
                 case "ore" -> !c.fastOre;
@@ -578,7 +571,6 @@ public final class FoliosChunkConcorde1 {
                     getBool(props, "jaggedGuard", true),
                     getBool(props, "dfCse", true),
                     getBool(props, "wrapShortCircuit", true),
-                    getBool(props, "baseHeightCache", true),
                     getBool(props, "surfaceCompiler", true),
                     getBool(props, "placementStreams", true),
                     getBool(props, "fastOre", true),
@@ -621,7 +613,6 @@ public final class FoliosChunkConcorde1 {
             props.setProperty("jaggedGuard", Boolean.toString(c.jaggedGuard));
             props.setProperty("dfCse", Boolean.toString(c.dfCse));
             props.setProperty("wrapShortCircuit", Boolean.toString(c.wrapShortCircuit));
-            props.setProperty("baseHeightCache", Boolean.toString(c.baseHeightCache));
             props.setProperty("surfaceCompiler", Boolean.toString(c.surfaceCompiler));
             props.setProperty("placementStreams", Boolean.toString(c.placementStreams));
             props.setProperty("fastOre", Boolean.toString(c.fastOre));
@@ -680,6 +671,7 @@ public final class FoliosChunkConcorde1 {
                     || mixinClassName.endsWith("$NoiseChunkSliceBandMixin")
                     || mixinClassName.endsWith("$NoiseInterpolatorSliceMixin")
                     || mixinClassName.endsWith("$RandomStateMixin")
+                    || mixinClassName.endsWith("$NoiseGenBiomeRouterMixin")
                     || mixinClassName.endsWith("$NoiseBasedAquiferDryMixin")
                     || mixinClassName.endsWith("$NoiseChunkVeinMixin")
                     || mixinClassName.endsWith("$BeardifierAccess")
@@ -689,8 +681,7 @@ public final class FoliosChunkConcorde1 {
                     && (ModFlags.HAS_C2ME || ModFlags.HAS_MOONRISE || ModFlags.HAS_NOISE_BOOST
                     || ModFlags.HAS_VS2 || ModFlags.HAS_CUBIC)) return false;
 
-            if ((mixinClassName.endsWith("$NoiseChunkWrapPrelimMixin")
-                    || mixinClassName.endsWith("$NoiseGenBaseHeightMixin"))
+            if (mixinClassName.endsWith("$NoiseChunkWrapPrelimMixin")
                     && (ModFlags.HAS_C2ME || ModFlags.HAS_MOONRISE
                     || ModFlags.HAS_VS2 || ModFlags.HAS_CUBIC)) return false;
 
@@ -799,8 +790,6 @@ public final class FoliosChunkConcorde1 {
         public static final LongAdder noiseNanos = new LongAdder();
 
         public static final LongAdder wrapShortCircuits = new LongAdder();
-        public static final LongAdder baseHeightHits = new LongAdder();
-        public static final LongAdder baseHeightMisses = new LongAdder();
 
         public static final LongAdder surfaceChunksSliced = new LongAdder();
         public static final LongAdder surfaceRulesBefore = new LongAdder();
@@ -854,8 +843,6 @@ public final class FoliosChunkConcorde1 {
             spireExtends.reset();
             noiseNanos.reset();
             wrapShortCircuits.reset();
-            baseHeightHits.reset();
-            baseHeightMisses.reset();
             surfaceChunksSliced.reset();
             surfaceRulesBefore.reset();
             surfaceRulesAfter.reset();
@@ -925,7 +912,6 @@ public final class FoliosChunkConcorde1 {
             ConcordeConfig.ConfigSnapshot cfg = ConcordeConfig.current();
             long nc = Math.max(1L, noiseChunksBanded.sum());
             long sc = Math.max(1L, surfaceChunksSliced.sum());
-            long bhHit = baseHeightHits.sum(), bhTot = Math.max(1L, bhHit + baseHeightMisses.sum());
             long sBefRaw = surfaceRulesBefore.sum();
             double sTrim = sBefRaw <= 0L ? 0.0 : Math.max(0.0, 100.0 * (1.0 - (double) surfaceRulesAfter.sum() / sBefRaw));
             long oTot = Math.max(1L, oreSectionsChecked.sum() + oreSectionsSkipped.sum());
@@ -943,11 +929,10 @@ public final class FoliosChunkConcorde1 {
                             noiseIntervalsProved.sum(), FoliosChunkConcorde4.lastIntvFail(),
                             provedCeilingSum.sum() / Math.max(1L, noiseIntervalsProved.sum()), spireExtends.sum(), airCellsSkipped.sum(),
                             solidCellsAnswered.sum(), fillsKept.sum()),
-                    String.format(Locale.ROOT, "DFGRAPH: cseDedup=%d pure=%d compiled=%d fastNoise=%s finalCls=%s wrapSC=%d | baseH=%.1f%%(%d/%d)",
+                    String.format(Locale.ROOT, "DFGRAPH: cseDedup=%d pure=%d compiled=%d fastNoise=%s finalCls=%s wrapSC=%d",
                             FoliosChunkConcorde4.lastDedupedCount(), FoliosChunkConcorde4.lastPureCount(),
                             FoliosChunkConcorde4.lastCompiledCount(), FoliosChunkConcorde4.lastFastNoise(),
-                            FoliosChunkConcorde4.lastFinalCls(), wrapShortCircuits.sum(),
-                            100.0 * bhHit / bhTot, bhHit, bhTot),
+                            FoliosChunkConcorde4.lastFinalCls(), wrapShortCircuits.sum()),
                     String.format(Locale.ROOT, "SURFACE: chunks=%d avg=%.2fms | trimmed=%.1f%% singleBio=%d | lightSecSkip=%d",
                             surfaceChunksSliced.sum(), (surfaceNanos.sum() / 1e6) / sc,
                             sTrim, surfaceSingleBiome.sum(), lightSecSkipped.sum()),
@@ -1700,11 +1685,11 @@ public final class FoliosChunkConcorde1 {
                                 Boolean val = ConcordeConfig.toggle(mod);
                                 if (val == null) {
                                     ctx.getSource().sendFailure(Component.literal(
-                                            "all|banding|strictbanding|jagged|cse|wrapsc|baseheight|surface|placement|ore|jigsaw|jigsawlayout|fastlight|dynlight|parallel|spawnpar|directnbt|deflate|unload|stages|debug"));
+                                            "all|banding|strictbanding|jagged|cse|wrapsc|surface|placement|ore|jigsaw|jigsawlayout|fastlight|dynlight|parallel|spawnpar|directnbt|deflate|unload|stages|debug"));
                                     return 0;
                                 }
                                 if (mod.equals("cse") || mod.equals("wrapsc") || mod.equals("surface")
-                                        || mod.equals("placement") || mod.equals("ore") || mod.equals("baseheight")
+                                        || mod.equals("placement") || mod.equals("ore")
                                         || mod.equals("jigsaw")) {
                                     clearAllCaches();
                                 }

@@ -20,7 +20,6 @@ import com.folios.folioschunkconcorde.FoliosChunkConcorde3.PlacedFeatureDuck;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde3.PlacementStreams;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde3.StructureTemplateDuck;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde4;
-import com.folios.folioschunkconcorde.FoliosChunkConcorde4.BaseHeightCache;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde4.FastImprovedNoise;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde4.FastPerlinSampler;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde4.RandomStateDuck;
@@ -46,7 +45,6 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.util.StaticCache2D;
 import net.minecraft.util.thread.BlockableEventLoop;
 import net.minecraft.util.valueproviders.IntProvider;
-import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.biome.Biome;
@@ -660,56 +658,33 @@ public final class FoliosChunkConcordeMixin {
     public abstract static class RandomStateMixin implements RandomStateDuck {
         @Unique private volatile RouterProfile concorde$profile;
         @Unique private volatile NoiseRouter concorde$rawRouter;
-        @Unique private final int concorde$genId = FoliosChunkConcorde4.nextGenId();
 
         @Override public RouterProfile concorde$getProfile() { return concorde$profile; }
         @Override public void concorde$setProfile(RouterProfile profile) { this.concorde$profile = profile; }
         @Override public NoiseRouter concorde$getRawRouter() { return concorde$rawRouter; }
         @Override public void concorde$setRawRouter(NoiseRouter raw) { this.concorde$rawRouter = raw; }
-        @Override public int concorde$getGenId() { return concorde$genId; }
-
-        @Inject(method = "router", at = @At("RETURN"), cancellable = true)
-        private void concorde$optimizedRouter(CallbackInfoReturnable<NoiseRouter> cir) {
-            if (FoliosChunkConcorde4.isCompiling()) return;
-            NoiseRouter ret = cir.getReturnValue();
-            if (concorde$rawRouter == null && ret != null) {
-                concorde$rawRouter = ret;
-            }
-            ConfigSnapshot cfg = ConcordeConfig.current();
-            if (!cfg.enabled || !cfg.dfCse) {
-                if (concorde$rawRouter != null && ret != concorde$rawRouter) {
-                    cir.setReturnValue(concorde$rawRouter);
-                }
-                return;
-            }
-            RouterProfile prof = FoliosChunkConcorde4.getOrCompile((RandomState) (Object) this);
-            if (prof != null && prof.optimizedRouter != null) {
-                cir.setReturnValue(prof.optimizedRouter);
-            }
-        }
     }
 
     /* =========================================================================
      * 6. NOISE-GEN MIXINS (B1 Scratch-Buffer Slab + O(1) Solid Collapse!)
      * ========================================================================= */
+    /**
+     * The biome step builds its climate sampler from the router, so it is handed the
+     * compiled one here, as the NoiseChunk constructor is above. RandomState.router()
+     * itself stays vanilla: other mods inspect it, and Streams Reflowing drops its own
+     * shortcut for planning streams when it finds anything else there.
+     */
     @Mixin(NoiseBasedChunkGenerator.class)
-    public abstract static class NoiseGenBaseHeightMixin {
-        @WrapMethod(method = "getBaseHeight")
-        private int concorde$baseHeightCache(int x, int z, Heightmap.Types type,
-                                             LevelHeightAccessor level, RandomState random,
-                                             Operation<Integer> original) {
-            if ((Object) this.getClass() != NoiseBasedChunkGenerator.class) {
-                return original.call(x, z, type, level, random);
-            }
+    public abstract static class NoiseGenBiomeRouterMixin {
+        @WrapOperation(method = "doCreateBiomes",
+                at = @At(value = "INVOKE",
+                        target = "Lnet/minecraft/world/level/levelgen/RandomState;router()Lnet/minecraft/world/level/levelgen/NoiseRouter;"),
+                require = 0)
+        private NoiseRouter concorde$compiledClimate(RandomState random, Operation<NoiseRouter> original) {
+            RouterProfile prof = FoliosChunkConcorde4.getProfileSnapshot(random);
             ConfigSnapshot cfg = ConcordeConfig.current();
-            if (!cfg.enabled || !cfg.baseHeightCache) {
-                return original.call(x, z, type, level, random);
-            }
-            int hit = BaseHeightCache.getOrNull(this, random, level, x, z, type);
-            if (hit != Integer.MIN_VALUE) return hit;
-            int val = original.call(x, z, type, level, random);
-            BaseHeightCache.put(this, random, level, x, z, type, val);
-            return val;
+            if (prof != null && cfg.enabled && cfg.dfCse) return prof.optimizedRouter;
+            return original.call(random);
         }
     }
 

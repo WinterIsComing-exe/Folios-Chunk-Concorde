@@ -39,7 +39,7 @@
     "FoliosChunkConcordeMixin$NoiseChunkSliceBandMixin",
     "FoliosChunkConcordeMixin$NoiseInterpolatorSliceMixin",
     "FoliosChunkConcordeMixin$RandomStateMixin",
-    "FoliosChunkConcordeMixin$NoiseGenBaseHeightMixin",
+    "FoliosChunkConcordeMixin$NoiseGenBiomeRouterMixin",
     "FoliosChunkConcordeMixin$NoiseGenDoFillMixin",
     "FoliosChunkConcordeMixin$NoiseFillKeeperMixin",
     "FoliosChunkConcordeMixin$SurfaceSystemMixin",

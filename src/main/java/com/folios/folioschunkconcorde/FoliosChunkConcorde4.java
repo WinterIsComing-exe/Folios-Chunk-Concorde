@@ -8,10 +8,7 @@ import net.minecraft.core.Holder;
 import net.minecraft.util.CubicSpline;
 import net.minecraft.util.Mth;
 import net.minecraft.util.ToFloatFunction;
-import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.levelgen.DensityFunction;
-import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.NoiseRouter;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.synth.ImprovedNoise;
@@ -43,7 +40,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Pure-JVM Density Graph, ASM Hidden-Class Compiler, FastNoiseSampler (int[512] ImprovedNoise),
- * Sound Interval Upper-Bound & BaseHeight Engine (Concorde v8.0 Phase B3).
+ * Sound Interval Upper-Bound Engine (Concorde v8.0 Phase B3).
  */
 public final class FoliosChunkConcorde4 {
     private FoliosChunkConcorde4() { }
@@ -53,7 +50,6 @@ public final class FoliosChunkConcorde4 {
         void concorde$setProfile(RouterProfile profile);
         NoiseRouter concorde$getRawRouter();
         void concorde$setRawRouter(NoiseRouter raw);
-        int concorde$getGenId();
     }
 
     public interface CompiledDfHandle {
@@ -61,7 +57,6 @@ public final class FoliosChunkConcorde4 {
         DensityFunction concorde$withDeps(DensityFunction[] deps);
     }
 
-    private static final AtomicInteger NEXT_GEN_ID = new AtomicInteger(1);
     private static volatile int LAST_PURE_COUNT = 0;
     private static volatile int LAST_DEDUPED_COUNT = 0;
     private static volatile int LAST_COMPILED_COUNT = 0;
@@ -76,7 +71,6 @@ public final class FoliosChunkConcorde4 {
     private static final double[] UNKNOWN_INTERVAL = new double[]{Double.NEGATIVE_INFINITY, Double.POSITIVE_INFINITY};
     private static final double[] ZERO_INTERVAL = new double[]{0.0, 0.0};
 
-    public static int nextGenId() { return NEXT_GEN_ID.getAndIncrement(); }
     public static int lastPureCount() { return LAST_PURE_COUNT; }
     public static int lastDedupedCount() { return LAST_DEDUPED_COUNT; }
     public static int lastCompiledCount() { return LAST_COMPILED_COUNT; }
@@ -1618,116 +1612,5 @@ public final class FoliosChunkConcorde4 {
         if (t <= 0.0) return fromV;
         if (t >= 1.0) return toV;
         return fromV + t * (toV - fromV);
-    }
-
-    /* =========================================================================
-     * 6. 4096-SLOT (2-WAY ASSOCIATIVE) BASE HEIGHT CACHE
-     * ========================================================================= */
-    public static final class BaseHeightCache {
-        private static final int BUCKETS = 2048;
-        private static final int MASK = BUCKETS - 1;
-        private static final int SLOTS = BUCKETS * 2;
-        private static final AtomicInteger EPOCH = new AtomicInteger(1);
-
-        private static final class Ring {
-            final long[] keys = new long[SLOTS];
-            final int[] epochs = new int[SLOTS];
-            final int[] genIds = new int[SLOTS];
-            final int[] genHashes = new int[SLOTS];
-            final int[] minYs = new int[SLOTS];
-            final int[] heights = new int[SLOTS];
-            final byte[] typeOrd = new byte[SLOTS];
-            final int[] vals = new int[SLOTS];
-            final byte[] lru = new byte[BUCKETS];
-        }
-
-        private static final ThreadLocal<Ring> TL_RING = ThreadLocal.withInitial(Ring::new);
-
-        private static int idOf(Object generator, RandomState rs) {
-            if ((Object) rs instanceof RandomStateDuck duck) return duck.concorde$getGenId();
-            return System.identityHashCode(rs != null ? rs : generator);
-        }
-
-        private static int bucket(int x, int z, int typeIdx) {
-            long h = FoliosChunkConcorde1.mix64(
-                    ((long) x * 0x9E3779B97F4A7C15L)
-                            ^ ((long) z * 0xBF58476D1CE4E5B9L)
-                            ^ (typeIdx * 0x94D049BB133111EBL));
-            return (int) h & MASK;
-        }
-
-        public static int getOrNull(Object generator, RandomState rs, LevelHeightAccessor level,
-                                    int x, int z, Heightmap.Types type) {
-            int epoch = EPOCH.get();
-            int genId = idOf(generator, rs);
-            int genHash = System.identityHashCode(generator);
-            int typeIdx = type.ordinal();
-            long key = ChunkPos.asLong(x, z);
-            int minY = level.getMinBuildHeight();
-            int h = level.getHeight();
-            Ring r = TL_RING.get();
-            int b = bucket(x, z, typeIdx);
-            int s0 = b << 1;
-            if (r.epochs[s0] == epoch && r.keys[s0] == key && r.genIds[s0] == genId
-                    && r.genHashes[s0] == genHash && r.typeOrd[s0] == (byte) typeIdx
-                    && r.minYs[s0] == minY && r.heights[s0] == h) {
-                r.lru[b] = 1;
-                ConcordeTelemetry.baseHeightHits.increment();
-                return r.vals[s0];
-            }
-            int s1 = s0 | 1;
-            if (r.epochs[s1] == epoch && r.keys[s1] == key && r.genIds[s1] == genId
-                    && r.genHashes[s1] == genHash && r.typeOrd[s1] == (byte) typeIdx
-                    && r.minYs[s1] == minY && r.heights[s1] == h) {
-                r.lru[b] = 0;
-                ConcordeTelemetry.baseHeightHits.increment();
-                return r.vals[s1];
-            }
-            return Integer.MIN_VALUE;
-        }
-
-        public static void put(Object generator, RandomState rs, LevelHeightAccessor level,
-                               int x, int z, Heightmap.Types type, int value) {
-            int epoch = EPOCH.get();
-            int genId = idOf(generator, rs);
-            int genHash = System.identityHashCode(generator);
-            int typeIdx = type.ordinal();
-            long key = ChunkPos.asLong(x, z);
-            int minY = level.getMinBuildHeight();
-            int h = level.getHeight();
-            Ring r = TL_RING.get();
-            int b = bucket(x, z, typeIdx);
-            int s0 = b << 1;
-            int s1 = s0 | 1;
-            int slot;
-            boolean isOverwrite = false;
-            if (r.epochs[s0] == epoch && r.keys[s0] == key && r.genIds[s0] == genId
-                    && r.genHashes[s0] == genHash && r.typeOrd[s0] == (byte) typeIdx
-                    && r.minYs[s0] == minY && r.heights[s0] == h) {
-                slot = s0;
-                isOverwrite = true;
-            } else if (r.epochs[s1] == epoch && r.keys[s1] == key && r.genIds[s1] == genId
-                    && r.genHashes[s1] == genHash && r.typeOrd[s1] == (byte) typeIdx
-                    && r.minYs[s1] == minY && r.heights[s1] == h) {
-                slot = s1;
-                isOverwrite = true;
-            } else {
-                slot = (r.lru[b] == 0) ? s0 : s1;
-            }
-            r.lru[b] = (byte) ((slot & 1) ^ 1);
-            r.epochs[slot] = epoch;
-            r.keys[slot] = key;
-            r.genIds[slot] = genId;
-            r.genHashes[slot] = genHash;
-            r.typeOrd[slot] = (byte) typeIdx;
-            r.minYs[slot] = minY;
-            r.heights[slot] = h;
-            r.vals[slot] = value;
-            if (!isOverwrite) ConcordeTelemetry.baseHeightMisses.increment();
-        }
-
-        public static void clear() {
-            EPOCH.incrementAndGet();
-        }
     }
 }

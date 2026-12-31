@@ -41,7 +41,7 @@ Full-run chunks per second (`measured_chunks / wall_clock_seconds`), median of t
 
 The slowest `supersonic` run against the fastest unmodded run was `1.89x` and `1.99x`.
 
-**Expect about 2x, more on longer runs, and no guarantee.** Other runs of this engine on `terratonic` measured `2.29x` (radius 400, Xeon 6973P-C) and `2.38x` (radius 400, EPYC 7763, [core scaling](#more-cores) run). Results depend on the CPU, the run length, the modpack and [the other mods installed](#running-beside-other-speed-mods). One radius 2528 run of an earlier build (100,489 chunks, Terralith and Tectonic, EPYC 7763) finished at 37.61 chunks/s with no errors and at least 3.1 GB of heap free.
+**Expect about 2x, more on longer runs, and no guarantee.** Other runs of this engine on `terratonic` at radius 400 measured `2.15x` to `2.38x` (Xeon 6973P-C, and two [core scaling](#more-cores) runs on EPYC 7763). Results depend on the CPU, the run length, the modpack and [the other mods installed](#running-beside-other-speed-mods). One radius 2528 run of an earlier build (100,489 chunks, Terralith and Tectonic, EPYC 7763) finished at 37.61 chunks/s with no errors and at least 3.1 GB of heap free.
 
 ### Where the speed comes from: skipping cells, exactly
 
@@ -73,20 +73,20 @@ When a chunk is due to unload but generation still needs it, vanilla puts the un
 
 ### More cores
 
-GitHub runners have only 2 physical cores, so anything above that is **an estimate, not a measurement**. From `.github/workflows/scaling.yml` (Terralith + Tectonic, radius 400, 2 runs each, EPYC 7763, server pinned to N CPUs):
+GitHub runners have only 2 physical cores, so anything above that is **an estimate, not a measurement**. From `.github/workflows/scaling.yml` (Terralith + Tectonic, radius 400, EPYC 7763, server pinned to N CPUs; the range of two separate workflow runs, each a median of 2):
 
 | Measured, CPUs | Unmodded chunks/s | `supersonic` chunks/s | Ratio |
 |---|---:|---:|---:|
-| 1 | 6.7 | 13.7 | 2.05x |
-| 2 (two physical cores) | 9.8 | 21.1 | 2.14x |
-| 4 (two threads per core) | 15.9 | 37.9 | 2.38x |
+| 1 | 6.6-6.7 | 13.7-14.1 | 2.05x-2.14x |
+| 2 (two physical cores) | 9.1-9.8 | 19.7-21.1 | 2.14x-2.17x |
+| 4 (two threads per core) | 15.9-17.2 | 37.1-37.9 | 2.15x-2.38x |
 
 | Estimate, physical cores | Unmodded chunks/s | `supersonic` chunks/s |
 |---|---:|---:|
-| 4 | 20-24 | 63-68 |
-| 6 | 20-29 | 80-93 |
-| 8 | 20-33 | 93-114 |
-| 16 | 20-40 | 121-170 |
+| 4 | 20-27 | 63-68 |
+| 6 | 20-34 | 80-93 |
+| 8 | 20-38 | 93-115 |
+| 16 | 20-42 | 121-176 |
 
 The estimate keeps the busiest one-at-a-time resource serial, divides the rest across cores, matches the model to the 2-core measurement and applies the gain seen from two threads per core. The low figure assumes the serial part is twice as large as measured. It cannot see memory bandwidth, cache, clock drop or lock contention that only appears with many threads, so treat it as a ceiling to check, not a promise. The busiest serial step costs about 4 ms per chunk (server thread) against about 25 ms in unmodded (worldgen mailbox). `.github/scaling.py` also runs by hand in the dev container, if you have a bigger machine.
 

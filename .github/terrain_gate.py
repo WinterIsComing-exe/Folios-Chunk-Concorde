@@ -136,6 +136,16 @@ def dump_threads(label, shell_pid):
             shown += 1
 
 
+def dump_threads(label, lines):
+    """A server that stops making progress is a bug; say where every thread was."""
+    print(f"[gate] {label} stalled. Last log lines:\n" + "".join(lines[-40:]), flush=True)
+    for row in subprocess.run(["jcmd", "-l"], capture_output=True, text=True, timeout=60).stdout.splitlines():
+        pid = row.split(" ", 1)[0]
+        if pid.isdigit() and "JCmd" not in row:
+            print(subprocess.run(["jcmd", pid, "Thread.print", "-l"], capture_output=True, text=True,
+                                 timeout=120).stdout, flush=True)
+
+
 def generate(label, mode, mineshafts=False, extra_jars=(), features=False, pattern="region",
              centers=CENTERS, radius=RADIUS, restarts=0, freeze=True, props=None):
     """Pregenerate every centre and read the chunks back. With restarts, the server is stopped that
@@ -204,6 +214,7 @@ def generate(label, mode, mineshafts=False, extra_jars=(), features=False, patte
         while True:
             left = limit - (time.monotonic() - start)
             if left <= 0:
+                dump_threads(label, lines)
                 raise TimeoutError(f"gate[{label}] timed out before '{needle}'")
             try:
                 line = q.get(timeout=left)

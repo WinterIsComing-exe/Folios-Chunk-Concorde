@@ -14,7 +14,7 @@ Standalone, pure-JVM worldgen and pregeneration accelerator for **Minecraft 1.21
 
 | Mode | Description | When to Use |
 |---|---|---|
-| **`supersonic`** *(default)* | All single-thread optimizations + conflict-aware parallel `SURFACE`, `CARVERS`, and `FEATURES` stage DAG with live autosave protection | Multi-core servers (`>= 2` cores, `>= 2.5 GiB` heap) and pregeneration |
+| **`supersonic`** *(default)* | All single-thread optimizations + conflict-aware parallel `SURFACE`, `CARVERS`, and `FEATURES` stage DAG with live autosave protection; structure starts on a thread of their own | Multi-core servers (`>= 2` cores, `>= 2.5 GiB` heap) and pregeneration |
 | **`subsonic`** | Single-thread optimizations only (deterministic owner execution) | Low-core/low-RAM hosts or strict single-thread troubleshooting |
 
 Switch live or in `config/folioschunkconcorde.properties`:
@@ -31,6 +31,20 @@ Switch live or in `config/folioschunkconcorde.properties`:
 Full-run chunks per second (`measured_chunks / wall_clock_seconds`), median of the repeats, each compared only with unmodded on the **same runner**. GitHub runners have 4 vCPUs (2 physical cores) but different CPU models, so absolute chunks/s is not comparable between rows.
 
 **Protocol:** `.github/workflows/bench.yml`, warmup excluded, cold JVM per run, interleaved reps, fixed seed, `-Xms6G -Xmx6G` G1.
+
+### Version 1.1.1 (2027-01-01), five kinds of world
+
+Median of 3 runs each, radius 400 (2,601 chunks; the server list radius 300, 1,521 chunks), all three columns interleaved on one runner per row. The middle column is the build of 2026-12-31.
+
+| World | Unmodded chunks/s | 12-31 build | Current |
+|---|---:|---:|---:|
+| Modded End (Nullscape, BetterEnd, YUNG's End Island, Biomes O' Plenty, Dungeons & Taverns, Lithostitched) | 11.94 | 14.89 (1.25x) | **35.09 (2.94x)** |
+| Overworld, Terralith + Tectonic + Lithostitched | 24.93 | 55.39 (2.22x) | **56.53 (2.27x)** |
+| Overworld, no worldgen mods | 28.59 | 56.84 (1.99x) | **58.47 (2.05x)** |
+| Modded Nether (Amplified Nether, Biomes O' Plenty, YUNG's Fortresses, Lithostitched) | 30.75 | 55.44 (1.80x) | **56.98 (1.85x)** |
+| Server list of 78 mods (below) | 14.58 | 25.00 (1.71x) | **25.10 (1.72x)** |
+
+The Nether runs of the current build spread from 51.88 to 76.11, so read that row loosely. Before and after pairs on one runner, which isolate single changes, measured +15% in that Nether set for the surface biome change, +16% in the End for the structure thread and +9% there for the block read change. The Overworld changed by a few percent at most.
 
 ### Version 1.1.1 (2026-12-31), a large server mod list
 
@@ -72,6 +86,17 @@ Range values reported by other mods' density functions are not trusted: Tectonic
 If another mod's mixin changes one of the classes that decide which block goes where (`NoiseChunk`, `Beardifier`, `Aquifer`, `DensityFunctions`, `CubicSpline`, `OreVeinifier`, `MaterialRuleList`, including classes nested in them), Concorde cannot know what was changed, so it computes everything. The log then says `[Concorde cells] not skipping cells: [...]`. A few patches whose code was read and found not to change results are allowed: Lithostitched (beardifier adaptation, `mapAll` memoisation), Noisium and Noisiumed (material rule chain, biome writes) and ModernFix (allocation and biome caching patches).
 
 With skipping off, an earlier build measured `1.43x`-`1.49x`. Cells are also computed normally near structures that shape terrain, and in chunks that blend with chunks from an older version.
+
+### What else is shortened, exactly
+
+- **Structure starts** run on a thread of their own, one chunk at a time and in the order vanilla asks for them. In vanilla they run on the queue that hands out all other generation work, so one slow structure left the other cores waiting.
+- **Surface painting** reads each 4x4x4 biome cell once per chunk. Where the eight cells around a block hold the same biome, it also skips vanilla's jittered search for the nearest one, which cannot change the answer there. If another mod hooks that search, every block goes through it as before.
+- **Decoration** block reads reuse the last chunk looked up instead of finding it again for every block.
+- **End islands:** vanilla samples noise 625 times per call to its island function; Concorde remembers the samples.
+
+### Where the time goes now
+
+Profiled in CI on 4 vCPUs: waiting on locks was close to zero and garbage collection about 1% of the run, so neither is what limits speed. The largest cost is Perlin noise sampling. In the modded End, structure starts are still one at a time and keep one core busy by themselves.
 
 ### The older height shortcut
 
@@ -156,9 +181,12 @@ Speed claims by other projects: [C2ME](https://modrinth.com/mod/c2me-fabric), [N
 ## Parity and Safety
 
 ### Terrain gate
-`.github/workflows/terrain-gate.yml` runs on every source change (and by default before each manual benchmark). On a fixed seed it generates ten 9x9-chunk patches with unmodded (twice), `subsonic` and `supersonic` (three times), with two mod sets:
+`.github/workflows/terrain-gate.yml` runs on every source change (and by default before each manual benchmark). On a fixed seed it generates ten 9x9-chunk patches with unmodded (twice), `subsonic` and `supersonic` (three times), with four mod sets:
 - **Structures:** Terralith, Tectonic, Lithostitched, CTOV, When Dungeons Arise, Repurposed Structures, Dungeons & Taverns and Create, then `supersonic` again beside zFastNoise + Lithium + ModernFix, Noisiumed + Lithium + ModernFix, and Noisium + ModernFix. It also stops the server twice in the middle of a 2,401-chunk pregen, resumes it, and compares the result with unmodded, leaving out the chunks that touch a few ocean structures: their seagrass and waterlogging depend on generation order, and unmodded differs from itself there when the order changes. Whether any unload has to wait there depends on the machine (CI runs have ranged from none to about 10,000), so the report says how many were put off; a run with none does not cover the deferral.
 - **Biomes:** Terralith, Tectonic, Lithostitched, Biomes O' Plenty (with TerraBlender), Towns and Towers, YUNG's Better Dungeons and YUNG's Better Strongholds.
+
+- **Nether:** Amplified Nether, YUNG's Better Nether Fortresses, Biomes O' Plenty and Lithostitched, including the stop and resume. BetterNether is left out because its nether city places sculk differently on every unmodded run.
+- **End:** Nullscape, YUNG's Better End Island, BetterEnd, Dungeons & Taverns, Biomes O' Plenty and Lithostitched, including the stop and resume. Chunks that two unmodded runs disagree on (BetterEnd places some blocks differently each time) are not judged there.
 
 It fails on any difference in block states, biomes, heightmaps or structure data, a missing chunk, a bad palette, a density-compiler self-test failure, a parallel step error, or a server that does not stop.
 
@@ -181,12 +209,15 @@ So `supersonic` does not reproduce unmodded decoration position for position, bu
 - **Mineshafts**, vanilla and modded, are removed from the strict cases. A spider corridor remembers whether it has placed its spawner, which changes the random numbers later chunks draw, so the result depends on which chunk is decorated first. Unmodded has the same dependence; Repurposed Structures' ocean mineshafts differed between two unmodded runs. The gate reports the vanilla case without failing. Use `subsonic` if you need it to match.
 - **Scheduled block ticks** are reported but not judged: they differ between unmodded runs too.
 - **Block entity contents** are reported but not judged. In the stop-and-resume area one trial spawner differs between two unmodded runs.
-- Only the Overworld, on one seed. The Nether and the End are not checked.
-- The large server list above was run through the gate by hand: everything matched unmodded, including stopping and resuming, except sculk patches in one ancient city, which also differ between two unmodded runs.
+- One seed for each dimension.
+- The large server list above was run through the gate by hand with the current build: everything matched unmodded, including stopping and resuming, except the sculk in one ancient city in one of three `supersonic` runs. Unmodded produces that same alternative when the chunks are requested in another order.
 - Modpacks other than the ones above. Test yours before trusting it with a world you care about.
 - Features from other mods that keep static mutable state could misbehave under parallel `FEATURES`. The decoration check exercises only the mods listed above, and a rare race could escape it.
 
-### New in 1.1.1 (2026-12-31)
+### New in 1.1.1
+- Faster modded End and Nether (see [benchmarks](#version-111-2027-01-01-five-kinds-of-world)): structure starts on their own thread, remembered End island noise, cheaper biome lookups in surface painting, fewer chunk lookups in decoration, and three vanilla loops without per-block allocations.
+- The compiled density functions' self-test no longer raises a false alarm on `flat_cache` in modded Nether and End worlds.
+- The terrain gate checks the Nether and the End.
 - `RandomState.router()` returns vanilla's router to other mods again; only world generation itself is handed the compiled one.
 - The base height cache is gone (`baseHeightCache` in an old config is ignored). On the large list above under 1% of lookups hit it.
 - Together these let Streams Reflowing keep its stream-planning shortcut.
@@ -203,8 +234,8 @@ So `supersonic` does not reproduce unmodded decoration position for position, bu
 
 ### Likely next targets
 1. Measure many cores on real hardware.
-2. Reduce allocation in structure placement and palette packing.
-3. Perlin sampling, a large cost in the terrain stage.
+2. Perlin sampling, the largest cost in the terrain stage.
+3. Structure starts on more than one thread, the limit in structure-heavy End worlds. It needs other mods' structure code to be safe to run side by side, which nothing guarantees.
 
 ---
 

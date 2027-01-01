@@ -121,6 +121,19 @@ public final class CellAirBounds {
         return known;
     }
 
+    private static volatile Boolean biomeHooked;
+
+    /** True when another mod hooks how a block position is turned into a biome. */
+    public static boolean biomeLookupHooked() {
+        Boolean known = biomeHooked;
+        if (known == null) {
+            List<String> found = new ArrayList<>();
+            foreignMixins(net.minecraft.world.level.biome.BiomeManager.class, found);
+            biomeHooked = known = !found.isEmpty();
+        }
+        return known;
+    }
+
     private static volatile Boolean sectionTracked;
 
     /**

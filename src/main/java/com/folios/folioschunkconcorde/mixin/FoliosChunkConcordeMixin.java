@@ -4,6 +4,7 @@ import java.util.function.BooleanSupplier;
 import com.folios.folioschunkconcorde.CellAirBounds;
 import com.folios.folioschunkconcorde.EndIslandCache;
 import com.folios.folioschunkconcorde.StructureLane;
+import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.Overwrite;
 import net.minecraft.util.CubicSpline;
 import net.minecraft.world.level.levelgen.material.MaterialRuleList;
@@ -160,6 +161,9 @@ public final class FoliosChunkConcordeMixin {
     public interface BiomeManagerAccessor {
         @Accessor("noiseBiomeSource")
         BiomeManager.NoiseBiomeSource concorde$getNoiseBiomeSource();
+
+        @Accessor("biomeZoomSeed")
+        long concorde$getBiomeZoomSeed();
     }
 
     @Mixin(StructureTemplate.class)
@@ -1172,8 +1176,11 @@ public final class FoliosChunkConcordeMixin {
                     BiomeManager.NoiseBiomeSource source =
                             ((BiomeManagerAccessor) (Object) biomeManager).concorde$getNoiseBiomeSource();
                     if (source.getClass() == WorldGenRegion.class) {
-                        biomeManager = biomeManager.withDifferentSource(
-                                new SurfaceBiomeLookup((WorldGenRegion) source, chunk.getPos()));
+                        SurfaceBiomeLookup cells = new SurfaceBiomeLookup((WorldGenRegion) source, chunk.getPos());
+                        // Another mod's hook on the biome lookup must keep seeing every call.
+                        biomeManager = CellAirBounds.biomeLookupHooked() ? biomeManager.withDifferentSource(cells)
+                                : new SurfaceBiomeLookup.Manager(cells,
+                                        ((BiomeManagerAccessor) (Object) biomeManager).concorde$getBiomeZoomSeed());
                     }
                 }
                 original.call(randomState, biomeManager, biomes, useLegacyRandom, ctx, chunk, noiseChunk, ruleSource);
@@ -1589,7 +1596,8 @@ public final class FoliosChunkConcordeMixin {
     /* The next three are vanilla loops that allocate an object on every call, rewritten to do the same work without
      * it. They run once per block or per spline evaluation. */
 
-    @Mixin(MaterialRuleList.class)
+    // Low priority: another mod that rewrites this method wins.
+    @Mixin(value = MaterialRuleList.class, priority = 500)
     public abstract static class MaterialRuleListMixin {
         @Shadow @Final private List<NoiseChunk.BlockStateFiller> materialRuleList;
 
@@ -1608,7 +1616,8 @@ public final class FoliosChunkConcordeMixin {
         }
     }
 
-    @Mixin(targets = "net.minecraft.world.level.levelgen.SurfaceRules$SequenceRule")
+    // Low priority: another mod that rewrites this method wins.
+    @Mixin(targets = "net.minecraft.world.level.levelgen.SurfaceRules$SequenceRule", priority = 500)
     public abstract static class SurfaceSequenceRuleMixin {
         @Shadow @Final private List<SurfaceRules.SurfaceRule> rules;
 
@@ -1627,7 +1636,8 @@ public final class FoliosChunkConcordeMixin {
         }
     }
 
-    @Mixin(CubicSpline.Multipoint.class)
+    // Low priority: another mod that rewrites this method wins.
+    @Mixin(value = CubicSpline.Multipoint.class, priority = 500)
     public abstract static class SplineIntervalMixin {
         /**
          * @author Folio's Chunk Concorde
@@ -1648,6 +1658,26 @@ public final class FoliosChunkConcordeMixin {
                 }
             }
             return min - 1;
+        }
+    }
+
+    /**
+     * Decoration reads blocks in runs from one chunk, and the region looks the chunk up again for each. A region
+     * lives for one step, in which the chunk at a position does not change its blocks' storage, so the last one
+     * found is kept for reads.
+     */
+    @Mixin(WorldGenRegion.class)
+    public abstract static class RegionBlockReadMixin {
+        @Unique private ChunkAccess concorde$lastRead;
+
+        @Redirect(method = "getBlockState", require = 0, at = @At(value = "INVOKE",
+                target = "Lnet/minecraft/server/level/WorldGenRegion;getChunk(II)Lnet/minecraft/world/level/chunk/ChunkAccess;"))
+        private ChunkAccess concorde$sameChunkAsBefore(WorldGenRegion region, int x, int z) {
+            ChunkAccess last = this.concorde$lastRead;
+            if (last != null && last.getPos().x == x && last.getPos().z == z) return last;
+            ChunkAccess found = region.getChunk(x, z);
+            this.concorde$lastRead = found;
+            return found;
         }
     }
 }

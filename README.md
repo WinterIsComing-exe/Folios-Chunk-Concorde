@@ -186,7 +186,7 @@ Speed claims by other projects: [C2ME](https://modrinth.com/mod/c2me-fabric), [N
 - **Biomes:** Terralith, Tectonic, Lithostitched, Biomes O' Plenty (with TerraBlender), Towns and Towers, YUNG's Better Dungeons and YUNG's Better Strongholds.
 
 - **Nether:** Amplified Nether, YUNG's Better Nether Fortresses, Biomes O' Plenty and Lithostitched, including the stop and resume. BetterNether is left out because its nether city places sculk differently on every unmodded run.
-- **End:** Nullscape, YUNG's Better End Island, BetterEnd, Dungeons & Taverns, Biomes O' Plenty and Lithostitched, including the stop and resume. Chunks that two unmodded runs disagree on (BetterEnd places some blocks differently each time) are not judged there.
+- **End:** Nullscape, YUNG's Better End Island, BetterEnd, Dungeons & Taverns, Biomes O' Plenty and Lithostitched, including the stop and resume. BetterEnd places some blocks differently on every unmodded run, so chunks that two unmodded runs disagree on, and blocks swapped the same way elsewhere, are not judged there.
 
 It fails on any difference in block states, biomes, heightmaps or structure data, a missing chunk, a bad palette, a density-compiler self-test failure, a parallel step error, or a server that does not stop.
 

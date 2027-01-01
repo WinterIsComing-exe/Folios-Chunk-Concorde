@@ -1185,7 +1185,30 @@ public final class FoliosChunkConcorde4 {
         }
         static void markUncond(List<Ir>all,Ir n,boolean[]v){if(n==null||v[n.id])return;v[n.id]=true;n.uncond=true;switch(n.op){case O_CLM,O_MAP,O_MA,O_WRD,O_RNG->markUncond(all,all.get(n.c0),v);case O_AP2->{markUncond(all,all.get(n.c0),v);if(n.aux!=1)markUncond(all,all.get(n.c1),v);}case O_SHN->{markUncond(all,all.get(n.c0),v);markUncond(all,all.get(n.c1),v);markUncond(all,all.get(n.c2),v);}case O_SPL->{for(int u:n.ex)markUncond(all,all.get(u),v);}}}
         static void markReach(List<Ir>all,Ir n,boolean[]v){if(n==null||v[n.id])return;v[n.id]=true;n.inReach=true;switch(n.op){case O_CLM,O_MAP,O_MA,O_WRD->markReach(all,all.get(n.c0),v);case O_AP2->{markReach(all,all.get(n.c0),v);markReach(all,all.get(n.c1),v);}case O_RNG,O_SHN->{markReach(all,all.get(n.c0),v);markReach(all,all.get(n.c1),v);markReach(all,all.get(n.c2),v);}case O_SPL->{for(int u:n.ex)markReach(all,all.get(u),v);}}}
+        /* In the game every flat_cache is replaced by a table sampled at y=0 on a 4-block grid, which is why compiled
+         * code may evaluate it once per column. The bare marker does not do that, so a pack that puts something
+         * height-dependent under flat_cache made the self-test reject compiled code that is right in the game. */
+        static final class FlatAsInGame implements DensityFunction.SimpleFunction {
+            private final DensityFunction flat;
+            FlatAsInGame(DensityFunction flat){this.flat=flat;}
+            @Override public double compute(DensityFunction.FunctionContext c){return flat.compute(new DensityFunction.SinglePointContext(c.blockX()&~3,0,c.blockZ()&~3));}
+            @Override public double minValue(){return flat.minValue();}
+            @Override public double maxValue(){return flat.maxValue();}
+            @Override public net.minecraft.util.KeyDispatchDataCodec<? extends DensityFunction> codec(){throw new UnsupportedOperationException("self-test only");}
+        }
+        static DensityFunction asInGame(DensityFunction f){
+            return f.mapAll(new DensityFunction.Visitor(){
+                @Override public DensityFunction apply(DensityFunction n){return isFlatCacheMarker(n)?new FlatAsInGame(n):n;}
+            });
+        }
+        static boolean isFlatCacheMarker(DensityFunction d){
+            if(!d.getClass().getSimpleName().equals("Marker"))return false;
+            RecordInfo r=RECORD_INFO.get(d.getClass());if(r==null)return false;
+            try{for(int i=0;i<r.accessors.length;i++){Object v=r.accessors[i].invoke(d);if(v instanceof Enum<?>e)return e.name().equalsIgnoreCase("FlatCache");}}catch(Throwable ignored){}
+            return false;
+        }
         static boolean verify(DensityFunction van,DensityFunction cmp,boolean colSafe){
+            van=asInGame(van);cmp=asInGame(cmp);
             long seed=0x9E3779B97F4A7C15L;
             for(int i=0;i<256;i++){
                 int x=i<4?(i==0?0:(i==1?15:(i==2?-16:15000))):(int)((seed=FoliosChunkConcorde1.mix64(seed+i))%20000),y=i<4?(i*64-64):((int)((seed=FoliosChunkConcorde1.mix64(seed))&383)-64),z=i<4?(i==0?0:-15000):(int)((seed=FoliosChunkConcorde1.mix64(seed))%20000);

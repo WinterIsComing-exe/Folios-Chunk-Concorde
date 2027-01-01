@@ -60,9 +60,10 @@ jobs:
         env:
           # Blank means the script's default. "biomes" adds TerraBlender, Biomes O' Plenty, Towns and Towers and
           # YUNG's structures; "nether" and "end" generate those dimensions with popular mods for them.
+          # BetterNether is left out: its nether city places sculk differently on every unmodded run.
           GATE_MODS: >-
             ${{ matrix.set == 'biomes' && 'terralith,tectonic,lithostitched,biomes-o-plenty,towns-and-towers,yungs-better-dungeons,yungs-better-strongholds'
-            || matrix.set == 'nether' && 'amplified-nether,yungs-better-nether-fortresses,betternether-neoforge,biomes-o-plenty,lithostitched'
+            || matrix.set == 'nether' && 'amplified-nether,yungs-better-nether-fortresses,biomes-o-plenty,lithostitched'
             || matrix.set == 'end' && 'nullscape,yungs-better-end-island,betterend-neoforge,dungeons-and-taverns,biomes-o-plenty,lithostitched'
             || '' }}
           CONCORDE_DIMENSION: ${{ matrix.set == 'nether' && 'minecraft:the_nether' || matrix.set == 'end' && 'minecraft:the_end' || '' }}

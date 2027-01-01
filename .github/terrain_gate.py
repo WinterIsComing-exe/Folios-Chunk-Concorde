@@ -297,6 +297,11 @@ def count_block(chunks, block):
     return total
 
 
+def blocks_differ(a, b):
+    return any(a["sections"].get(y, {}).get("bs_hash") != b["sections"].get(y, {}).get("bs_hash")
+               for y in set(a["sections"]) | set(b["sections"]))
+
+
 def describe_diffs(reference, chunks, limit=8):
     """Says what differs, where, and which structures touch the chunk."""
     out = []
@@ -460,6 +465,15 @@ def main():
         judged = {**resumed, **{pos: whole[pos] for pos in loose}}
         d, wrong = differences(whole, judged)
         note += ["", f"Stopped and resumed: {len(loose)} chunks touching order-dependent ocean structures were not judged."]
+        if wrong:
+            # Some mods place blocks differently on every run. Chunks that two unmodded runs disagree on
+            # cannot be judged; anything else that differs still fails.
+            again, _ = generate("vanilla_whole_again", "vanilla", **big)
+            unstable = [pos for pos in whole if pos in again and blocks_differ(whole[pos], again[pos])]
+            judged.update({pos: whole[pos] for pos in unstable if pos in resumed})
+            d, wrong = differences(whole, judged)
+            note += ["", f"Stopped and resumed: {len(unstable)} chunks differ between two unmodded runs and were "
+                     "not judged."]
         problems = log_problems("supersonic_restarted", "supersonic", resumed_log)
         # Whether any unload has to wait depends on the machine, so none is reported and not failed.
         waits = [int(n) for n in re.findall(r"retriesLeftForNextTick=(\d+)", resumed_log)]

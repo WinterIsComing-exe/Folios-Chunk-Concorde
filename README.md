@@ -46,7 +46,7 @@ Median of 3 runs each, radius 400 (2,601 chunks; the server list radius 300, 1,5
 
 The Nether runs of the current build spread from 51.88 to 76.11, so read that row loosely. Before and after pairs on one runner, which isolate single changes, measured +15% in that Nether set for the surface biome change, +16% in the End for the structure thread and +9% there for the block read change. The Overworld changed by a few percent at most.
 
-### Version 1.1.1 (2026-12-31), a large server mod list
+### The Streams Reflowing fix (2026-12-31), on a large server mod list
 
 78 mods from a real server, including Streams Reflowing, Terralith, Lithostitched, Create, Sable, ModernFix, Lithium and Noisiumed; radius 300, 3 reps, one runner. Nine of the server's mods are not on Modrinth and were left out, as was veinminer.
 

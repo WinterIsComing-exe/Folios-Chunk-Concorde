@@ -191,16 +191,16 @@ Speed claims by other projects: [C2ME](https://modrinth.com/mod/c2me-fabric), [N
 It fails on any difference in block states, biomes, heightmaps or structure data, a missing chunk, a bad palette, a density-compiler self-test failure, a parallel step error, or a server that does not stop.
 
 ### Decoration check
-`.github/workflows/decoration-check.yml` (run by hand) keeps decoration features on and generates 1,734 chunks per run with the gate's mod list: unmodded four times, `supersonic` three times, plus two controls. It failed nothing on 2026-12-31 (Create included): no new log errors, no missing chunks, and no block type's total outside unmodded variation (289 types).
+`.github/workflows/decoration-check.yml` (run by hand) keeps decoration features on and generates 1,734 chunks per run with the gate's mod list: unmodded four times, `supersonic` three times, plus two controls. It failed nothing on 2027-01-01 (Create included): no new log errors, no missing chunks, and no block type's total outside unmodded variation (289 types).
 
 Positions differ more than between unmodded runs, because decoration depends on the order chunks are decorated in. Counted on positions where three unmodded runs agree:
 
 | Run | Positions changed |
 |---|---:|
-| Unmodded | 80,336 |
-| `subsonic` | 88,003 |
-| `supersonic` (three runs) | 129,026 - 132,526 |
-| Unmodded, chunks requested in another order | 263,008 |
+| Unmodded | 55,689 |
+| `subsonic` | 68,539 |
+| `supersonic` (three runs) | 121,992 - 150,748 |
+| Unmodded, chunks requested in another order | 268,289 |
 
 So `supersonic` does not reproduce unmodded decoration position for position, but stays well inside what changing the generation order does. The most common swaps are the same kinds as in the reordered run (which of two overlapping blobs was placed first).
 

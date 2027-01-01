@@ -258,7 +258,7 @@ Concorde uses `IMixinConfigPlugin` to yield overlapping hooks automatically (che
 | C2ME / Moonrise | **Not compatible for speed** — Concorde stands down; see [above](#running-beside-other-speed-mods) |
 | ChunkOpt / FastChunkGen / Sleepium / Polycore / ZeroSeek | Not tested — yields overlapping noise, light, IO, structure sync and parallel hooks |
 | Create | Supported — covered by the terrain gate and the decoration check |
-| Streams Reflowing | Works from 1.1.1 ([measured](#version-111-2026-12-31-a-large-server-mod-list)); 1.1 slowed it down |
+| Streams Reflowing | Works from 1.1.1 ([measured](#the-streams-reflowing-fix-2026-12-31-on-a-large-server-mod-list)); 1.1 slowed it down |
 | Valkyrien Skies 2 / Cubic Chunks / Immersive Portals | Auto-yields noise and parallel hooks |
 
 ---

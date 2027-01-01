@@ -262,6 +262,19 @@ def decompress_payload(comp, payload, region_dir, cx, cz):
     raise RuntimeError(f"Unsupported compression {comp}")
 
 
+def canonical_structures(structs):
+    """A chunk's structure data with each reference list sorted. The game keeps those as a hash set and writes
+    them in whatever order the set gives, which differs between two unmodded runs that reload chunks."""
+    if not isinstance(structs, dict) or not isinstance(structs.get("References"), dict):
+        return structs
+    refs = {}
+    for name, value in structs["References"].items():
+        if isinstance(value, tuple) and value[0] == "LA":
+            value = (value[0], b"".join(sorted(value[1][i:i + 8] for i in range(0, len(value[1]), 8))))
+        refs[name] = value
+    return {**structs, "References": refs}
+
+
 def summarize_chunk(nbt, nbt_typed):
     secs = {}
     for sec in nbt.get("sections", []):
@@ -292,7 +305,7 @@ def summarize_chunk(nbt, nbt_typed):
         "structure_ids": sorted(set((structs or {}).get("starts") or {}) | set((structs or {}).get("References") or {})),
         "be_ids": sorted("%s@%s,%s,%s" % (b.get("id"), b.get("x"), b.get("y"), b.get("z"))
                          for b in (nbt.get("block_entities") or [])),
-        "structures_hash": hash_obj(nbt_typed.get("structures")),
+        "structures_hash": hash_obj(canonical_structures(nbt_typed.get("structures"))),
         "be_hash": hash_obj(nbt_typed.get("block_entities")),
         "tick_hash": hash_obj((nbt_typed.get("block_ticks"), nbt_typed.get("fluid_ticks"), nbt_typed.get("PostProcessing"))),
     }

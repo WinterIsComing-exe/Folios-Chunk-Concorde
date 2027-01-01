@@ -321,7 +321,8 @@ def describe_diffs(reference, chunks, limit=8):
                     ys.append(sy * 16 + (i >> 8))
         only_a = sorted(set(a["be_ids"]) - set(b["be_ids"]))
         only_b = sorted(set(b["be_ids"]) - set(a["be_ids"]))
-        if not count and not only_a and not only_b:
+        data = a["structures_hash"] != b["structures_hash"]
+        if not count and not only_a and not only_b and not data:
             continue
         top = ", ".join(f"{x} -> {y} x{n}" for (x, y), n in sorted(pairs.items(), key=lambda kv: -kv[1])[:4])
         line = f"chunk {pos}: {count} blocks"
@@ -329,6 +330,8 @@ def describe_diffs(reference, chunks, limit=8):
             line += f" at y {min(ys)}..{max(ys)}: {top}"
         if only_a or only_b:
             line += f"; block entities only unmodded {only_a[:3]}, only this mode {only_b[:3]}"
+        if data:
+            line += "; structure data differs"
         out.append(line + f"; structures {a['structure_ids'] or 'none'}")
     return out[:limit]
 

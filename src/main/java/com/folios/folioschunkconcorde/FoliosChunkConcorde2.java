@@ -748,6 +748,11 @@ public final class FoliosChunkConcorde2 {
             return canDispatchFresh(st);
         }
 
+        /** Whether generation work may leave the scheduling queue at all: supersonic, and no competing scheduler. */
+        public static boolean parallelAllowed() {
+            return canDispatchFresh(ChunkStatus.STRUCTURE_STARTS);
+        }
+
         private static boolean canDispatchFresh(ChunkStatus st) {
             ConfigSnapshot cfg = ConcordeConfig.current();
             if (!cfg.enabled || !cfg.parallelStages || F_WG_CONTEXT == null) return false;

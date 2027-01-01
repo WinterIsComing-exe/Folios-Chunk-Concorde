@@ -12,28 +12,58 @@ import net.minecraft.world.level.chunk.status.ChunkStatus;
 /**
  * Biome lookups for one chunk's surface pass.
  *
- * <p>Surface rules ask for a biome at almost every block, and each time the world region looks up which chunk that is.
- * Only the chunk and its eight neighbours can be asked for, and their biomes are already final at this step, so each
- * of the nine is looked up once. One instance serves one chunk on one thread.
+ * <p>Surface rules ask for a biome at almost every block, and each time the world region finds the chunk, then the
+ * section, then reads the section's packed biome storage. The answers come from a few thousand 4x4x4 cells that are
+ * already final at this step, so each cell is read once and remembered. One instance serves one chunk on one thread.
  */
 public final class SurfaceBiomeLookup implements BiomeManager.NoiseBiomeSource {
-    private final WorldGenRegion region;
-    private final int minX;
-    private final int minZ;
-    private final ChunkAccess[] chunks = new ChunkAccess[9];
+    /** The chunk's own four cells plus one on each side, which is as far as the biome zoom reaches. */
+    private static final int WIDTH = 6;
 
+    private final WorldGenRegion region;
+    private final int minChunkX;
+    private final int minChunkZ;
+    private final ChunkAccess[] chunks = new ChunkAccess[9];
+    private final int minX;
+    private final int minY;
+    private final int minZ;
+    private final int height;
+    private final Holder<Biome>[] cells;
+
+    @SuppressWarnings("unchecked")
     public SurfaceBiomeLookup(WorldGenRegion region, ChunkPos center) {
         this.region = region;
-        this.minX = center.x - 1;
-        this.minZ = center.z - 1;
+        this.minChunkX = center.x - 1;
+        this.minChunkZ = center.z - 1;
+        this.minX = QuartPos.fromSection(center.x) - 1;
+        this.minZ = QuartPos.fromSection(center.z) - 1;
+        this.minY = QuartPos.fromBlock(region.getMinBuildHeight()) - 1;
+        this.height = QuartPos.fromBlock(region.getHeight()) + 2;
+        this.cells = (Holder<Biome>[]) new Holder<?>[WIDTH * WIDTH * this.height];
     }
 
     @Override
     public Holder<Biome> getNoiseBiome(int quartX, int quartY, int quartZ) {
+        int x = quartX - this.minX;
+        int y = quartY - this.minY;
+        int z = quartZ - this.minZ;
+        if (x < 0 || x >= WIDTH || z < 0 || z >= WIDTH || y < 0 || y >= this.height) {
+            return this.read(quartX, quartY, quartZ);
+        }
+        int index = (y * WIDTH + z) * WIDTH + x;
+        Holder<Biome> biome = this.cells[index];
+        if (biome == null) {
+            biome = this.read(quartX, quartY, quartZ);
+            this.cells[index] = biome;
+        }
+        return biome;
+    }
+
+    private Holder<Biome> read(int quartX, int quartY, int quartZ) {
         int chunkX = QuartPos.toSection(quartX);
         int chunkZ = QuartPos.toSection(quartZ);
-        int dx = chunkX - this.minX;
-        int dz = chunkZ - this.minZ;
+        int dx = chunkX - this.minChunkX;
+        int dz = chunkZ - this.minChunkZ;
         if (dx >= 0 && dx < 3 && dz >= 0 && dz < 3) {
             ChunkAccess chunk = this.chunks[dz * 3 + dx];
             if (chunk == null) {

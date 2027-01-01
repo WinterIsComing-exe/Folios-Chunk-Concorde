@@ -3,6 +3,10 @@ package com.folios.folioschunkconcorde.mixin;
 import java.util.function.BooleanSupplier;
 import com.folios.folioschunkconcorde.CellAirBounds;
 import com.folios.folioschunkconcorde.EndIslandCache;
+import com.folios.folioschunkconcorde.StructureLane;
+import org.spongepowered.asm.mixin.Overwrite;
+import net.minecraft.util.CubicSpline;
+import net.minecraft.world.level.levelgen.material.MaterialRuleList;
 import com.folios.folioschunkconcorde.SurfaceBiomeLookup;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde1.BiomeMaskHolder;
 import com.folios.folioschunkconcorde.FoliosChunkConcorde1.ConcordeConfig;
@@ -1451,11 +1455,18 @@ public final class FoliosChunkConcordeMixin {
     public abstract static class ChunkMapParallelMixin {
         @Shadow @Final ServerLevel level;
         @Shadow @Final private BlockableEventLoop<Runnable> mainThreadExecutor;
+        /** Vanilla gives each level its own generation queue, so each level gets its own structure thread. */
+        @Unique private final StructureLane concorde$structureLane = new StructureLane();
 
         @WrapMethod(method = "applyStep")
         private CompletableFuture<ChunkAccess> concorde$parallelStep(GenerationChunkHolder holder, ChunkStep step,
                                                                      StaticCache2D<GenerationChunkHolder> cache,
                                                                      Operation<CompletableFuture<ChunkAccess>> original) {
+            if (step.targetStatus() == ChunkStatus.STRUCTURE_STARTS
+                    && (this.concorde$structureLane.busy() || ParallelMailbox.parallelAllowed())) {
+                // Loading and generating both take the lane, so this step stays one at a time and in order.
+                return this.concorde$structureLane.run(() -> original.call(holder, step, cache));
+            }
             if (ParallelMailbox.shouldIntercept(step)) {
                 CompletableFuture<ChunkAccess> f = ParallelMailbox.submitOrVanilla(
                         (ChunkMap) (Object) this, this.level, holder, step, cache,
@@ -1572,6 +1583,71 @@ public final class FoliosChunkConcordeMixin {
             double value = original.call(noise, x, z);
             cache.putCell(slot, key, value);
             return value;
+        }
+    }
+
+    /* The next three are vanilla loops that allocate an object on every call, rewritten to do the same work without
+     * it. They run once per block or per spline evaluation. */
+
+    @Mixin(MaterialRuleList.class)
+    public abstract static class MaterialRuleListMixin {
+        @Shadow @Final private List<NoiseChunk.BlockStateFiller> materialRuleList;
+
+        /**
+         * @author Folio's Chunk Concorde
+         * @reason the same first-non-null search without an iterator per block
+         */
+        @Overwrite
+        public BlockState calculate(DensityFunction.FunctionContext context) {
+            List<NoiseChunk.BlockStateFiller> fillers = this.materialRuleList;
+            for (int i = 0, size = fillers.size(); i < size; i++) {
+                BlockState state = fillers.get(i).calculate(context);
+                if (state != null) return state;
+            }
+            return null;
+        }
+    }
+
+    @Mixin(targets = "net.minecraft.world.level.levelgen.SurfaceRules$SequenceRule")
+    public abstract static class SurfaceSequenceRuleMixin {
+        @Shadow @Final private List<SurfaceRules.SurfaceRule> rules;
+
+        /**
+         * @author Folio's Chunk Concorde
+         * @reason the same first-non-null search without an iterator per block and rule
+         */
+        @Overwrite
+        public BlockState tryApply(int x, int y, int z) {
+            List<SurfaceRules.SurfaceRule> sequence = this.rules;
+            for (int i = 0, size = sequence.size(); i < size; i++) {
+                BlockState state = sequence.get(i).tryApply(x, y, z);
+                if (state != null) return state;
+            }
+            return null;
+        }
+    }
+
+    @Mixin(CubicSpline.Multipoint.class)
+    public abstract static class SplineIntervalMixin {
+        /**
+         * @author Folio's Chunk Concorde
+         * @reason vanilla's binary search, written out so that no predicate object is made per lookup
+         */
+        @Overwrite
+        private static int findIntervalStart(float[] locations, float start) {
+            int min = 0;
+            int count = locations.length;
+            while (count > 0) {
+                int half = count / 2;
+                int middle = min + half;
+                if (start < locations[middle]) {
+                    count = half;
+                } else {
+                    min = middle + 1;
+                    count -= half + 1;
+                }
+            }
+            return min - 1;
         }
     }
 }

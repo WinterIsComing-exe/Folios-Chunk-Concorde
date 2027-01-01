@@ -233,6 +233,16 @@ def generate(label, mode, mineshafts=False, extra_jars=(), features=False, patte
     total = (2 * half + 1) ** 2
     stopped_at = []
 
+    def start_task():
+        """Chunky can report a task finished a moment before it accepts the next one for the same world."""
+        for _ in range(60):
+            send("chunky start")
+            wait_for("[Chunky] Task", 60)
+            if "already started" not in lines[-1].lower():
+                return
+            time.sleep(1)
+        raise RuntimeError(f"gate[{label}] Chunky never accepted the next task")
+
     def wait_for_progress(chunks):
         while True:
             wait_for("Processed:")
@@ -248,8 +258,9 @@ def generate(label, mode, mineshafts=False, extra_jars=(), features=False, patte
         for cx, cz in centers:
             for command in (f"chunky world {bench.DIMENSION}", f"chunky pattern {pattern}",
                             "chunky shape square", f"chunky center {cx} {cz}",
-                            f"chunky radius {radius}", "chunky start"):
+                            f"chunky radius {radius}"):
                 send(command)
+            start_task()
             for i in range(restarts):
                 stopped_at.append(wait_for_progress(total * (i + 1) // (restarts + 1)))
                 # A flushing save in the middle of generation must leave nothing behind.
@@ -311,6 +322,29 @@ def count_block(chunks, block):
 def blocks_differ(a, b):
     return any(a["sections"].get(y, {}).get("bs_hash") != b["sections"].get(y, {}).get("bs_hash")
                for y in set(a["sections"]) | set(b["sections"]))
+
+
+def swapped_blocks(a, b):
+    """The pairs of block states, in either order, by which two versions of a chunk differ. None if the
+    difference is not a matter of one block standing where another did."""
+    pairs = set()
+    for sy in set(a["sections"]) | set(b["sections"]):
+        sa, sb = a["sections"].get(sy), b["sections"].get(sy)
+        if not sa or not sb:
+            return None
+        if sa["bs_hash"] == sb["bs_hash"]:
+            continue
+        da, _ = parity.decode_palette(sa["bs_raw"], 4, 4096)
+        db, _ = parity.decode_palette(sb["bs_raw"], 4, 4096)
+        pairs.update(frozenset((x, y)) for x, y in zip(da, db) if x != y)
+    return pairs
+
+
+def with_blocks_of(reference, chunk):
+    """The chunk with the reference's block states, and everything else as it was."""
+    return {**chunk, "sections": {sy: {**sec, "bs_hash": reference["sections"][sy]["bs_hash"],
+                                       "bs_raw": reference["sections"][sy]["bs_raw"]}
+                                  for sy, sec in chunk["sections"].items()}}
 
 
 def describe_diffs(reference, chunks, limit=8):
@@ -485,9 +519,21 @@ def main():
             again, _ = generate("vanilla_whole_again", "vanilla", **big)
             unstable = [pos for pos in whole if pos in again and blocks_differ(whole[pos], again[pos])]
             judged.update({pos: whole[pos] for pos in unstable if pos in resumed})
+            # Where two unmodded runs swapped one block for another, the same swap elsewhere is the same
+            # behaviour, and only those blocks are excused.
+            seen = set()
+            for pos in unstable:
+                seen |= swapped_blocks(whole[pos], again[pos]) or set()
+            excused = 0
+            for pos in sorted(set(whole) & set(resumed) - set(unstable) - set(loose)):
+                pairs = swapped_blocks(whole[pos], resumed[pos])
+                if pairs and pairs <= seen:
+                    judged[pos] = with_blocks_of(whole[pos], resumed[pos])
+                    excused += 1
             d, wrong = differences(whole, judged)
             note += ["", f"Stopped and resumed: {len(unstable)} chunks differ between two unmodded runs and were "
-                     "not judged."]
+                     f"not judged; in {excused} more, blocks swapped the same way two unmodded runs swap them "
+                     "were not judged."]
         problems = log_problems("supersonic_restarted", "supersonic", resumed_log)
         # Whether any unload has to wait depends on the machine, so none is reported and not failed.
         waits = [int(n) for n in re.findall(r"retriesLeftForNextTick=(\d+)", resumed_log)]

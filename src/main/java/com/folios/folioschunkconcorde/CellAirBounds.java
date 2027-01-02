@@ -1,4 +1,4 @@
-package com.folios.folioschunkconcorde;
+package com.folios.folioschunkconcorde
 
 import com.folios.folioschunkconcorde.mixin.FoliosChunkConcordeMixin.BeardifierAccess;
 import com.folios.folioschunkconcorde.mixin.FoliosChunkConcordeMixin.NoiseChunkAccess;

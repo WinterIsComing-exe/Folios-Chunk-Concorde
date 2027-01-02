@@ -1,4 +1,4 @@
-# Folio's Chunk Concorde (`v1.1.1`)
+# Folio's Chunk Concorde (`v1.1`)
 
 Standalone, pure-JVM worldgen and pregeneration accelerator for **Minecraft 1.21.1 / NeoForge 21.1.268 / Java 21**.
 
@@ -7,6 +7,8 @@ Standalone, pure-JVM worldgen and pregeneration accelerator for **Minecraft 1.21
 - **Standard vanilla `.mca` saves** — zero custom chunk NBT, safe to install and uninstall
 - **Zero tick skipping** — does not pause farms, spawners, or contraptions at 0 players
 - **Terrain checked in CI** — with decoration features and mineshafts switched off, both modes match unmodded block for block (see [Parity and Safety](#parity-and-safety) for what that leaves out)
+
+> **A 1.1 jar was also published on 2026-12-31.** It is an older build with the same version number: it is slow beside Streams Reflowing and in modded End worlds, and lacks the other changes listed under [since that file](#new-in-11).
 
 ---
 
@@ -32,7 +34,7 @@ Full-run chunks per second (`measured_chunks / wall_clock_seconds`), median of t
 
 **Protocol:** `.github/workflows/bench.yml`, warmup excluded, cold JVM per run, interleaved reps, fixed seed, `-Xms6G -Xmx6G` G1.
 
-### Version 1.1.1 (2027-01-01), five kinds of world
+### Version 1.1 (2027-01-01), five kinds of world
 
 Median of 3 runs each, radius 400 (2,601 chunks; the server list radius 300, 1,521 chunks), all three columns interleaved on one runner per row. The middle column is the build of 2026-12-31.
 
@@ -53,12 +55,12 @@ The Nether runs of the current build spread from 51.88 to 76.11, so read that ro
 | | Chunks/s (median) | vs unmodded |
 |---|---:|---:|
 | Unmodded | 16.55 | |
-| `supersonic` 1.1 | 17.59 | 1.06x |
-| `supersonic` 1.1.1 | **25.46** | 1.54x |
+| `supersonic`, 1.1 jar published 12-31 | 17.59 | 1.06x |
+| `supersonic`, with the fix | **25.46** | 1.54x |
 
-1.1 was slow here because it made Streams Reflowing switch off its own shortcut for planning streams, so it read about four times as many terrain heights on one thread. Even with that fixed, that planning is the largest single cost on this list (about a third of profiler samples pass through the mod; no other mod reaches 10%), which is why the gain is below 2x. On `terratonic` the two versions measured the same (2.00x and 2.06x).
+The published jar was slow here because it made Streams Reflowing switch off its own shortcut for planning streams, so it read about four times as many terrain heights on one thread. Even with that fixed, that planning is the largest single cost on this list (about a third of profiler samples pass through the mod; no other mod reaches 10%), which is why the gain is below 2x. On `terratonic` the two builds measured the same (2.00x and 2.06x).
 
-### Version 1.1 (2026-12-30), default settings, radius 300 (1,521 chunks), 3 reps
+### Build of 2026-12-30, default settings, radius 300 (1,521 chunks), 3 reps
 
 | Suite | CPU | Unmodded | `supersonic` | C2ME |
 |---|---|---:|---:|---:|
@@ -214,15 +216,18 @@ So `supersonic` does not reproduce unmodded decoration position for position, bu
 - Modpacks other than the ones above. Test yours before trusting it with a world you care about.
 - Features from other mods that keep static mutable state could misbehave under parallel `FEATURES`. The decoration check exercises only the mods listed above, and a rare race could escape it.
 
-### New in 1.1.1
-- Faster modded End and Nether (see [benchmarks](#version-111-2027-01-01-five-kinds-of-world)): structure starts on their own thread, remembered End island noise, cheaper biome lookups in surface painting, fewer chunk lookups in decoration, and three vanilla loops without per-block allocations.
+### New in 1.1
+First release.
+
+**Since the jar published on 2026-12-31**
+- Faster modded End and Nether (see [benchmarks](#version-11-2027-01-01-five-kinds-of-world)): structure starts on their own thread, remembered End island noise, cheaper biome lookups in surface painting, fewer chunk lookups in decoration, and three vanilla loops without per-block allocations.
 - The compiled density functions' self-test no longer raises a false alarm on `flat_cache` in modded Nether and End worlds.
 - The terrain gate checks the Nether and the End.
 - `RandomState.router()` returns vanilla's router to other mods again; only world generation itself is handed the compiled one.
 - The base height cache is gone (`baseHeightCache` in an old config is ignored). On the large list above under 1% of lookups hit it.
 - Together these let Streams Reflowing keep its stream-planning shortcut.
 
-### New in 1.1 (2026-12-30), first release
+**Already in that jar**
 - Exact cell skipping (air and solid) and the dry-region water/lava shortcut. Skips read structure terrain shaping from the beardifier itself, including pieces that supply their own box.
 - The server thread no longer spins on chunk unloads, and stopping mid-pregen no longer hangs (see [above](#the-server-thread-no-longer-spins-on-unloads)).
 - Default `deflate` level is now 6, as in vanilla. A config still holding the old default of 1 is moved to 6 once.
@@ -258,7 +263,7 @@ Concorde uses `IMixinConfigPlugin` to yield overlapping hooks automatically (che
 | C2ME / Moonrise | **Not compatible for speed** — Concorde stands down; see [above](#running-beside-other-speed-mods) |
 | ChunkOpt / FastChunkGen / Sleepium / Polycore / ZeroSeek | Not tested — yields overlapping noise, light, IO, structure sync and parallel hooks |
 | Create | Supported — covered by the terrain gate and the decoration check |
-| Streams Reflowing | Works from 1.1.1 ([measured](#the-streams-reflowing-fix-2026-12-31-on-a-large-server-mod-list)); 1.1 slowed it down |
+| Streams Reflowing | Supported ([measured](#the-streams-reflowing-fix-2026-12-31-on-a-large-server-mod-list)); the 1.1 jar published 12-31 slowed it down |
 | Valkyrien Skies 2 / Cubic Chunks / Immersive Portals | Auto-yields noise and parallel hooks |
 
 ---
